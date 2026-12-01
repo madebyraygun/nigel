@@ -784,7 +784,14 @@ impl Dashboard {
                 Ok(screen) => self.screen = DashboardScreen::Undo(screen),
                 Err(e) => self.status_message = Some(format!("Error: {e}")),
             },
-            8 => self.screen = DashboardScreen::Invoices(InvoiceManager::new(conn, &self.greeting)),
+            8 => {
+                let reminders = nigel_core::settings::reminder_policy_from(
+                    &nigel_core::settings::load_settings(),
+                );
+                self.screen = DashboardScreen::Invoices(
+                    InvoiceManager::new(conn, &self.greeting).with_reminder_policy(reminders),
+                )
+            }
             9 => self.screen = DashboardScreen::Clients(ClientManager::new(conn, &self.greeting)),
             10 => self.screen = DashboardScreen::ReportPicker { selection: 0 },
             11 => self.screen = DashboardScreen::Load(LoadScreen::new(&self.greeting)),

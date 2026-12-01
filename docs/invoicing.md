@@ -28,7 +28,10 @@ dashboard as well. Run `nigel` and press:
   invoice, not the list: `s` sends it, `p` records a payment against it, `v`
   voids it, and `d` deletes it when it is still an unsent draft — each with a
   confirmation, and each refused in the same words the CLI would use. `d` is
-  advertised in the footer only for an invoice that can take it.
+  advertised in the footer only for an invoice that can take it. The open
+  invoice also lists its [payment reminders](#payment-reminders) — what has
+  been sent and what is still to come — and `r` switches them off or on for
+  that invoice.
 
 The draft form takes a client, an issue date, an optional due date (prefilled
 Net 30), a currency, and as many line items as you need — `Ins` (or `F2`) adds a

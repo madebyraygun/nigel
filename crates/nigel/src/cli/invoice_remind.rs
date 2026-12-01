@@ -14,7 +14,7 @@ use nigel_core::settings::{
 const ENABLE_HINT: &str = "nigel invoice remind enable";
 
 /// An offset as a reader says it: `3 days before due`, `7 days after due`.
-fn offset_label(offset: i64) -> String {
+pub(crate) fn offset_label(offset: i64) -> String {
     let days = |n: i64| if n == 1 { "day" } else { "days" };
     match offset {
         0 => "on the due date".to_string(),
