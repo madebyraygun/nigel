@@ -24,6 +24,7 @@ import {
   type NcActionDetail,
   type NcInvoiceFormChangeDetail,
   type NcPaymentFormChangeDetail,
+  type NcRemindersChangeDetail,
   type PaymentFormErrors,
   type PaymentFormValue,
   type SendFailureView,
@@ -668,6 +669,26 @@ export class NigelInvoicesScreen extends SignalWatcher(LitElement) {
     }
   };
 
+  /**
+   * The detail the write answers is the new state, so it is taken as is: the
+   * switch moves when the server has stored it, and stays put on a failure.
+   */
+  private handleRemindersChange = async (event: Event): Promise<void> => {
+    const detail = this.detail;
+    if (!detail || this.busy) return;
+    const { enabled } = (event as CustomEvent<NcRemindersChangeDetail>).detail;
+
+    this.busy = true;
+    this.actionError = null;
+    try {
+      this.detail = await this.client.setInvoiceReminders(detail.number, enabled);
+    } catch (error) {
+      this.actionError = invoicingGuardrailMessage(error, 'invoice');
+    } finally {
+      this.busy = false;
+    }
+  };
+
   private openSend = (): void => {
     this.sendOpen = true;
     this.sendPhase = 'confirm';
@@ -965,6 +986,18 @@ export class NigelInvoicesScreen extends SignalWatcher(LitElement) {
           ></wc-payment-list>
         </wc-panel>
         <wc-panel heading="Published">${this.renderPublished(detail)}</wc-panel>
+        <wc-panel heading="Reminders">
+          <wc-invoice-reminders
+            data-reminders
+            ?enabled=${detail.reminders.enabled}
+            ?busy=${this.busy}
+            as-of=${detail.asOf}
+            .history=${detail.reminders.history}
+            .pending=${detail.reminders.pending}
+            .stopped=${detail.reminders.stopped}
+            @nc-reminders-change=${this.handleRemindersChange}
+          ></wc-invoice-reminders>
+        </wc-panel>
       </div>
 
       <wc-invoice-preview

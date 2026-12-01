@@ -304,7 +304,7 @@ web/                    # npm workspace for the SPA (see web/README.md)
                         #   wc-category-picker, wc-shortcut-help, wc-wordmark (diagonal),
                         #   wc-choice-card, wc-step-indicator, and the invoicing family
                         #   (wc-invoice-status, wc-invoice-table,
-                        #   wc-invoice-summary, wc-payment-list, wc-aging-bars,
+                        #   wc-invoice-summary, wc-payment-list, wc-invoice-reminders, wc-aging-bars,
                         #   wc-invoice-preview, wc-line-items, wc-invoice-form,
                         #   wc-payment-form, wc-client-form, wc-send-dialog),
                         #   wc-action-pills, wc-filter-chips, short-date.ts,

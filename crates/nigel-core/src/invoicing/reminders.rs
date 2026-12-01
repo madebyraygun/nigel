@@ -206,6 +206,118 @@ fn plan(due: NaiveDate, today: NaiveDate, offsets: &[i64], rows: &[ReminderRow])
     Plan { send, supersede }
 }
 
+/// An offset that will still be mailed if nothing about the invoice changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingReminder {
+    pub offset_days: i64,
+    /// The day it falls on. On or before the day asked about means the next
+    /// run sends it.
+    pub due_on: String,
+}
+
+/// Why nothing is pending for an invoice, in the order a reader would check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReminderStop {
+    Void,
+    Paid,
+    /// Not sent yet, so there is nothing to remind anyone of.
+    Draft,
+    NoDueDate,
+    /// See [`sent_from_nigel`].
+    NoPaymentLink,
+    /// The per-invoice switch.
+    InvoiceOff,
+    /// The global switch.
+    GlobalOff,
+}
+
+/// One invoice's reminders as a screen shows them: what was decided, what is
+/// still to come, and why nothing is when nothing is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderState {
+    /// The per-invoice switch.
+    pub enabled: bool,
+    /// The global switch.
+    pub global_enabled: bool,
+    pub history: Vec<ReminderRow>,
+    /// Empty whenever `stopped` is set.
+    pub pending: Vec<PendingReminder>,
+    pub stopped: Option<ReminderStop>,
+}
+
+/// Read one invoice's reminder state on `today`.
+///
+/// `invoice` is the stored row and `paid` its payments to date. `pending` is
+/// what [`run_reminders`] would do from here: of the offsets already passed
+/// only the one a run would send is listed, since the rest will be superseded
+/// by it, and nothing at or behind the latest offset already sent is.
+pub fn reminder_state(
+    conn: &Connection,
+    invoice: &Invoice,
+    paid: f64,
+    policy: &ReminderPolicy,
+    today: &str,
+) -> Result<ReminderState> {
+    let today = parse_date(&validate_date(today, "reference")?, "reference")?;
+    let enabled = reminders_enabled(conn, invoice.id)?;
+    let history = reminder_rows(conn, invoice.id)?;
+    let balance = MoneySummary::of(invoice, paid).balance;
+
+    let stopped = if invoice.voided_at.is_some() {
+        Some(ReminderStop::Void)
+    } else if invoice.published_at.is_none() {
+        Some(ReminderStop::Draft)
+    } else if balance <= 0.0 {
+        Some(ReminderStop::Paid)
+    } else if invoice.due_date.is_none() {
+        Some(ReminderStop::NoDueDate)
+    } else if !sent_from_nigel(invoice) {
+        Some(ReminderStop::NoPaymentLink)
+    } else if !enabled {
+        Some(ReminderStop::InvoiceOff)
+    } else if !policy.enabled {
+        Some(ReminderStop::GlobalOff)
+    } else {
+        None
+    };
+
+    let pending = match (stopped, invoice.due_date.as_deref()) {
+        (None, Some(due)) => {
+            let due = parse_date(due, "due")?;
+            let next = plan(due, today, policy.offsets(), &history).send;
+            let latest_sent = history
+                .iter()
+                .filter(|row| row.outcome == ReminderOutcome::Sent)
+                .map(|row| row.offset_days)
+                .max();
+            policy
+                .offsets()
+                .iter()
+                .copied()
+                .filter(|offset| history.iter().all(|row| row.offset_days != *offset))
+                .filter(|offset| latest_sent.is_none_or(|sent| *offset > sent))
+                .filter(|offset| offset_date(due, *offset) > today || Some(*offset) == next)
+                .map(|offset| PendingReminder {
+                    offset_days: offset,
+                    due_on: offset_date(due, offset).format("%Y-%m-%d").to_string(),
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+
+    Ok(ReminderState {
+        enabled,
+        global_enabled: policy.enabled,
+        history,
+        pending,
+        stopped,
+    })
+}
+
 /// What a sending run needs beyond the database.
 pub struct ReminderSenders<'a, M> {
     pub mailer: &'a M,
@@ -1053,6 +1165,180 @@ mod tests {
         let report = preview_reminders(&conn, "2026-08-15", &default_policy()).unwrap();
 
         assert!(report.has_failures());
+    }
+
+    fn state(conn: &Connection, id: i64, policy: &ReminderPolicy, today: &str) -> ReminderState {
+        let invoice = get_invoice(conn, id).unwrap();
+        let paid = paid_amount(conn, id).unwrap();
+        reminder_state(conn, &invoice, paid, policy, today).unwrap()
+    }
+
+    fn pending(state: &ReminderState) -> Vec<(i64, &str)> {
+        state
+            .pending
+            .iter()
+            .map(|p| (p.offset_days, p.due_on.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn the_state_lists_every_offset_still_to_come_with_its_date() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+
+        let state = state(&conn, id, &default_policy(), "2026-08-01");
+
+        assert!(state.enabled && state.global_enabled);
+        assert_eq!(state.stopped, None);
+        assert!(state.history.is_empty());
+        assert_eq!(
+            pending(&state),
+            vec![
+                (-3, "2026-08-11"),
+                (1, "2026-08-15"),
+                (7, "2026-08-21"),
+                (14, "2026-08-28"),
+                (30, "2026-09-13"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_state_agrees_with_what_the_next_run_does() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        let mail = FakeMail::default();
+        run(&conn, "2026-08-11", &default_policy(), &mail);
+
+        // +1 and +7 have passed with no row: a run sends +7 and supersedes +1,
+        // so +1 is not something still to come.
+        let before = state(&conn, id, &default_policy(), "2026-08-22");
+        assert_eq!(
+            before.history,
+            vec![ReminderRow {
+                offset_days: -3,
+                decided_on: "2026-08-11".into(),
+                outcome: Sent,
+            }]
+        );
+        assert_eq!(
+            pending(&before),
+            vec![(7, "2026-08-21"), (14, "2026-08-28"), (30, "2026-09-13")]
+        );
+
+        run(&conn, "2026-08-22", &default_policy(), &mail);
+        let after = state(&conn, id, &default_policy(), "2026-08-22");
+        assert_eq!(after.history.len(), 3);
+        assert_eq!(
+            pending(&after),
+            vec![(14, "2026-08-28"), (30, "2026-09-13")]
+        );
+    }
+
+    #[test]
+    fn an_offset_behind_the_latest_sent_is_not_pending() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        run(&conn, "2026-08-21", &on(&[7]), &FakeMail::default());
+
+        let state = state(&conn, id, &on(&[3, 7, 14]), "2026-08-22");
+
+        assert_eq!(pending(&state), vec![(14, "2026-08-28")]);
+    }
+
+    #[test]
+    fn the_state_says_why_nothing_is_pending() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        let off = ReminderPolicy::new(false, &DEFAULT_OFFSETS);
+        let today = "2026-08-01";
+
+        let global_off = state(&conn, id, &off, today);
+        assert_eq!(global_off.stopped, Some(ReminderStop::GlobalOff));
+        assert!(global_off.pending.is_empty());
+        assert!(!global_off.global_enabled && global_off.enabled);
+
+        set_reminders_enabled(&conn, id, false).unwrap();
+        let invoice_off = state(&conn, id, &default_policy(), today);
+        assert_eq!(invoice_off.stopped, Some(ReminderStop::InvoiceOff));
+        assert!(!invoice_off.enabled);
+        assert!(invoice_off.pending.is_empty());
+        set_reminders_enabled(&conn, id, true).unwrap();
+
+        conn.execute(
+            "UPDATE invoices SET stripe_payment_link_id = NULL, stripe_payment_link_url = NULL",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            state(&conn, id, &default_policy(), today).stopped,
+            Some(ReminderStop::NoPaymentLink)
+        );
+        publish(&conn, id);
+
+        record_payment(&conn, id, 2400.0, today, "ach", None, today).unwrap();
+        assert_eq!(
+            state(&conn, id, &default_policy(), today).stopped,
+            Some(ReminderStop::Paid)
+        );
+
+        let client = get_invoice(&conn, id).unwrap().client_id;
+        let items = vec![NewLineItem {
+            description: "Hosting".into(),
+            quantity: 1.0,
+            unit_amount: 450.0,
+        }];
+        let undated =
+            create_invoice(&conn, client, "2026-07-15", None, "USD", &items, None, None).unwrap();
+        publish(&conn, undated);
+        assert_eq!(
+            state(&conn, undated, &default_policy(), today).stopped,
+            Some(ReminderStop::NoDueDate)
+        );
+        void_invoice(&conn, undated, today).unwrap();
+        assert_eq!(
+            state(&conn, undated, &default_policy(), today).stopped,
+            Some(ReminderStop::Void)
+        );
+
+        let draft = create_invoice(
+            &conn,
+            client,
+            "2026-07-15",
+            Some("2026-08-14"),
+            "USD",
+            &items,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            state(&conn, draft, &default_policy(), today).stopped,
+            Some(ReminderStop::Draft)
+        );
+    }
+
+    #[test]
+    fn the_state_serializes_in_the_wire_vocabulary() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        run(&conn, "2026-08-11", &default_policy(), &FakeMail::default());
+        set_reminders_enabled(&conn, id, false).unwrap();
+
+        let json = serde_json::to_value(state(&conn, id, &default_policy(), "2026-08-12")).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "enabled": false,
+                "globalEnabled": true,
+                "history": [
+                    {"offsetDays": -3, "decidedOn": "2026-08-11", "outcome": "sent"}
+                ],
+                "pending": [],
+                "stopped": "invoice_off"
+            })
+        );
     }
 
     #[test]

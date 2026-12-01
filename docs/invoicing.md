@@ -894,7 +894,7 @@ each, and the table. The chips are links, so a filtered list is an address you
 can keep or bookmark. An invoice opens at `#/invoices/1254`.
 
 Opening an invoice gives you its totals, its line items, its payment history,
-the addresses it was published to, and a collapsed preview of the page a client
+the addresses it was published to, its payment reminders, and a collapsed preview of the page a client
 opens — rendered by the same code `invoice send` publishes, so it is the real
 document rather than an impression of it. The actions on that screen are the
 CLI's: **Send…** (**Resend…** once published), **Record payment…**, **Edit**,
@@ -913,6 +913,15 @@ the email is going to — before anything happens. If a step fails, the dialog
 stays open and shows where it stopped, in plain terms, with the gateway's own
 message underneath it. A failure after the email went out offers no retry, and
 says why: the client already has the invoice.
+
+The **Reminders** panel shows what has gone out for that invoice and what is
+still to come — each point in the cadence with its date, marked Sent, Passed
+over, Scheduled or Next run — and a switch that takes the invoice out of the
+cadence or puts it back, the same switch as `nigel invoice remind off|on`. The
+line under the switch says what happens next, or why nothing will: the invoice
+is paid, void, still a draft, has no due date, was never sent from Nigel, or
+reminders are off for the installation. Turning reminders on for the
+installation is done from the CLI, with `nigel invoice remind enable`.
 
 Drafting a new invoice is a full screen rather than a dialog, with repeatable
 line items and a running subtotal. A/R aging lives under **Reports** as its
