@@ -18,12 +18,13 @@ use serde::Serialize;
 
 use crate::error::{NigelError, Result};
 use crate::invoicing::clients::get_client;
-use crate::invoicing::document::{money, MoneySummary};
+use crate::invoicing::document::MoneySummary;
 use crate::invoicing::gateway::{Mailer, OutgoingMail};
 use crate::invoicing::invoices::{
     get_invoice, paid_amount, parse_date, validate_date, OPEN_STATUSES,
 };
 use crate::invoicing::r2::public_url;
+use crate::invoicing::render_text::render_reminder_text;
 use crate::invoicing::send::require_recipients;
 use crate::models::Invoice;
 
@@ -282,14 +283,6 @@ pub fn reminder_subject(number: i64) -> String {
     format!("Reminder: invoice {number}")
 }
 
-fn reminder_body(invoice: &Invoice, summary: &MoneySummary, page_url: &str) -> String {
-    format!(
-        "Invoice {}\n\nAmount outstanding: {}\n\nPay now: {page_url}",
-        invoice.number,
-        money(summary.balance, &invoice.currency)
-    )
-}
-
 /// What a run with nothing configured to send through would do: the same
 /// selection, reported, with no email and no row.
 pub fn preview_reminders(
@@ -389,7 +382,12 @@ pub fn run_reminders<M: Mailer>(
                     to: &recipients.to,
                     cc: &recipients.cc,
                     subject: &reminder_subject(invoice.number),
-                    text: &reminder_body(&invoice, &summary, &page_url),
+                    text: &render_reminder_text(
+                        &invoice,
+                        &summary,
+                        (today - due).num_days(),
+                        &page_url,
+                    ),
                     attachments: &[],
                 })?;
                 reminded.sent = true;
@@ -688,6 +686,38 @@ mod tests {
             body.contains(&format!("Pay now: {BASE}/{token}/index.html")),
             "got: {body}"
         );
+    }
+
+    /// The distance in the body is the run date against the due date, not the
+    /// offset being discharged: a catch-up run says how late it really is.
+    #[test]
+    fn the_email_says_how_far_from_the_due_date_the_run_is() {
+        let (_d, conn) = test_conn();
+        seed(&conn);
+        let mail = FakeMail::default();
+
+        run(&conn, "2026-08-11", &default_policy(), &mail);
+        run(&conn, "2026-09-11", &default_policy(), &mail);
+
+        let sent = mail.sent.borrow();
+        assert!(
+            sent[0]
+                .2
+                .starts_with("Invoice 1248 is due 2026-08-14 \u{2014} in 3 days."),
+            "got: {}",
+            sent[0].2
+        );
+        assert!(
+            sent[1]
+                .2
+                .starts_with("Invoice 1248 was due 2026-08-14 \u{2014} 28 days ago."),
+            "got: {}",
+            sent[1].2
+        );
+        assert!(sent[1].2.contains("Amount outstanding: $2,400.00"));
+        assert!(sent[1]
+            .2
+            .ends_with("If you've already paid, please ignore this."));
     }
 
     #[test]

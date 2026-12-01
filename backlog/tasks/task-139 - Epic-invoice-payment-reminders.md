@@ -1,10 +1,11 @@
 ---
 id: TASK-139
 title: 'Epic: invoice payment reminders'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@karim'
 created_date: '2026-09-11 16:20'
-updated_date: '2026-10-23 19:48'
+updated_date: '2026-12-01 22:12'
 labels:
   - epic
   - invoicing

@@ -1670,6 +1670,33 @@ payment link is created, and no PDF is attached. It needs the Mailgun keys and
 `public_base_url` and none of the Stripe or R2 keys. With reminders on and mail
 not configured, a run fails by naming the missing key and records nothing.
 
+### The email
+
+A reminder is four short lines of plain text and nothing else:
+
+```
+Subject: Reminder: invoice 1249
+
+Invoice 1249 was due 2026-08-14 — 28 days ago.
+
+Amount outstanding: $2,400.00
+
+Pay now: https://billing.example.com/i/ab12cd34/index.html
+
+If you've already paid, please ignore this.
+```
+
+It goes to the same people the invoice went to: the billing contact, with the
+client's other contacts copied. Before the due date the first line reads as a
+heads-up instead — `Invoice 1249 is due 2026-08-14 — in 3 days.` — and on the
+day itself, `is due today`. The distance is counted from the day of the run, so
+a reminder sent late says how late the invoice really is.
+
+The amount is the balance the published page and the PDF show, so a partly paid
+invoice quotes what is left. There are no line items and no PDF attached: both
+are one click away on the page, and repeating them makes a reminder read as a
+second invoice. The wording is the same at every point in the cadence.
+
 ### Running it from cron or launchd
 
 `nigel invoice remind run` is built to run with nobody at the keyboard, so **it
