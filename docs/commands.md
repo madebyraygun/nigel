@@ -124,6 +124,13 @@ nigel invoice schedule end 1                      # End it for good; history is 
 nigel invoice schedule end 1 --bill               # Bill the periods it still owes, then end
 nigel invoice schedule end 1 --forgive            # Write those periods off, then end
 nigel invoice schedule run                        # Generate everything due (cron/launchd; never prompts)
+nigel invoice remind enable                       # Turn payment reminders on (off until you do)
+nigel invoice remind disable                      # Turn them off again
+nigel invoice remind run                          # Send every reminder due (cron/launchd; never prompts)
+nigel invoice remind run --dry-run                # Show what would be sent; send and record nothing
+nigel invoice remind run --today 2026-09-01       # Run as of another date
+nigel invoice remind off 1248                     # Take one invoice out of the reminder cadence
+nigel invoice remind on 1248                      # Put it back
 nigel document kinds                              # List document kinds, including inactive ones
 nigel document kinds add "Statement of Work"      # Add a kind
 nigel document kinds rename 2 "Master Agreement"  # Rename a kind

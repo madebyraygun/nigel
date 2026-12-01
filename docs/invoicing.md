@@ -1579,6 +1579,130 @@ either. Then schedule the wrapper:
 The log and the exit status are the whole monitoring story: a run that could not
 send says so on stderr and exits non-zero.
 
+## Payment reminders
+
+An invoice that goes unpaid can be chased automatically: one command, run daily
+from cron or launchd, emails a short reminder for every open invoice that has
+reached a point in the cadence.
+
+**Reminders are off until you turn them on**, and upgrading Nigel never turns
+them on. The command mails clients with nobody watching, so starting it is a
+deliberate act:
+
+```bash
+nigel invoice remind enable            # turn reminders on for this installation
+nigel invoice remind disable           # and off again
+nigel invoice remind run --dry-run     # what a run would send; sends and records nothing
+nigel invoice remind run               # send every reminder currently due
+nigel invoice remind off 1248          # take one invoice out of the cadence
+nigel invoice remind on 1248           # put it back
+```
+
+Look at `remind run --dry-run` before the first real run. Switching reminders on
+puts every open invoice already on the books in scope, including ones long
+overdue, and each of those gets one email on the first run.
+
+### The cadence
+
+The cadence is a list of day offsets relative to each invoice's due date:
+negative before it, positive after. Two keys in `settings.json` hold it:
+
+| settings.json key | Meaning | Default |
+|---|---|---|
+| `reminders_enabled` | The global switch `remind enable` and `remind disable` write | `false` |
+| `reminder_offsets` | The cadence, in days from the due date | `[-3, 1, 7, 14, 30]` |
+
+With the default cadence a client hears three days before the due date, the day
+after it, and then at one week, two weeks and thirty days overdue. The list is
+also the cap: there is no separate maximum, and once the last offset has been
+dealt with the invoice is not chased again. Edit `reminder_offsets` to change
+it; order and repeats do not matter.
+
+There is one cadence for the installation. The escape hatch is per invoice:
+`remind off <number>` takes the invoice you are negotiating over out of the
+cadence without turning the feature off, and `remind on <number>` puts it back,
+picking up from whatever has not been dealt with yet.
+
+### What a run does
+
+An invoice is in scope when all of these hold:
+
+- money is owed on it — it is `sent`, `partial` or `overdue`
+- it has a due date
+- its own reminders switch is on
+- the global switch is on
+
+Paid in full, void, no due date, or either switch off: those stop it, and
+nothing else does. A partially paid invoice keeps being chased, and the email
+quotes what is still outstanding rather than the original total.
+
+**An invoice with no payment link is skipped.** A reminder is a pointer to the
+published page, and sending an invoice from Nigel is what publishes that page —
+the same send creates the invoice's Stripe payment link. An invoice that has no
+link got onto the books another way, in practice through
+`nigel invoice import`, which marks an unpaid invoice as sent without publishing
+anything. Reminding its client would mail a link that leads nowhere, so the run
+lists it as `skipped: no payment link`, mails nobody, and does not count it as a
+failure. Send the invoice from Nigel once and it joins the cadence. The payment
+link is a stand-in here: nothing on the books records that a page was uploaded,
+so an invoice whose link exists and whose page was later removed from the bucket
+by hand is still reminded.
+
+For each invoice in scope the run works out which offsets have passed and have
+not been dealt with, **sends one email for the latest of them**, and marks the
+earlier ones as passed over. A machine that was shut for three weeks therefore
+sends one current message per invoice rather than three in a minute.
+
+Every offset is dealt with exactly once per invoice, so a second run on the same
+day sends nothing, and a rerun after a cron misfire costs nothing. An offset
+added to the cadence behind one already sent — `3` dropped in after the `7`
+reminder went out — is marked passed over and never sent: a gentle nudge does
+not follow an escalation.
+
+A reminder that could not be sent is **reported and not recorded**. A client
+with no billing address, or a mail outage, leaves nothing behind, so the
+reminder goes out on the first run after the cause is fixed. Until then every
+run reports it and exits non-zero. One unsendable invoice does not stop the
+others.
+
+A run sends email and does nothing else: the published page is not rewritten, no
+payment link is created, and no PDF is attached. It needs the Mailgun keys and
+`public_base_url` and none of the Stripe or R2 keys. With reminders on and mail
+not configured, a run fails by naming the missing key and records nothing.
+
+### Running it from cron or launchd
+
+`nigel invoice remind run` is built to run with nobody at the keyboard, so **it
+never prompts**. On an encrypted database it takes the password from
+`NIGEL_DB_PASSWORD` or `NIGEL_DB_PASSWORD_FILE`, as `nigel invoice schedule run`
+does, and fails immediately when neither is set.
+
+It is a separate job from `invoice schedule run`, on purpose: the two fail
+independently, and reminders want to run daily where invoice generation may run
+monthly.
+
+```bash
+#!/bin/sh
+# ~/bin/nigel-remind-run.sh
+set -eu
+NIGEL_DB_PASSWORD="$(security find-generic-password -s nigel-db -w)" \
+  nigel invoice remind run
+```
+
+```cron
+# 08:00 every day
+0 8 * * * /Users/you/bin/nigel-remind-run.sh >> /Users/you/Library/Logs/nigel-reminders.log 2>&1
+```
+
+A cron line installed before reminders are enabled is harmless: the run prints
+`Reminders are off.` and exits clean. Like every command that reads the books,
+the run does the launch-time Stripe sync first (see
+[Sync on launch](#sync-on-launch)), so a payment taken through the payment link
+is recorded before anyone is reminded about it.
+
+`--today YYYY-MM-DD` runs as of another date, which with `--dry-run` answers
+"what goes out next Monday?" without sending anything.
+
 ## Trying it end to end in test mode
 
 With Stripe test-mode keys and a scratch R2 bucket exported, the whole round trip
