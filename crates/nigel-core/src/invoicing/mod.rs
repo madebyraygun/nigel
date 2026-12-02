@@ -7,6 +7,7 @@ pub mod invoices;
 pub mod logo;
 pub mod mailgun;
 pub mod r2;
+pub mod reminders;
 pub mod render;
 pub mod render_html;
 pub mod render_text;

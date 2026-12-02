@@ -139,6 +139,7 @@ crates/
         void.rs                # Void + best-effort teardown (deactivate link, republish voided page)
         import_invoiceshelf.rs # One-time InvoiceShelf SQLite import
         schedules.rs           # Recurring schedules: cadence, anchor, run history (billed and skipped), and the run that bills what is due
+        reminders.rs           # Payment reminders: the discharged offsets per invoice, the per-invoice switch, and the run that mails what is due
         wiring.rs              # Assembles a send/republish from settings — the one place invoicing meets `settings` (SendClients, DocumentClients)
       documents/            # Documents: filed PDFs sent for review, answered online or by hand, countersigned
         mod.rs                 # Module declarations
@@ -303,7 +304,7 @@ web/                    # npm workspace for the SPA (see web/README.md)
                         #   wc-category-picker, wc-shortcut-help, wc-wordmark (diagonal),
                         #   wc-choice-card, wc-step-indicator, and the invoicing family
                         #   (wc-invoice-status, wc-invoice-table,
-                        #   wc-invoice-summary, wc-payment-list, wc-aging-bars,
+                        #   wc-invoice-summary, wc-payment-list, wc-invoice-reminders, wc-aging-bars,
                         #   wc-invoice-preview, wc-line-items, wc-invoice-form,
                         #   wc-payment-form, wc-client-form, wc-send-dialog),
                         #   wc-action-pills, wc-filter-chips, short-date.ts,

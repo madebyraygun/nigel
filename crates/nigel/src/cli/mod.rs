@@ -20,6 +20,7 @@ pub mod imports;
 pub mod init;
 pub mod invoice;
 pub mod invoice_manager;
+pub mod invoice_remind;
 pub mod invoice_schedule;
 pub mod load;
 pub mod load_manager;
@@ -690,6 +691,39 @@ pub enum InvoiceCommands {
         #[command(subcommand)]
         command: InvoiceScheduleCommands,
     },
+    /// Payment reminders for unpaid invoices.
+    Remind {
+        #[command(subcommand)]
+        command: InvoiceRemindCommands,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum InvoiceRemindCommands {
+    /// Send every reminder currently due. Built for cron and launchd — it
+    /// never prompts. Does nothing until reminders are enabled.
+    Run {
+        /// Run as of this date instead of today: YYYY-MM-DD
+        #[arg(long)]
+        today: Option<String>,
+        /// Print what would be sent; send nothing and record nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Put one invoice back in the reminder cadence.
+    On {
+        /// Invoice number (shown in `nigel invoice list`)
+        number: i64,
+    },
+    /// Take one invoice out of the reminder cadence.
+    Off {
+        /// Invoice number (shown in `nigel invoice list`)
+        number: i64,
+    },
+    /// Turn reminders on for this installation.
+    Enable,
+    /// Turn reminders off for this installation.
+    Disable,
 }
 
 #[derive(Subcommand)]

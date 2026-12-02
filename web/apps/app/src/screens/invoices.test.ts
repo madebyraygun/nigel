@@ -15,6 +15,7 @@ import type {
   AgingReport,
   Client,
   InvoiceDetail,
+  InvoiceReminders,
   InvoiceListRow,
   StatusResponse,
 } from '../api/types.js';
@@ -104,6 +105,18 @@ const AGING: AgingReport = {
   outstanding: 4010,
 };
 
+/** 1250 on the default cadence: one reminder out, two still to come. */
+const REMINDERS: InvoiceReminders = {
+  enabled: true,
+  globalEnabled: true,
+  history: [{ offsetDays: -3, decidedOn: '2026-03-17', outcome: 'sent' }],
+  pending: [
+    { offsetDays: 1, dueOn: '2026-03-21' },
+    { offsetDays: 7, dueOn: '2026-03-27' },
+  ],
+  stopped: null,
+};
+
 const NOT_DELETABLE = {
   reason: 'not_deletable',
   message:
@@ -114,6 +127,7 @@ function detail(overrides: Partial<InvoiceDetail> = {}): InvoiceDetail {
   return {
     deleteBlocked: overrides.canDelete ? null : NOT_DELETABLE,
     emailGreeting: null,
+    reminders: REMINDERS,
     id: 3,
     number: 1250,
     clientId: 1,
@@ -476,6 +490,69 @@ describe('nigel-invoices-screen', () => {
     // The payment itself went through and the invoice is still on screen.
     expect(el.shadowRoot?.querySelector('[data-action-error]')).toBeNull();
     expect(el.shadowRoot?.querySelector('wc-invoice-summary')).toBeTruthy();
+  });
+
+  it('shows the reminder history and what is still to come', async () => {
+    const { el } = await mount('number=1250');
+
+    const reminders = el.shadowRoot?.querySelector('[data-reminders]') as HTMLElement & {
+      enabled: boolean;
+      asOf: string;
+      history: unknown[];
+      pending: unknown[];
+      stopped: string | null;
+    };
+    expect(reminders.enabled).toBe(true);
+    expect(reminders.asOf).toBe('2026-03-15');
+    expect(reminders.history).toEqual(REMINDERS.history);
+    expect(reminders.pending).toEqual(REMINDERS.pending);
+    expect(reminders.stopped).toBeNull();
+  });
+
+  it('switches reminders off for the invoice and shows the state the server stored', async () => {
+    const { el, fake } = await mount('number=1250');
+    const reminders = () =>
+      el.shadowRoot?.querySelector('[data-reminders]') as HTMLElement & {
+        enabled: boolean;
+        stopped: string | null;
+        pending: unknown[];
+      };
+
+    reminders().dispatchEvent(
+      new CustomEvent('nc-reminders-change', { detail: { enabled: false } }),
+    );
+    await settle(el);
+
+    expect(fake.calls).toContain('setInvoiceReminders:1250:false');
+    expect(reminders().enabled).toBe(false);
+    expect(reminders().stopped).toBe('invoice_off');
+    expect(reminders().pending).toEqual([]);
+
+    reminders().dispatchEvent(
+      new CustomEvent('nc-reminders-change', { detail: { enabled: true } }),
+    );
+    await settle(el);
+
+    expect(fake.calls).toContain('setInvoiceReminders:1250:true');
+    expect(reminders().enabled).toBe(true);
+    expect(reminders().stopped).toBeNull();
+  });
+
+  it('leaves the reminders switch where it was when the write fails', async () => {
+    const fake = client();
+    fake.setInvoiceRemindersError = new Error('The server could not be reached.');
+    const { el } = await mount('number=1250', fake);
+    const reminders = el.shadowRoot?.querySelector('[data-reminders]') as HTMLElement & {
+      enabled: boolean;
+    };
+
+    reminders.dispatchEvent(
+      new CustomEvent('nc-reminders-change', { detail: { enabled: false } }),
+    );
+    await settle(el);
+
+    expect(reminders.enabled).toBe(true);
+    expect(el.shadowRoot?.querySelector('[data-action-error]')).toBeTruthy();
   });
 
   it('records a payment and refetches the invoice', async () => {

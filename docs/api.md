@@ -824,7 +824,19 @@ The invoice's own fields flattened, plus everything a detail screen prints:
     "message": "Cannot delete: invoice has been sent, paid or voided — only an unsent draft with no payments can be deleted"
   },
   "asOf": "2026-03-15",
-  "emailGreeting": null
+  "emailGreeting": null,
+  "reminders": {
+    "enabled": true,
+    "globalEnabled": true,
+    "history": [
+      { "offsetDays": -3, "decidedOn": "2026-03-17", "outcome": "sent" }
+    ],
+    "pending": [
+      { "offsetDays": 1, "dueOn": "2026-03-21" },
+      { "offsetDays": 7, "dueOn": "2026-03-27" }
+    ],
+    "stopped": null
+  }
 }
 ```
 
@@ -832,6 +844,28 @@ The invoice's own fields flattened, plus everything a detail screen prints:
 with, stored as the template with its placeholders as written rather than the
 filled text the client read, and `null` when that send carried none or the
 invoice was never sent.
+
+`reminders` is the invoice's payment-reminder state, read on `asOf`:
+
+- **`enabled`** is the per-invoice switch, set with
+  `PUT /api/invoices/:number/reminders`. **`globalEnabled`** is the
+  installation's switch (`reminders_enabled` in settings.json), which no route
+  writes — it is turned on with `nigel invoice remind enable`.
+- **`history`** is every offset of the cadence already discharged, earliest
+  offset first: `offsetDays` relative to the due date (negative before it),
+  `decidedOn` the run date that dealt with it, and `outcome` `sent` or
+  `superseded` — a later reminder stood in for it and no email went out.
+- **`pending`** is every offset that will still be sent if nothing about the
+  invoice changes, with the day it falls on. A `dueOn` on or before `asOf`
+  means the next `nigel invoice remind run` sends it. Of several offsets that
+  have already passed only the one a run would send is listed, since the rest
+  will be superseded by it.
+- **`stopped`** is why `pending` is empty when something is holding reminders
+  back, and `null` otherwise. The first that applies of `void`, `draft`,
+  `paid`, `no_due_date`, `no_payment_link`, `invoice_off`, `global_off`.
+  `no_payment_link` is an invoice that was never sent from Nigel — an import —
+  and so has no published page for a reminder to link to. With `stopped` null
+  and `pending` empty, the cadence has run its course.
 
 The invoice's `token` is **never** on the wire: it is the only access control on
 a published invoice, and a response carrying one would put it into devtools
@@ -1130,6 +1164,7 @@ refused with `423 locked` until an encrypted database is unlocked. Three are
 | `/api/invoices/:number/duplicate` | `POST` | — | `InvoiceDetail` (`201`) |
 | `/api/invoices/:number/void` | `POST` | — | `VoidResult` |
 | `/api/invoices/:number/pay` | `POST` | `date`, `amount?`, `method?` | `PayResult` |
+| `/api/invoices/:number/reminders` | `PUT` | `enabled` | `InvoiceDetail` |
 | `/api/invoices/:number/send` | `POST` | `confirm` (must be `true`), `greeting?` | `SendResult` (with `configWarnings` and `warnings`) |
 | `/api/invoices/:number/email-preview` | `POST` | `greeting?` | `EmailPreview` |
 | `/api/invoices/sync` | `POST` | — | `SyncResult` |
@@ -1695,6 +1730,20 @@ invoice with nothing to charge `409 invoice_not_payable`; a document that is not
 a draft, belongs to an archived client or has a missing PDF gets its send's
 `409`, and an unusable recipient set its send's `409` or `400`. An unknown
 invoice or document is `404`.
+
+#### The reminders switch
+
+`PUT /api/invoices/:number/reminders` with `{ "enabled": false }` takes one
+invoice out of the payment-reminder cadence, and `true` puts it back. It
+answers the whole refreshed `InvoiceDetail`, whose `reminders` block carries the
+new state. The body names the state to settle on rather than toggling, so a
+request sent twice lands where it was aimed. It is accepted for an invoice in
+any status: the switch is a fact about the record, and `reminders.stopped` says
+whether anything else is holding reminders back. Nothing is sent by this route
+and no reminder already recorded is removed.
+
+A missing or non-boolean `enabled` is `400`; an unknown number is `404` with
+`details.reason` = `invoice_not_found`.
 
 #### Recording a payment
 

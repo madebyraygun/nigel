@@ -1,10 +1,11 @@
 ---
 id: TASK-139
 title: 'Epic: invoice payment reminders'
-status: To Do
-assignee: []
+status: Done
+assignee:
+  - '@karim'
 created_date: '2026-09-11 16:20'
-updated_date: '2026-10-23 19:48'
+updated_date: '2026-12-01 22:31'
 labels:
   - epic
   - invoicing
@@ -30,12 +31,14 @@ Recurring schedules shipped their engine and CLI with no web UI and the gap went
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Reminders are off until switched on, and an upgrade never turns them on by itself
-- [ ] #2 Every child below is closed before this epic is
+- [x] #1 Reminders are off until switched on, and an upgrade never turns them on by itself
+- [x] #2 Every child below is closed before this epic is
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Direction (decision-12): reminders need only published-item data (recipient, amount, due date, paid status), so in 3.0 Nigel Cloud can send them with no device online. Do not make the reminder engine depend on reading books data at send time.
+
+Shipped on the invoice-reminders branch as TASK-139.1 through 139.4. The global switch is reminders_enabled in settings.json, serde-default false, turned on with 'nigel invoice remind enable'. An invoice with no Stripe payment link is skipped, since the InvoiceShelf import marks invoices sent without publishing a page.
 <!-- SECTION:NOTES:END -->

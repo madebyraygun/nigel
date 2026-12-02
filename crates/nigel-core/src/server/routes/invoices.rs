@@ -22,7 +22,7 @@ use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,7 @@ use crate::invoicing::greeting::{self, EmailPreview};
 use crate::invoicing::invoices::{
     self as inv, AgingReport, InvoiceListRow, InvoiceUpdate, NewLineItem,
 };
+use crate::invoicing::reminders::{self, ReminderState};
 use crate::invoicing::render::{render_invoice, RenderedInvoice};
 use crate::invoicing::render_html::load_template;
 use crate::invoicing::send::{
@@ -67,6 +68,7 @@ pub fn routes() -> Router<AppState> {
         .route("/invoices/{number}/duplicate", post(duplicate))
         .route("/invoices/{number}/void", post(void))
         .route("/invoices/{number}/pay", post(pay))
+        .route("/invoices/{number}/reminders", put(set_reminders))
         .route("/invoices/{number}/preview", get(preview_html))
         .route("/invoices/{number}/preview.pdf", get(preview_pdf))
 }
@@ -110,6 +112,10 @@ struct InvoiceDetail {
     /// with its placeholders as written, not the text a recipient read — or
     /// `null` when it had none or the invoice was never sent.
     email_greeting: Option<String>,
+    /// Payment reminders for this invoice: both switches, the offsets already
+    /// discharged, the ones still to come as of `as_of`, and why none are when
+    /// none are.
+    reminders: ReminderState,
 }
 
 /// A delete the detail already knows would be refused.
@@ -160,6 +166,8 @@ fn detail_for(conn: &Connection, invoice: Invoice, today: &str) -> ApiResult<Inv
     });
     let can_delete = delete_blocked.is_none();
     let email_greeting = inv::email_greeting(conn, invoice.id)?;
+    let policy = crate::settings::reminder_policy_from(&crate::settings::load_settings());
+    let reminders = reminders::reminder_state(conn, &invoice, paid, &policy, today)?;
 
     let invoice = inv::with_effective_status(invoice, paid, today);
 
@@ -179,6 +187,7 @@ fn detail_for(conn: &Connection, invoice: Invoice, today: &str) -> ApiResult<Inv
         delete_blocked,
         as_of: today.to_string(),
         email_greeting,
+        reminders,
     })
 }
 
@@ -581,6 +590,34 @@ async fn destroy(
     })
     .await?;
     Ok(Deleted::new(id))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemindersRequest {
+    enabled: bool,
+}
+
+/// `PUT /api/invoices/{number}/reminders` — the per-invoice reminders switch.
+///
+/// Takes the state to settle on rather than toggling, so a request sent twice
+/// lands where it was aimed. Allowed on an invoice in any status: the switch
+/// is a fact about the record, and the detail's `reminders.stopped` says
+/// whether anything else is holding reminders back. The global switch is not
+/// reachable from here.
+async fn set_reminders(
+    State(state): State<AppState>,
+    ApiPath(number): ApiPath<i64>,
+    ApiJson(request): ApiJson<RemindersRequest>,
+) -> ApiResult<Json<InvoiceDetail>> {
+    let today = crate::clock::today();
+    let detail = with_conn_api(&state, move |conn| {
+        let invoice = find_invoice(conn, number)?;
+        reminders::set_reminders_enabled(conn, invoice.id, request.enabled)?;
+        detail_for(conn, invoice, &today)
+    })
+    .await?;
+    Ok(Json(detail))
 }
 
 /// `amount` omitted means the whole outstanding balance, exactly as `--amount`
@@ -1379,6 +1416,133 @@ mod tests {
         assert_eq!(body["canSend"], true);
         assert_eq!(body["canDelete"], false);
         assert_eq!(body["asOf"], "2026-03-15", "{body}");
+    }
+
+    fn turn_reminders_on() {
+        let mut settings = crate::settings::load_settings();
+        settings.reminders_enabled = true;
+        crate::settings::save_settings(&settings).expect("settings");
+    }
+
+    #[tokio::test]
+    async fn the_detail_carries_reminder_state_and_reminders_are_off_by_default() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let (app, token) = app_for(&db_path);
+
+        // 1251: sent, due 2026-04-06, carrying a payment link.
+        let body = ok_json(&app, "/api/invoices/1251?asOf=2026-04-01", &token).await;
+        let reminders = &body["reminders"];
+        assert_eq!(reminders["enabled"], true, "{body}");
+        assert_eq!(reminders["globalEnabled"], false, "{body}");
+        assert_eq!(reminders["stopped"], "global_off", "{body}");
+        assert_eq!(reminders["history"], json!([]));
+        assert_eq!(reminders["pending"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn the_detail_lists_discharged_and_pending_offsets_once_reminders_are_on() {
+        let _config = TempConfig::new();
+        turn_reminders_on();
+        let (_dir, db_path) = seeded_db();
+        let (app, token) = app_for(&db_path);
+        let conn = crate::db::open_connection(&db_path, None).expect("open db");
+        let id = crate::invoicing::invoices::get_invoice_by_number(&conn, 1251)
+            .unwrap()
+            .id;
+        conn.execute(
+            "INSERT INTO invoice_reminders (invoice_id, offset_days, decided_on, outcome)
+             VALUES (?1, -3, '2026-04-03', 'sent'), (?1, 1, '2026-04-14', 'superseded'),
+                    (?1, 7, '2026-04-14', 'sent')",
+            [id],
+        )
+        .unwrap();
+
+        let body = ok_json(&app, "/api/invoices/1251?asOf=2026-04-15", &token).await;
+        let reminders = &body["reminders"];
+        assert_eq!(reminders["globalEnabled"], true, "{body}");
+        assert!(reminders["stopped"].is_null(), "{body}");
+        assert_eq!(
+            reminders["history"],
+            json!([
+                {"offsetDays": -3, "decidedOn": "2026-04-03", "outcome": "sent"},
+                {"offsetDays": 1, "decidedOn": "2026-04-14", "outcome": "superseded"},
+                {"offsetDays": 7, "decidedOn": "2026-04-14", "outcome": "sent"},
+            ])
+        );
+        assert_eq!(
+            reminders["pending"],
+            json!([
+                {"offsetDays": 14, "dueOn": "2026-04-20"},
+                {"offsetDays": 30, "dueOn": "2026-05-06"},
+            ])
+        );
+
+        // The other reasons nothing is pending, read off the seeded invoices.
+        for (number, stopped) in [
+            (1247, "void"),
+            (1248, "paid"),
+            (1252, "draft"),
+            (1249, "no_payment_link"),
+        ] {
+            let body = ok_json(&app, &format!("/api/invoices/{number}"), &token).await;
+            assert_eq!(body["reminders"]["stopped"], stopped, "{number}: {body}");
+            assert_eq!(body["reminders"]["pending"], json!([]), "{number}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_reminders_switch_settles_on_the_state_asked_for() {
+        let _config = TempConfig::new();
+        turn_reminders_on();
+        let (_dir, db_path) = seeded_db();
+        let (app, token) = app_for(&db_path);
+        let uri = "/api/invoices/1251/reminders";
+
+        for _ in 0..2 {
+            let (status, body) = put_json(&app, uri, &token, &json!({"enabled": false})).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["number"], 1251, "the whole detail: {body}");
+            assert_eq!(body["reminders"]["enabled"], false);
+            assert_eq!(body["reminders"]["stopped"], "invoice_off");
+            assert_eq!(body["reminders"]["pending"], json!([]));
+        }
+        let read = ok_json(&app, "/api/invoices/1251", &token).await;
+        assert_eq!(read["reminders"]["enabled"], false, "it persisted: {read}");
+
+        let (status, body) = put_json(&app, uri, &token, &json!({"enabled": true})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["reminders"]["enabled"], true);
+        assert!(body["reminders"]["stopped"].is_null(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_reminders_switch_refuses_a_bad_body_and_an_unknown_invoice() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let (app, token) = app_for(&db_path);
+
+        let (status, body) =
+            put_json(&app, "/api/invoices/1251/reminders", &token, &json!({})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let (status, body) = put_json(
+            &app,
+            "/api/invoices/1251/reminders",
+            &token,
+            &json!({"enabled": "yes"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        let (status, body) = put_json(
+            &app,
+            "/api/invoices/9999/reminders",
+            &token,
+            &json!({"enabled": false}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["error"]["details"]["reason"], "invoice_not_found");
     }
 
     #[tokio::test]
