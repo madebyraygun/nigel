@@ -400,6 +400,66 @@ export interface UnlockResponse {
   locked: boolean;
 }
 
+// -- signing in ---------------------------------------------------------------
+
+/** A signed-in user's role. The order is `read_only < bookkeeper < admin`. */
+export type Role = 'admin' | 'bookkeeper' | 'read_only';
+
+/** `UserBody`: a user as the API shows one, with no hash or secret. */
+export interface UserBody {
+  id: number;
+  email: string;
+  displayName: string;
+  role: Role;
+  totpEnabled: boolean;
+  mustChangePassword: boolean;
+}
+
+/** `POST /api/auth/login` */
+export interface LoginRequest {
+  email: string;
+  password: string;
+  /** The six-digit code, only once the server has answered `totp_required`. */
+  code?: string;
+  client: 'browser';
+}
+
+/** `POST /api/auth/login`, for a `browser` client: the session rides in the cookie. */
+export interface LoginResponse {
+  user: UserBody;
+}
+
+/** `POST /api/auth/logout` */
+export interface LoggedOut {
+  loggedOut: boolean;
+}
+
+/**
+ * `GET /api/auth/me`. In local mode, and on a desktop shell, `user` is null
+ * and `role` is `admin`; a client keys what it shows off `role`.
+ */
+export interface MeResponse {
+  mode: 'local' | 'shared';
+  user: UserBody | null;
+  role: Role;
+}
+
+/** `POST /api/account/password` */
+export interface ChangeOwnPasswordRequest {
+  currentPassword: string;
+  newPassword: string;
+}
+
+/** `POST /api/account/password` */
+export interface PasswordChanged {
+  changed: boolean;
+}
+
+/** `details` on a `429 too_many_attempts` or a `503 busy`. */
+export interface RetryAfterDetails {
+  retryAfterMs: number;
+}
+
 /** `POST /api/setup` — what to do once the books exist. */
 export type SetupAction = 'fresh' | 'demo';
 

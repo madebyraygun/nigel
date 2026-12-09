@@ -17,6 +17,12 @@ import {
   type CategorizeResult,
   type CategoryRow,
   type ChangePasswordRequest,
+  type ChangeOwnPasswordRequest,
+  type LoggedOut,
+  type LoginRequest,
+  type LoginResponse,
+  type MeResponse,
+  type PasswordChanged,
   type Client,
   type ClientDetail,
   type ClientPatch,
@@ -112,6 +118,16 @@ import {
 export const appLocked: Signal.State<boolean> = signal(false);
 export const appUnauthorized: Signal.State<boolean> = signal(false);
 
+/**
+ * Shared mode, and no live session: a 401 whose `details.mode` is `shared`.
+ * The SPA can do something about this one — show the sign-in screen — which
+ * is why it is not `appUnauthorized`.
+ */
+export const appSignInRequired: Signal.State<boolean> = signal(false);
+
+/** The signed-in user must replace a temporary password before anything else. */
+export const appPasswordChangeRequired: Signal.State<boolean> = signal(false);
+
 /** Status codes the server uses, for responses that carry no envelope. */
 const STATUS_CODES: Record<number, ApiErrorCode> = {
   400: 'bad_request',
@@ -121,10 +137,23 @@ const STATUS_CODES: Record<number, ApiErrorCode> = {
   409: 'conflict',
   413: 'payload_too_large',
   423: 'locked',
+  429: 'too_many_attempts',
   500: 'internal',
   501: 'feature_disabled',
   502: 'upstream_failed',
+  503: 'busy',
 };
+
+/**
+ * 401 codes that answer a form rather than report a missing session: a wrong
+ * database password, wrong sign-in credentials, and a sign-in that needs its
+ * two-step code.
+ */
+const NOT_A_DEAD_SESSION: ReadonlySet<ApiErrorCode> = new Set([
+  'invalid_password',
+  'invalid_credentials',
+  'totp_required',
+]);
 
 /** A failed API call, normalized from the error envelope. */
 export class ApiError extends Error {
@@ -160,7 +189,25 @@ export class ApiError extends Error {
    * session went away.
    */
   get isUnauthorized(): boolean {
-    return this.status === 401 && this.code !== 'invalid_password';
+    return this.status === 401 && !NOT_A_DEAD_SESSION.has(this.code) && !this.isSignInRequired;
+  }
+
+  /** Shared mode, with no live session: the sign-in screen is the answer. */
+  get isSignInRequired(): boolean {
+    if (this.status !== 401 || this.code !== 'unauthorized') return false;
+    const details = this.details as { mode?: unknown } | undefined;
+    return details?.mode === 'shared';
+  }
+
+  get isPasswordChangeRequired(): boolean {
+    return this.status === 403 && this.code === 'password_change_required';
+  }
+
+  /** How long a `429` or `503` asks the caller to wait, or null when it did not say. */
+  get retryAfterMs(): number | null {
+    if (this.status !== 429 && this.status !== 503) return null;
+    const ms = (this.details as { retryAfterMs?: unknown } | undefined)?.retryAfterMs;
+    return typeof ms === 'number' && ms >= 0 ? ms : null;
   }
 
   /**
@@ -354,6 +401,19 @@ export interface ApiClient {
 
   /** Create the books. Answers with the status of what it created. */
   setup(input: SetupRequest): Promise<StatusResponse>;
+
+  /**
+   * Sign in, in shared mode. A wrong email or password, a wrong code and
+   * `totp_required` all come back as an `ApiError` the sign-in form reads;
+   * none of them raises a transport signal.
+   */
+  login(input: Omit<LoginRequest, 'client'>): Promise<LoginResponse>;
+  /** End this session. Answers the same in local mode, where there is none. */
+  logout(): Promise<LoggedOut>;
+  /** Who is signed in, and the mode; answers in both modes. */
+  me(): Promise<MeResponse>;
+  /** The signed-in user's own password; clears a must-change flag. */
+  changeOwnPassword(input: ChangeOwnPasswordRequest): Promise<PasswordChanged>;
 
   getPnl(params?: ReportDateParams): Promise<ReportEnvelope<PnlReport>>;
   getBalance(): Promise<ReportEnvelope<BalanceReport>>;
@@ -699,6 +759,28 @@ export class FetchApiClient implements ApiClient {
 
   unlock(password: string): Promise<UnlockResponse> {
     return this.request<UnlockResponse>('POST', '/unlock', { password });
+  }
+
+  async login(input: Omit<LoginRequest, 'client'>): Promise<LoginResponse> {
+    const body: LoginRequest = { ...input, client: 'browser' };
+    const answer = await this.request<LoginResponse>('POST', '/auth/login', body);
+    appSignInRequired.set(false);
+    appPasswordChangeRequired.set(answer.user.mustChangePassword);
+    return answer;
+  }
+
+  logout(): Promise<LoggedOut> {
+    return this.request<LoggedOut>('POST', '/auth/logout');
+  }
+
+  me(): Promise<MeResponse> {
+    return this.request<MeResponse>('GET', '/auth/me');
+  }
+
+  async changeOwnPassword(input: ChangeOwnPasswordRequest): Promise<PasswordChanged> {
+    const answer = await this.request<PasswordChanged>('POST', '/account/password', input);
+    appPasswordChangeRequired.set(false);
+    return answer;
   }
 
   async setup(input: SetupRequest): Promise<StatusResponse> {
@@ -1314,6 +1396,8 @@ export class FetchApiClient implements ApiClient {
   private toApiError(error: ApiError): ApiError {
     if (error.isLocked) appLocked.set(true);
     if (error.isUnauthorized) appUnauthorized.set(true);
+    if (error.isSignInRequired) appSignInRequired.set(true);
+    if (error.isPasswordChangeRequired) appPasswordChangeRequired.set(true);
     return error;
   }
 }

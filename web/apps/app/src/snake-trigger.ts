@@ -177,6 +177,8 @@ export function snakeAllowedOnBoot(boot: BootPhase): boolean {
   switch (boot) {
     case 'ready':
       return true;
+    case 'sign-in':
+    case 'change-password':
     case 'starting':
     case 'locked':
     case 'needs-setup':

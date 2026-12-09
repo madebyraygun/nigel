@@ -37,6 +37,15 @@ export { WcSpinner, type WcSpinnerSize } from './wc-spinner.js';
 export { WcPanel } from './wc-panel.js';
 export { WcUnlockCard, type NcUnlockDetail } from './wc-unlock-card.js';
 export {
+  WcLoginCard,
+  type NcLoginStep,
+  type NcSignInDetail,
+  type NcSignInCodeDetail,
+  type NcChangePasswordDetail,
+} from './wc-login-card.js';
+export { WcRoleBadge, roleLabel, type NcRole } from './wc-role-badge.js';
+export { WcAccountMenu } from './wc-account-menu.js';
+export {
   WcPasswordForm,
   type NcPasswordSubmitDetail,
   type WcPasswordLayout,

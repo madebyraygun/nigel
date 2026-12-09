@@ -86,6 +86,13 @@ import type {
   PasswordStateResponse,
   PayInvoiceRequest,
   PingResponse,
+  ChangeOwnPasswordRequest,
+  LoggedOut,
+  LoginRequest,
+  LoginResponse,
+  MeResponse,
+  PasswordChanged,
+  UserBody,
   PnlReport,
   ReconcileRequest,
   ReconcileResult,
@@ -117,7 +124,7 @@ import type {
   VoidResult,
 } from "../api/types.js";
 import { DOCUMENT_SEND_STEPS, UPLOAD_NOT_FOUND } from "../api/types.js";
-import { ApiError } from "../api/client.js";
+import { ApiError, appPasswordChangeRequired, appSignInRequired } from "../api/client.js";
 
 /**
  * The query a register request would carry, in a stable key order so a test
@@ -200,6 +207,25 @@ export const EMPTY_IMPORT_CONFIRMATION: ImportConfirmation = {
   stillFlagged: 0,
   snapshot: "/tmp/nigel/snapshots/pre-import-20250401-120000.db",
 };
+
+/** What `GET /api/auth/me` answers in local mode and on a desktop shell. */
+export const LOCAL_ME: MeResponse = { mode: 'local', user: null, role: 'admin' };
+
+/** A signed-in admin, from the fixture cast. */
+export const ACME_ADMIN: UserBody = {
+  id: 1,
+  email: 'owner@acme.example',
+  displayName: 'Ada Acme',
+  role: 'admin',
+  totpEnabled: false,
+  mustChangePassword: false,
+};
+
+export const sharedMe = (user: UserBody): MeResponse => ({
+  mode: 'shared',
+  user,
+  role: user.role,
+});
 
 export const UNLOCKED_STATUS: StatusResponse = {
   initialized: true,
@@ -419,6 +445,47 @@ export class FakeApiClient implements ApiClient {
     this.calls.push("getStatus");
     if (this.statusError) throw this.statusError;
     return this.status;
+  }
+
+  /** What `me()` answers; a shared-mode client sets a user here. */
+  meResponse: MeResponse = LOCAL_ME;
+  meError: Error | null = null;
+  /** Each sign-in answers the next of these, or succeeds as `signInAs` once they run out. */
+  loginErrors: Error[] = [];
+  signInAs: UserBody = ACME_ADMIN;
+  logoutError: Error | null = null;
+  changeOwnPasswordError: Error | null = null;
+
+  async login(input: Omit<LoginRequest, 'client'>): Promise<LoginResponse> {
+    this.calls.push(`login:${input.email}${input.code ? `:${input.code}` : ''}`);
+    const error = this.loginErrors.shift();
+    if (error) throw error;
+    this.meResponse = sharedMe(this.signInAs);
+    appSignInRequired.set(false);
+    appPasswordChangeRequired.set(this.signInAs.mustChangePassword);
+    return { user: this.signInAs };
+  }
+
+  async logout(): Promise<LoggedOut> {
+    this.calls.push('logout');
+    if (this.logoutError) throw this.logoutError;
+    return { loggedOut: true };
+  }
+
+  async me(): Promise<MeResponse> {
+    this.calls.push('me');
+    if (this.meError) throw this.meError;
+    return this.meResponse;
+  }
+
+  async changeOwnPassword(input: ChangeOwnPasswordRequest): Promise<PasswordChanged> {
+    this.calls.push(`changeOwnPassword:${input.currentPassword}:${input.newPassword}`);
+    if (this.changeOwnPasswordError) throw this.changeOwnPasswordError;
+    if (this.meResponse.user) {
+      this.meResponse = sharedMe({ ...this.meResponse.user, mustChangePassword: false });
+    }
+    appPasswordChangeRequired.set(false);
+    return { changed: true };
   }
 
   async unlock(password: string): Promise<UnlockResponse> {

@@ -41,7 +41,8 @@ export function narrowViewport(query: NarrowQuery | undefined = defaultNarrowQue
  * slot, the scrolling content area, and the single toast region.
  *
  * The top bar is drawn here from properties — the breadcrumb (book, screen,
- * any level below it), the search pill and the refresh button — and the
+ * any level below it), the search pill and the refresh button, then the
+ * `account` slot for who is signed in — and the
  * shell says what was asked for with events rather than acting on it:
  * `nc-palette-open` from the book and the pill, `nc-navigate` from an earlier
  * breadcrumb level, `nc-refresh` from refresh, `nc-sidebar-toggle` from the
@@ -501,6 +502,7 @@ export class WcAppShell extends LitElement {
           >
             <wc-icon-refresh label="Refresh"></wc-icon-refresh>
           </wa-button>
+          <slot name="account"></slot>
         </header>
         <div class=${this.hasBanner ? 'banner filled' : 'banner'} part="banner">
           <slot name="banner" @slotchange=${this.onBannerChange}></slot>
