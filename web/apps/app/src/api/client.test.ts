@@ -1,5 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { ApiError, FetchApiClient, appLocked, appUnauthorized } from './client.js';
+import {
+  ApiError,
+  FetchApiClient,
+  appLocked,
+  appPasswordChangeRequired,
+  appSignInRequired,
+  appUnauthorized,
+} from './client.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -25,6 +32,140 @@ describe('FetchApiClient', () => {
   beforeEach(() => {
     appLocked.set(false);
     appUnauthorized.set(false);
+    appSignInRequired.set(false);
+    appPasswordChangeRequired.set(false);
+  });
+
+  describe('signing in', () => {
+    const user = {
+      id: 1,
+      email: 'owner@acme.example',
+      displayName: 'Ada Acme',
+      role: 'admin',
+      totpEnabled: false,
+      mustChangePassword: false,
+    };
+
+    it('posts a browser sign-in, with the code only when given', async () => {
+      const fetchImpl = vi.fn().mockImplementation(async () => jsonResponse({ user }));
+      const client = clientFor(fetchImpl);
+      await client.login({ email: 'owner@acme.example', password: 'correct horse' });
+      await client.login({ email: 'owner@acme.example', password: 'correct horse', code: '123456' });
+
+      const [url, init] = fetchImpl.mock.calls[0];
+      expect(url).toBe('/api/auth/login');
+      expect(init.method).toBe('POST');
+      expect(JSON.parse(init.body)).toEqual({
+        email: 'owner@acme.example',
+        password: 'correct horse',
+        client: 'browser',
+      });
+      expect(JSON.parse(fetchImpl.mock.calls[1][1].body).code).toBe('123456');
+    });
+
+    it('a sign-in leaves both gates where they are: who-am-I decides them', async () => {
+      appSignInRequired.set(true);
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(jsonResponse({ user: { ...user, mustChangePassword: true } }));
+      await clientFor(fetchImpl).login({ email: 'owner@acme.example', password: 'x' });
+      expect(appSignInRequired.get()).toBe(true);
+      expect(appPasswordChangeRequired.get()).toBe(false);
+    });
+
+    it('tells a role refusal from any other 403', async () => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValueOnce(envelope('forbidden', 'No.', { reason: 'role', required: 'admin' }, 403))
+        .mockResolvedValueOnce(envelope('forbidden', 'No.', { reason: 'origin_required' }, 403));
+      const client = clientFor(fetchImpl);
+      await expect(client.getStatus()).rejects.toMatchObject({ isRoleForbidden: true });
+      await expect(client.getStatus()).rejects.toMatchObject({ isRoleForbidden: false });
+    });
+
+    it('a shared-mode 401 asks for sign-in, not for the token link', async () => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(envelope('unauthorized', 'Sign in.', { mode: 'shared' }, 401));
+      await expect(clientFor(fetchImpl).getStatus()).rejects.toBeInstanceOf(ApiError);
+      expect(appSignInRequired.get()).toBe(true);
+      expect(appUnauthorized.get()).toBe(false);
+    });
+
+    it('a local-mode 401 is still the dead token session', async () => {
+      const fetchImpl = vi.fn().mockResolvedValue(envelope('unauthorized', 'No session.', undefined, 401));
+      await expect(clientFor(fetchImpl).getStatus()).rejects.toBeInstanceOf(ApiError);
+      expect(appUnauthorized.get()).toBe(true);
+      expect(appSignInRequired.get()).toBe(false);
+    });
+
+    it.each(['invalid_credentials', 'totp_required'])(
+      'a %s answers the form and raises no signal',
+      async (code) => {
+        const fetchImpl = vi.fn().mockResolvedValue(envelope(code, 'No.', undefined, 401));
+        await expect(
+          clientFor(fetchImpl).login({ email: 'owner@acme.example', password: 'x' }),
+        ).rejects.toMatchObject({ code });
+        expect(appUnauthorized.get()).toBe(false);
+        expect(appSignInRequired.get()).toBe(false);
+      },
+    );
+
+    it('a password_change_required from any call raises its gate', async () => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(envelope('password_change_required', 'Change it.', undefined, 403));
+      await expect(clientFor(fetchImpl).getAccounts()).rejects.toBeInstanceOf(ApiError);
+      expect(appPasswordChangeRequired.get()).toBe(true);
+    });
+
+    it('a password change lowers it', async () => {
+      appPasswordChangeRequired.set(true);
+      const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ changed: true }));
+      await clientFor(fetchImpl).changeOwnPassword({ currentPassword: 'a', newPassword: 'b' });
+      const [url, init] = fetchImpl.mock.calls[0];
+      expect(url).toBe('/api/account/password');
+      expect(JSON.parse(init.body)).toEqual({ currentPassword: 'a', newPassword: 'b' });
+      expect(appPasswordChangeRequired.get()).toBe(false);
+    });
+
+    it.each([
+      [429, 'too_many_attempts'],
+      [503, 'busy'],
+    ])('reads how long a %i asks to wait', async (status, code) => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(envelope(code, 'Wait.', { retryAfterMs: 4000 }, status));
+      const error = await clientFor(fetchImpl)
+        .login({ email: 'owner@acme.example', password: 'x' })
+        .catch((e: ApiError) => e);
+      expect((error as ApiError).retryAfterMs).toBe(4000);
+    });
+
+    it('has no wait on other refusals', () => {
+      const error = new ApiError({
+        code: 'invalid_credentials',
+        rawCode: 'invalid_credentials',
+        message: 'No.',
+        status: 401,
+        details: { retryAfterMs: 4000 },
+      });
+      expect(error.retryAfterMs).toBeNull();
+    });
+
+    it('signs out and asks who is signed in on their own routes', async () => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse({ loggedOut: true }))
+        .mockResolvedValueOnce(jsonResponse({ mode: 'local', user: null, role: 'admin' }));
+      const client = clientFor(fetchImpl);
+      await client.logout();
+      await expect(client.me()).resolves.toEqual({ mode: 'local', user: null, role: 'admin' });
+      expect(fetchImpl.mock.calls.map(([url, init]) => [init.method, url])).toEqual([
+        ['POST', '/api/auth/logout'],
+        ['GET', '/api/auth/me'],
+      ]);
+    });
   });
 
   describe('requests', () => {

@@ -1,16 +1,27 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import './nigel-app.js';
 import type { NigelApp } from './nigel-app.js';
-import { appLocked, appUnauthorized, ApiError } from '../api/index.js';
+import {
+  appLocked,
+  appPasswordChangeRequired,
+  appSignInRequired,
+  appUnauthorized,
+  ApiError,
+  FetchApiClient,
+} from '../api/index.js';
+import { BUSY_MESSAGE } from '../state/session.js';
+import { ACCOUNT_UNREADABLE } from '../screens/sign-in.js';
 import { resetAppStore } from '../state/app-store.js';
 import { setUnsavedChanges, unsavedChanges } from '../state/unsaved.js';
 import { consumeMenuIntent, requestMenuIntent, resetMenuIntent } from '../state/menu-intent.js';
-import type { MenuCommand } from '../api/index.js';
+import type { ApiClient, MenuCommand } from '../api/index.js';
 import { readSidebarCollapsed } from '../shell-preferences.js';
 import {
+  ACME_ADMIN,
   FakeApiClient,
   LOCKED_STATUS,
   UNINITIALIZED_STATUS,
+  sharedMe,
 } from '../__mocks__/fake-api-client.js';
 
 /**
@@ -18,7 +29,7 @@ import {
  * root container can run on an ApiClient that never opens a socket, the seam
  * really is swappable for Tauri or a remote server.
  */
-async function mount(client = new FakeApiClient()): Promise<NigelApp> {
+async function mount(client: ApiClient = new FakeApiClient()): Promise<NigelApp> {
   const el = document.createElement('nigel-app');
   el.client = client;
   document.body.appendChild(el);
@@ -50,6 +61,8 @@ describe('nigel-app', () => {
     resetAppStore();
     appLocked.set(false);
     appUnauthorized.set(false);
+    appSignInRequired.set(false);
+    appPasswordChangeRequired.set(false);
     window.location.hash = '';
   });
 
@@ -670,7 +683,7 @@ describe('nigel-app', () => {
       // The whole acceptance criterion in one assertion.
       const client = freshClient();
       await mount(client);
-      expect(client.calls).toEqual(['getStatus']);
+      expect(client.calls).toEqual(['me', 'getStatus']);
     });
   });
 
@@ -705,7 +718,7 @@ describe('nigel-app', () => {
       // makes while locked is the one that told it it was locked.
       const client = lockedClient();
       await mount(client);
-      expect(client.calls).toEqual(['getStatus']);
+      expect(client.calls).toEqual(['me', 'getStatus']);
     });
 
     it('enters the app once the password lands', async () => {
@@ -729,7 +742,8 @@ describe('nigel-app', () => {
       // behind it starts loading its own data, and pinning the exact tail here
       // would fail for every screen that ever fetches anything. What this test
       // is about is the order of the first three — nothing before the unlock.
-      expect(client.calls.slice(0, 3)).toEqual([
+      expect(client.calls.slice(0, 4)).toEqual([
+        'me',
         'getStatus',
         'unlock:hunter2',
         'getStatus',
@@ -746,6 +760,491 @@ describe('nigel-app', () => {
 
       expect(shell(el)).toBeNull();
       expect(el.shadowRoot?.querySelector('nigel-unlock-screen')).toBeTruthy();
+    });
+  });
+
+  describe('shared mode', () => {
+    const signedOut = () =>
+      new ApiError({
+        code: 'unauthorized',
+        rawCode: 'unauthorized',
+        message: 'Sign in to continue.',
+        status: 401,
+        details: { mode: 'shared' },
+      });
+
+    /** A client for a shared server this browser holds no session for. */
+    const sharedClient = () => {
+      const client = new FakeApiClient();
+      client.meError = signedOut();
+      return client;
+    };
+
+    /** The shell as the user sees it: mounted, and not held hidden behind a gate. */
+    const visibleShell = (el: NigelApp) => {
+      const found = shell(el);
+      return found && !found.hidden ? found : null;
+    };
+
+    /** A write that finds the session gone, raising the gate the way the transport does. */
+    const expireOn = <K extends keyof FakeApiClient>(client: FakeApiClient, method: K) => {
+      (client as unknown as Record<K, () => Promise<never>>)[method] = async () => {
+        appSignInRequired.set(true);
+        throw signedOut();
+      };
+    };
+
+    const signInScreen = (el: NigelApp) =>
+      el.shadowRoot?.querySelector('nigel-sign-in-screen') ?? null;
+    const loginCard = (el: NigelApp) =>
+      signInScreen(el)?.shadowRoot?.querySelector('wc-login-card') ?? null;
+
+    async function settle(el: NigelApp): Promise<void> {
+      for (let i = 0; i < 4; i += 1) {
+        await new Promise((r) => setTimeout(r, 0));
+        await el.updateComplete;
+        await signInScreen(el)?.updateComplete;
+      }
+    }
+
+    function fire(el: NigelApp, type: string, detail: unknown): void {
+      loginCard(el)?.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
+    }
+
+    it('shows the sign-in gate, and nothing else, without a session', async () => {
+      const client = sharedClient();
+      const el = await mount(client);
+      expect(signInScreen(el)).toBeTruthy();
+      expect(shell(el)).toBeNull();
+      expect(client.calls).toEqual(['me']);
+    });
+
+    it('names nothing about the books in the window title', async () => {
+      await mount(sharedClient());
+      expect(document.title).toBe('Sign in · Nigel');
+    });
+
+    it('signs in and lands on the screen the hash names', async () => {
+      window.location.hash = '#/reports';
+      const client = sharedClient();
+      const el = await mount(client);
+      client.meError = null;
+
+      fire(el, 'nc-sign-in', { email: 'owner@acme.example', password: 'correct horse' });
+      await settle(el);
+
+      expect(client.calls.slice(0, 4)).toEqual(['me', 'login:owner@acme.example', 'me', 'getStatus']);
+      expect(shell(el)).toBeTruthy();
+      expect(window.location.hash).toBe('#/reports');
+    });
+
+    it('asks for the code, then sends it with the email and password again', async () => {
+      const client = sharedClient();
+      client.loginErrors = [
+        new ApiError({
+          code: 'totp_required',
+          rawCode: 'totp_required',
+          message: 'Enter the code.',
+          status: 401,
+        }),
+      ];
+      const el = await mount(client);
+      client.meError = null;
+
+      fire(el, 'nc-sign-in', { email: 'owner@acme.example', password: 'correct horse' });
+      await settle(el);
+      expect(loginCard(el)?.step).toBe('code');
+      expect(appUnauthorized.get()).toBe(false);
+
+      fire(el, 'nc-sign-in-code', { code: '123456' });
+      await settle(el);
+      expect(client.calls).toContain('login:owner@acme.example:123456');
+      expect(shell(el)).toBeTruthy();
+    });
+
+    it("shows the server's message for wrong credentials and stays put", async () => {
+      const client = sharedClient();
+      client.loginErrors = [
+        new ApiError({
+          code: 'invalid_credentials',
+          rawCode: 'invalid_credentials',
+          message: "That email and password don't match.",
+          status: 401,
+        }),
+      ];
+      const el = await mount(client);
+      fire(el, 'nc-sign-in', { email: 'owner@acme.example', password: 'wrong' });
+      await settle(el);
+      expect(loginCard(el)?.error).toBe("That email and password don't match.");
+      expect(loginCard(el)?.step).toBe('credentials');
+      expect(shell(el)).toBeNull();
+    });
+
+    it('holds the form shut while a rate limit runs, by the clock', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+      try {
+        const client = sharedClient();
+        client.loginErrors = [
+          new ApiError({
+            code: 'too_many_attempts',
+            rawCode: 'too_many_attempts',
+            message: 'Sign-in is temporarily unavailable. Try again later.',
+            status: 429,
+            details: { retryAfterMs: 90_000 },
+          }),
+        ];
+        const el = await mount(client);
+        fire(el, 'nc-sign-in', { email: 'owner@acme.example', password: 'x' });
+        await settle(el);
+        expect(loginCard(el)?.waitSeconds).toBe(90);
+        // The laptop sleeps for a minute: the clock moves and no tick runs.
+        vi.setSystemTime(Date.now() + 60_000);
+        vi.advanceTimersByTime(1000);
+        await settle(el);
+        expect(loginCard(el)?.waitSeconds).toBe(29);
+        vi.advanceTimersByTime(29_000);
+        await settle(el);
+        expect(loginCard(el)?.waitSeconds).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('says the server is busy on a 503, and waits as asked', async () => {
+      const client = sharedClient();
+      client.loginErrors = [
+        new ApiError({
+          code: 'busy',
+          rawCode: 'busy',
+          message: 'Server busy.',
+          status: 503,
+          details: { retryAfterMs: 1000 },
+        }),
+      ];
+      const el = await mount(client);
+      fire(el, 'nc-sign-in', { email: 'owner@acme.example', password: 'x' });
+      await settle(el);
+      expect(loginCard(el)?.error).toBe(BUSY_MESSAGE);
+      expect(loginCard(el)?.waitSeconds).toBe(1);
+    });
+
+    it('makes a temporary password be replaced before anything else', async () => {
+      const client = sharedClient();
+      client.signInAs = { ...ACME_ADMIN, mustChangePassword: true };
+      const el = await mount(client);
+      client.meError = null;
+
+      fire(el, 'nc-sign-in', { email: 'owner@acme.example', password: 'K7QXM-2RTPA-W9HCN-4FJDE' });
+      await settle(el);
+      expect(shell(el)).toBeNull();
+      expect(loginCard(el)?.step).toBe('change-password');
+      // It was just typed; asking for it again would be asking twice.
+      expect(loginCard(el)?.needsCurrent).toBe(false);
+
+      fire(el, 'nc-change-password', { newPassword: 'a much longer passphrase' });
+      await settle(el);
+      expect(client.calls).toContain(
+        'changeOwnPassword:K7QXM-2RTPA-W9HCN-4FJDE:a much longer passphrase',
+      );
+      expect(shell(el)).toBeTruthy();
+    });
+
+    it('asks for the temporary password when the page was reloaded before the change', async () => {
+      const client = new FakeApiClient();
+      client.meResponse = sharedMe({ ...ACME_ADMIN, mustChangePassword: true });
+      const el = await mount(client);
+      await settle(el);
+      expect(loginCard(el)?.step).toBe('change-password');
+      expect(loginCard(el)?.needsCurrent).toBe(true);
+    });
+
+    it('goes to the change-password gate when any call says one is due', async () => {
+      const client = new FakeApiClient();
+      client.meResponse = sharedMe(ACME_ADMIN);
+      const el = await mount(client);
+      expect(visibleShell(el)).toBeTruthy();
+      appPasswordChangeRequired.set(true);
+      await settle(el);
+      expect(visibleShell(el)).toBeNull();
+      expect(loginCard(el)?.step).toBe('change-password');
+    });
+
+    it('shows who is signed in, with their role, in the top bar', async () => {
+      const client = new FakeApiClient();
+      client.meResponse = sharedMe({ ...ACME_ADMIN, role: 'bookkeeper' });
+      const el = await mount(client);
+      const menu = shell(el)?.querySelector('wc-account-menu');
+      expect(menu?.getAttribute('slot')).toBe('account');
+      expect(menu?.displayName).toBe('Ada Acme');
+      expect(menu?.email).toBe('owner@acme.example');
+      expect(menu?.roleName).toBe('bookkeeper');
+    });
+
+    it('shows no account in local mode', async () => {
+      const el = await mount();
+      expect(shell(el)?.querySelector('wc-account-menu')).toBeNull();
+    });
+
+    it('signs out and starts over', async () => {
+      const client = new FakeApiClient();
+      client.meResponse = sharedMe(ACME_ADMIN);
+      const el = document.createElement('nigel-app');
+      el.client = client;
+      el.reload = vi.fn();
+      document.body.appendChild(el);
+      await settle(el);
+
+      shell(el)
+        ?.querySelector('wc-account-menu')
+        ?.dispatchEvent(new CustomEvent('nc-sign-out', { bubbles: true, composed: true }));
+      await settle(el);
+      expect(client.calls).toContain('logout');
+      expect(el.reload).toHaveBeenCalledOnce();
+    });
+
+    it('asks before signing out over unsaved edits, and stays when told to', async () => {
+      const ui = await import('@nigel/ui');
+      const confirm = vi.spyOn(ui, 'confirmDialog').mockResolvedValue(false);
+      const client = new FakeApiClient();
+      client.meResponse = sharedMe(ACME_ADMIN);
+      const el = await mount(client);
+      setUnsavedChanges({ heading: 'Discard unsaved letterhead changes?', message: 'Not saved.' });
+      try {
+        shell(el)
+          ?.querySelector('wc-account-menu')
+          ?.dispatchEvent(new CustomEvent('nc-sign-out', { bubbles: true, composed: true }));
+        await settle(el);
+        expect(confirm).toHaveBeenCalled();
+        expect(client.calls).not.toContain('logout');
+      } finally {
+        setUnsavedChanges(null);
+        vi.restoreAllMocks();
+      }
+    });
+
+    it('returns to sign-in when the session expires mid-use, keeping the place', async () => {
+      window.location.hash = '#/reports';
+      const client = new FakeApiClient();
+      client.meResponse = sharedMe(ACME_ADMIN);
+      const el = await mount(client);
+      expect(shell(el)).toBeTruthy();
+
+      appSignInRequired.set(true);
+      await settle(el);
+
+      expect(visibleShell(el)).toBeNull();
+      expect(shell(el)?.hasAttribute('inert')).toBe(true);
+      expect(signInScreen(el)).toBeTruthy();
+      expect(document.title).toBe('Sign in · Nigel');
+      expect(window.location.hash).toBe('#/reports');
+      expect(appUnauthorized.get()).toBe(false);
+      // The person who was signed in does not type their email again.
+      expect(loginCard(el)?.email).toBe('owner@acme.example');
+    });
+
+    it('keeps a change the session ended under, and its error, for the same user', async () => {
+      window.location.hash = '#/settings';
+      const client = new FakeApiClient();
+      client.meResponse = sharedMe(ACME_ADMIN);
+      const el = await mount(client);
+      await settle(el);
+      type Letterhead = HTMLElement & {
+        updateComplete: Promise<boolean>;
+        editCompany(field: string, value: string): void;
+        saveCompany(): Promise<void>;
+        company: { name: string } | null;
+        companyError: string;
+      };
+      const settings = shell(el)?.querySelector('nigel-settings-screen') as unknown as Letterhead;
+      settings.editCompany('name', 'Acme Two');
+      await settings.updateComplete;
+      expect(unsavedChanges()).not.toBeNull();
+
+      expireOn(client, 'setCompany');
+      await settings.saveCompany();
+      await settle(el);
+      expect(signInScreen(el)).toBeTruthy();
+      // Unmounting the form would have dropped the draft without asking.
+      expect(unsavedChanges()).not.toBeNull();
+
+      fire(el, 'nc-sign-in', { email: 'owner@acme.example', password: 'correct horse' });
+      await settle(el);
+      expect(visibleShell(el)).toBeTruthy();
+      expect(shell(el)?.hasAttribute('inert')).toBe(false);
+      expect(shell(el)?.querySelector('nigel-settings-screen')).toBe(settings);
+      expect(settings.company?.name).toBe('Acme Two');
+      expect(settings.companyError).toBe('Sign in to continue.');
+      setUnsavedChanges(null);
+    });
+
+    it('starts over when someone else signs in behind an expired session', async () => {
+      const client = new FakeApiClient();
+      client.meResponse = sharedMe(ACME_ADMIN);
+      const el = document.createElement('nigel-app');
+      el.client = client;
+      el.reload = vi.fn();
+      document.body.appendChild(el);
+      await settle(el);
+
+      appSignInRequired.set(true);
+      await settle(el);
+      client.signInAs = { ...ACME_ADMIN, id: 2, email: 'sam@acme.example', displayName: 'Sam Cedar' };
+      fire(el, 'nc-sign-in', { email: 'sam@acme.example', password: 'correct horse' });
+      await settle(el);
+
+      expect(el.reload).toHaveBeenCalledOnce();
+      expect(visibleShell(el)).toBeNull();
+    });
+
+    it('says so when the browser did not keep the session it signed in with', async () => {
+      const client = sharedClient();
+      const el = await mount(client);
+      fire(el, 'nc-sign-in', { email: 'owner@acme.example', password: 'correct horse' });
+      await settle(el);
+      expect(client.calls.slice(0, 3)).toEqual(['me', 'login:owner@acme.example', 'me']);
+      expect(shell(el)).toBeNull();
+      expect(loginCard(el)?.step).toBe('credentials');
+      expect(loginCard(el)?.error).toContain("didn't keep the session");
+    });
+
+    it('says the account could not be loaded, not that the cookie was refused', async () => {
+      const client = sharedClient();
+      const el = await mount(client);
+      client.meError = new ApiError({
+        code: 'internal',
+        rawCode: 'internal',
+        message: 'database is on fire',
+        status: 500,
+      });
+      fire(el, 'nc-sign-in', { email: 'owner@acme.example', password: 'correct horse' });
+      await settle(el);
+      expect(loginCard(el)?.error).toBe(`${ACCOUNT_UNREADABLE} database is on fire`);
+    });
+
+    it('puts the gate in the top layer in front of a kept shell, and in place before one', async () => {
+      const client = sharedClient();
+      const el = await mount(client);
+      expect(el.shadowRoot?.querySelector('wc-modal-gate')).toBeNull();
+      client.meError = null;
+      fire(el, 'nc-sign-in', { email: 'owner@acme.example', password: 'correct horse' });
+      await settle(el);
+      expect(visibleShell(el)).toBeTruthy();
+
+      appSignInRequired.set(true);
+      await settle(el);
+      const gate = el.shadowRoot?.querySelector('wc-modal-gate');
+      expect(gate?.label).toBe('Sign in');
+      expect(gate?.shadowRoot?.querySelector('dialog')?.open).toBe(true);
+      expect(gate?.querySelector('nigel-sign-in-screen')).toBeTruthy();
+    });
+
+    it('signs out from the change-password card', async () => {
+      const client = new FakeApiClient();
+      client.meResponse = sharedMe({ ...ACME_ADMIN, mustChangePassword: true });
+      const el = document.createElement('nigel-app');
+      el.client = client;
+      el.reload = vi.fn();
+      document.body.appendChild(el);
+      await settle(el);
+      expect(loginCard(el)?.step).toBe('change-password');
+
+      fire(el, 'nc-sign-out', undefined);
+      await settle(el);
+      expect(client.calls).toContain('logout');
+      expect(el.reload).toHaveBeenCalledOnce();
+    });
+
+    it('holds the change-password form shut while the server asks to wait', async () => {
+      const client = new FakeApiClient();
+      client.meResponse = sharedMe({ ...ACME_ADMIN, mustChangePassword: true });
+      client.changeOwnPasswordError = new ApiError({
+        code: 'busy',
+        rawCode: 'busy',
+        message: 'Server busy.',
+        status: 503,
+        details: { retryAfterMs: 5000 },
+      });
+      const el = await mount(client);
+      await settle(el);
+      fire(el, 'nc-change-password', {
+        currentPassword: 'K7QXM-2RTPA-W9HCN-4FJDE',
+        newPassword: 'a much longer passphrase',
+      });
+      await settle(el);
+      expect(loginCard(el)?.error).toBe(BUSY_MESSAGE);
+      expect(loginCard(el)?.waitSeconds).toBe(5);
+    });
+
+    it('drops the password after a refusal, so a code step cannot reuse it', async () => {
+      const client = sharedClient();
+      client.loginErrors = [
+        new ApiError({
+          code: 'invalid_credentials',
+          rawCode: 'invalid_credentials',
+          message: "That email and password don't match.",
+          status: 401,
+        }),
+      ];
+      const el = await mount(client);
+      fire(el, 'nc-sign-in', { email: 'owner@acme.example', password: 'wrong' });
+      await settle(el);
+      const screen = signInScreen(el) as unknown as { heldPassword: string | null };
+      expect(screen.heldPassword).toBeNull();
+    });
+
+    it('gives a user the role check refuses a gate of their own, with Sign out', async () => {
+      const client = new FakeApiClient();
+      client.meResponse = sharedMe({ ...ACME_ADMIN, email: 'sam@acme.example', role: 'read_only' });
+      client.statusError = new ApiError({
+        code: 'forbidden',
+        rawCode: 'forbidden',
+        message: 'Your role cannot do that.',
+        status: 403,
+        details: { reason: 'role', required: 'admin' },
+      });
+      const el = await mount(client);
+      await settle(el);
+      expect(shell(el)).toBeNull();
+      expect(loginCard(el)?.step).toBe('no-access');
+      expect(loginCard(el)?.email).toBe('sam@acme.example');
+      expect(document.title).toBe('No access · Nigel');
+    });
+
+    it('keeps the account menu when who-am-I fails briefly, and says so', async () => {
+      const client = new FakeApiClient();
+      client.meResponse = sharedMe(ACME_ADMIN);
+      const el = await mount(client);
+      client.meError = new ApiError({
+        code: 'unknown',
+        rawCode: 'network_error',
+        message: 'Could not reach the nigel server.',
+        status: 0,
+      });
+      await (el as unknown as { store: { start(): Promise<void> } }).store.start();
+      await settle(el);
+      expect(shell(el)?.querySelector('wc-account-menu')).toBeTruthy();
+      expect(el.shadowRoot?.querySelector('[slot="banner"]')?.textContent).toContain(
+        'Could not load your account',
+      );
+    });
+
+    it('goes to sign-in from a real transport answer, not only a raised flag', async () => {
+      const fetchImpl = vi.fn(async (url: string) =>
+        url.endsWith('/auth/me')
+          ? new Response(
+              JSON.stringify({
+                error: { code: 'unauthorized', message: 'Sign in.', details: { mode: 'shared' } },
+              }),
+              { status: 401, headers: { 'Content-Type': 'application/json' } },
+            )
+          : new Response('{}', { status: 500 }),
+      );
+      const el = await mount(new FetchApiClient({ fetchImpl: fetchImpl as unknown as typeof fetch }));
+      await settle(el);
+      expect(signInScreen(el)).toBeTruthy();
+      expect(shell(el)).toBeNull();
+      // Who-am-I, and nothing after it: status would be refused the same way.
+      expect(fetchImpl).toHaveBeenCalledOnce();
     });
   });
 

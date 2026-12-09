@@ -24,10 +24,10 @@ import {
  * trailing semicolon all answer the way the browser would.
  *
  * The gates are exempt. Each replaces the shell rather than filling it — there
- * is no sidebar and no header behind the password prompt or the first-run
- * questions — and each centres itself.
+ * is no sidebar and no header behind the password prompt, the sign-in form
+ * or the first-run questions — and each centres itself.
  */
-const EXEMPT = ['setup.ts', 'unlock.ts'];
+const EXEMPT = ['setup.ts', 'unlock.ts', 'sign-in.ts'];
 
 const modules = import.meta.glob<Record<string, unknown>>(
   ['../screens/*.ts', '!../screens/*.test.ts'],

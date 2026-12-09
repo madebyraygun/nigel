@@ -2,6 +2,7 @@ import { html } from 'lit';
 import './wc-app-shell.js';
 import './wc-nav-sidebar.js';
 import './wc-empty-state.js';
+import './wc-account-menu.js';
 import { NAV_ITEMS } from './__mocks__/nav.js';
 import type { BreadcrumbItem } from './wc-breadcrumb.js';
 import type { Preview } from '../../preview/types.js';
@@ -61,7 +62,7 @@ const preview: Preview = {
   title: 'App Shell',
   group: 'Layout',
   description:
-    'The frame: floating sidebar slot, the top bar (breadcrumb, search pill, refresh), a banner slot, the page heading, the content, and the single toast region.',
+    'The frame: floating sidebar slot, the top bar (breadcrumb, search pill, refresh, and who is signed in), a banner slot, the page heading, the content, and the single toast region.',
   layout: 'stack',
   states: [
     { name: 'default', render: () => shell() },
@@ -98,6 +99,18 @@ const preview: Preview = {
     {
       name: 'with-page-actions',
       render: () => shell(html`<button slot="page-actions" type="button">Export</button>`),
+    },
+    {
+      name: 'signed-in',
+      render: () =>
+        shell(
+          html`<wc-account-menu
+            slot="account"
+            display-name="Ada Acme"
+            email="owner@acme.example"
+            role-name="admin"
+          ></wc-account-menu>`,
+        ),
     },
     {
       name: 'with-banner',
