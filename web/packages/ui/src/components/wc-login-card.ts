@@ -6,7 +6,7 @@ import './wc-wordmark.js';
 import { controlsCss } from '@nigel/theme';
 
 /** Which question the card is asking. */
-export type NcLoginStep = 'credentials' | 'code' | 'change-password';
+export type NcLoginStep = 'credentials' | 'code' | 'change-password' | 'no-access';
 
 /** `nc-sign-in`: the email and password from the first step. */
 export interface NcSignInDetail {
@@ -34,7 +34,8 @@ type Field = HTMLElement & { value: string; focus(): void };
 /**
  * The sign-in gate for a shared server: wordmark, Email, Password, Sign in;
  * then a six-digit code when the account has two-step on; then, after a
- * temporary password, a new password typed twice.
+ * temporary password, a new password typed twice. A signed-in user the books
+ * are not open to gets the `no-access` step: who they are, and Sign out.
  *
  * It shows no book or company name — nothing about the books is shown before
  * sign-in. Passwords live in their inputs and in the one event that carries
@@ -187,7 +188,7 @@ export class WcLoginCard extends LitElement {
     if (this.blocked) return;
     if (this.step === 'credentials') this.submitCredentials();
     else if (this.step === 'code') this.submitCode();
-    else this.submitNewPassword();
+    else if (this.step === 'change-password') this.submitNewPassword();
   };
 
   private submitCredentials(): void {
@@ -325,6 +326,16 @@ export class WcLoginCard extends LitElement {
     `;
   }
 
+  private renderNoAccess() {
+    return html`
+      <h1>No access yet</h1>
+      <p class="hint">
+        You're signed in as <span class="who">${this.email}</span>, but your account can't open
+        these books yet. Ask an admin.
+      </p>
+    `;
+  }
+
   private renderActions() {
     if (this.step === 'credentials') {
       return html`<div class="actions">
@@ -338,6 +349,13 @@ export class WcLoginCard extends LitElement {
         <wa-button ?disabled=${this.busy} @click=${this.handleBack}>Back</wa-button>
         <wa-button type="submit" variant="brand" ?disabled=${this.blocked}>
           ${this.busy ? 'Checking…' : 'Verify'}
+        </wa-button>
+      </div>`;
+    }
+    if (this.step === 'no-access') {
+      return html`<div class="actions">
+        <wa-button variant="brand" ?disabled=${this.busy} @click=${this.handleSignOut}>
+          Sign out
         </wa-button>
       </div>`;
     }
@@ -357,7 +375,9 @@ export class WcLoginCard extends LitElement {
         ? this.renderCredentials()
         : this.step === 'code'
           ? this.renderCode()
-          : this.renderChangePassword();
+          : this.step === 'no-access'
+            ? this.renderNoAccess()
+            : this.renderChangePassword();
     return html`
       <div class="brand"><wc-wordmark diagonal></wc-wordmark></div>
       <form @submit=${this.handleSubmit} novalidate>

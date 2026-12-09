@@ -9,26 +9,35 @@ import type {
   WcLoginCard,
 } from '@nigel/ui';
 
+import { appSignInRequired } from '../api/index.js';
 import { getAppStore, type AppStore } from '../state/app-store.js';
-import type { SignInInput } from '../state/session.js';
+import type { Refusal, SignInInput } from '../state/session.js';
 
-/** Which gate the app is holding: no session, or a temporary password to replace. */
-export type SignInPhase = 'sign-in' | 'change-password';
+/**
+ * Which gate the app is holding: no session, a temporary password to replace,
+ * or a signed-in user the server's role check refuses the books.
+ */
+export type SignInPhase = 'sign-in' | 'change-password' | 'no-access';
+
+/** A sign-in the server took, followed by a session the browser did not keep. */
+export const COOKIE_REFUSED =
+  "Signed in, but this browser didn't keep the session. Check that cookies are allowed, and use the https address.";
 
 /**
  * The sign-in gate for a shared server, and the must-change-password step
  * that follows a temporary password.
  *
  * Rendered instead of the app shell, like the unlock gate, so no screen
- * exists that could fetch data before a session does. The hash is left
- * alone, so signing in — again, after a session expired mid-use — returns
- * the user to the screen they were on.
+ * exists that could fetch data before a session does. After a session ends
+ * mid-use it sits in front of the shell instead, which `nigel-app` keeps
+ * hidden and inert; the hash is left alone either way, so signing back in
+ * returns the user to the screen they were on.
  *
- * The password typed on the first step is held here, in memory only, for as
- * long as the steps after it need it: the two-step code is sent with the
- * email and password again, and the change-password step proves the
- * temporary password the user has just typed rather than asking for it a
- * second time. It is dropped as soon as neither needs it.
+ * The password typed on the first step is held here, in memory only, once a
+ * step after it needs it: the two-step code is sent with the email and
+ * password again, and the change-password step proves the temporary password
+ * the user has just typed rather than asking for it a second time. An attempt
+ * that is refused or told to wait drops it, and so does every way out.
  */
 @customElement('nigel-sign-in-screen')
 export class NigelSignInScreen extends LitElement {
@@ -54,6 +63,8 @@ export class NigelSignInScreen extends LitElement {
   @state() private waitSeconds = 0;
 
   private heldPassword: string | null = null;
+  /** When the server's wait ends, by the clock: ticks only redraw it, so a sleep cannot stretch it. */
+  private waitUntil = 0;
   private ticker: ReturnType<typeof setInterval> | null = null;
   private store: AppStore = getAppStore();
 
@@ -71,8 +82,10 @@ export class NigelSignInScreen extends LitElement {
   }
 
   protected willUpdate(): void {
-    if (this.phase === 'change-password') this.step = 'change-password';
-    else if (this.step === 'change-password') this.step = 'credentials';
+    if (this.phase === 'change-password' || this.phase === 'no-access') this.step = this.phase;
+    else if (this.step === 'change-password' || this.step === 'no-access') {
+      this.step = 'credentials';
+    }
   }
 
   protected updated(changed: Map<string, unknown>): void {
@@ -85,9 +98,10 @@ export class NigelSignInScreen extends LitElement {
 
   private startWait(ms: number): void {
     this.stopWait();
+    this.waitUntil = Date.now() + ms;
     this.waitSeconds = Math.max(1, Math.ceil(ms / 1000));
     this.ticker = setInterval(() => {
-      this.waitSeconds = Math.max(0, this.waitSeconds - 1);
+      this.waitSeconds = Math.max(0, Math.ceil((this.waitUntil - Date.now()) / 1000));
       if (this.waitSeconds === 0) this.stopWait();
     }, 1000);
   }
@@ -100,30 +114,49 @@ export class NigelSignInScreen extends LitElement {
     this.waitSeconds = 0;
   }
 
+  private showRefusal(refusal: Refusal): void {
+    this.error = refusal.message;
+    if (refusal.kind === 'wait') this.startWait(refusal.retryAfterMs);
+  }
+
+  /** Who is signed in, then the status; the gate holds until `me` proves the session. */
+  private async continueSignedIn(): Promise<void> {
+    await this.store.start();
+    if (appSignInRequired.get()) {
+      this.heldPassword = null;
+      this.step = 'credentials';
+      this.error = COOKIE_REFUSED;
+    }
+  }
+
   private async attempt(input: SignInInput): Promise<void> {
     this.busy = true;
     this.error = '';
     const outcome = await this.store.session.signIn(input);
-    this.busy = false;
 
     if (outcome.ok) {
       this.stopWait();
-      if (!outcome.mustChangePassword) this.heldPassword = null;
-      // The phase moves off sign-in with the transport signal; the status is
-      // what the gates after this one are decided on.
-      await this.store.start();
+      this.heldPassword = outcome.mustChangePassword ? input.password : null;
+      // A different user: the page is starting over, and stays busy until it does.
+      if (outcome.restarting) return;
+      await this.continueSignedIn();
+      this.busy = false;
       return;
     }
+    this.busy = false;
     switch (outcome.kind) {
       case 'code':
+        this.heldPassword = input.password;
         this.step = 'code';
         return;
       case 'wait':
-        this.error = outcome.message;
-        this.startWait(outcome.retryAfterMs);
+        this.heldPassword = null;
+        this.showRefusal(outcome);
         return;
       case 'refused':
-        this.error = outcome.message;
+        // A wrong code is tried again with the same password; a wrong password is not kept.
+        if (input.code === undefined) this.heldPassword = null;
+        this.showRefusal(outcome);
         return;
       default:
         outcome satisfies never;
@@ -132,7 +165,6 @@ export class NigelSignInScreen extends LitElement {
 
   private handleSignIn = (event: CustomEvent<NcSignInDetail>) => {
     this.email = event.detail.email;
-    this.heldPassword = event.detail.password;
     void this.attempt({ email: this.email, password: event.detail.password });
   };
 
@@ -158,11 +190,12 @@ export class NigelSignInScreen extends LitElement {
     const outcome = await this.store.session.changeOwnPassword(current, event.detail.newPassword);
     this.busy = false;
     if (!outcome.ok) {
-      this.error = outcome.message;
+      this.showRefusal(outcome);
       return;
     }
     this.heldPassword = null;
-    await this.store.start();
+    this.stopWait();
+    await this.continueSignedIn();
   };
 
   private handleSignOut = async () => {

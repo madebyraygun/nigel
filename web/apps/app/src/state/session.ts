@@ -7,20 +7,26 @@ import {
 } from '../api/index.js';
 import type { MeResponse } from '../api/types.js';
 
+/** A refusal the form shows as it is, or a wait it holds the form shut for. */
+export type Refusal =
+  | { ok: false; kind: 'refused'; message: string }
+  | { ok: false; kind: 'wait'; message: string; retryAfterMs: number };
+
 /**
  * What a sign-in attempt told us, in the shape the sign-in screen needs.
  *
  * `code` — the password was right and the account has two-step on; ask for
  * the code and send all three again. `wait` — a rate limit or a busy server;
- * the form stays shut for `retryAfterMs`.
+ * the form stays shut for `retryAfterMs`. `restarting` — someone other than
+ * the user whose session ended signed in, so the page is starting over rather
+ * than showing them what the last user left open.
  */
 export type SignInOutcome =
-  | { ok: true; mustChangePassword: boolean }
+  | { ok: true; mustChangePassword: boolean; restarting: boolean }
   | { ok: false; kind: 'code' }
-  | { ok: false; kind: 'refused'; message: string }
-  | { ok: false; kind: 'wait'; message: string; retryAfterMs: number };
+  | Refusal;
 
-export type ChangeOwnPasswordOutcome = { ok: true } | { ok: false; message: string };
+export type ChangeOwnPasswordOutcome = { ok: true } | Refusal;
 
 export type SignOutOutcome = { ok: true } | { ok: false; message: string };
 
@@ -31,8 +37,14 @@ export interface SignInInput {
 }
 
 export interface Session {
-  /** Who is signed in, from `GET /api/auth/me`; null until it answers or when it could not. */
+  /**
+   * Who is signed in, from `GET /api/auth/me`; null until it first answers.
+   * Kept through a failed or refused reload, so an expired session still
+   * knows whose it was.
+   */
   principal: Signal.State<MeResponse | null>;
+  /** The last `me` failure other than a dead session, or null. */
+  principalError: Signal.State<string | null>;
   loadPrincipal(): Promise<void>;
   signIn(input: SignInInput): Promise<SignInOutcome>;
   changeOwnPassword(currentPassword: string, newPassword: string): Promise<ChangeOwnPasswordOutcome>;
@@ -44,46 +56,76 @@ export interface SessionOptions {
   reload?: () => void;
 }
 
-const BUSY_MESSAGE = 'Nigel is busy checking other sign-ins. Try again in a moment.';
+export const BUSY_MESSAGE = 'Nigel is busy checking other sign-ins. Try again in a moment.';
+
+/** Where a sign-out tells this browser's other tabs to start over. */
+export const SESSION_CHANNEL = 'nigel-session';
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function refusalOf(error: unknown): Refusal {
+  if (error instanceof ApiError) {
+    const retryAfterMs = error.retryAfterMs;
+    if (retryAfterMs !== null) {
+      const message = error.code === 'busy' ? BUSY_MESSAGE : error.message;
+      return { ok: false, kind: 'wait', message, retryAfterMs };
+    }
+  }
+  return { ok: false, kind: 'refused', message: messageOf(error) };
+}
+
 let _session: Session | null = null;
+let _channel: BroadcastChannel | null = null;
 
 export function initializeSession(client: ApiClient, options: SessionOptions = {}): Session {
   const reload = options.reload ?? (() => window.location.reload());
   const principal = signal<MeResponse | null>(null);
+  const principalError = signal<string | null>(null);
+
+  _channel?.close();
+  _channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(SESSION_CHANNEL);
+  // Another tab signed out: the session this one holds is the same cookie,
+  // so it is gone here too, and what is on screen belongs to whoever it was.
+  if (_channel) _channel.onmessage = () => reload();
 
   const loadPrincipal = async (): Promise<void> => {
     try {
       const me = await client.me();
       principal.set(me);
+      principalError.set(null);
+      // Both gates move together, so no render sees the one without the
+      // other. The sign-in gate lifts here rather than on login: a session is
+      // live when it answers, and a browser that refused the cookie has
+      // signed in and is still signed out.
       appPasswordChangeRequired.set(me.user?.mustChangePassword ?? false);
-    } catch {
-      // A 401 has already raised the signal that decides what is shown; any
-      // other failure leaves the principal unknown, which shows no account.
-      principal.set(null);
+      appSignInRequired.set(false);
+    } catch (error) {
+      // A dead session has already raised the gate that decides what is
+      // shown. Anything else is a failed read, not a signed-out user: the
+      // account and its Sign out stay, and the failure is said.
+      if (!(error instanceof ApiError && error.isSignInRequired)) {
+        principalError.set(messageOf(error));
+      }
     }
   };
 
   const signIn = async (input: SignInInput): Promise<SignInOutcome> => {
+    const before = principal.get()?.user?.id ?? null;
     try {
       const { user } = await client.login(input);
+      if (before !== null && before !== user.id) {
+        reload();
+        return { ok: true, mustChangePassword: user.mustChangePassword, restarting: true };
+      }
       principal.set({ mode: 'shared', user, role: user.role });
-      return { ok: true, mustChangePassword: user.mustChangePassword };
+      return { ok: true, mustChangePassword: user.mustChangePassword, restarting: false };
     } catch (error) {
-      if (!(error instanceof ApiError)) {
-        return { ok: false, kind: 'refused', message: messageOf(error) };
+      if (error instanceof ApiError && error.code === 'totp_required') {
+        return { ok: false, kind: 'code' };
       }
-      if (error.code === 'totp_required') return { ok: false, kind: 'code' };
-      const retryAfterMs = error.retryAfterMs;
-      if (retryAfterMs !== null) {
-        const message = error.code === 'busy' ? BUSY_MESSAGE : error.message;
-        return { ok: false, kind: 'wait', message, retryAfterMs };
-      }
-      return { ok: false, kind: 'refused', message: error.message };
+      return refusalOf(error);
     }
   };
 
@@ -94,7 +136,7 @@ export function initializeSession(client: ApiClient, options: SessionOptions = {
     try {
       await client.changeOwnPassword({ currentPassword, newPassword });
     } catch (error) {
-      return { ok: false, message: messageOf(error) };
+      return refusalOf(error);
     }
     await loadPrincipal();
     return { ok: true };
@@ -110,13 +152,14 @@ export function initializeSession(client: ApiClient, options: SessionOptions = {
       }
     }
     principal.set(null);
+    _channel?.postMessage('signed-out');
     // Every screen and store holds what the last user loaded; starting over
     // is the one way to be sure none of it is left for the next.
     reload();
     return { ok: true };
   };
 
-  _session = { principal, loadPrincipal, signIn, changeOwnPassword, signOut };
+  _session = { principal, principalError, loadPrincipal, signIn, changeOwnPassword, signOut };
   appSignInRequired.set(false);
   appPasswordChangeRequired.set(false);
   return _session;

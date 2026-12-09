@@ -30,6 +30,8 @@ export type UnlockOutcome =
  * shown before it, not even their name.
  * `change-password` — signed in with a temporary password, which has to be
  * replaced before the server will answer anything else.
+ * `no-access` — signed in, but the server's role check refuses this user the
+ * status every screen starts from, so there is nothing to open but Sign out.
  * `starting` — the first `/api/status` has not answered yet.
  * `locked` — the database is encrypted and this process has no key, so the
  * unlock gate is the only thing rendered and no screen exists to fetch data.
@@ -41,6 +43,7 @@ export type UnlockOutcome =
 export type BootPhase =
   | 'sign-in'
   | 'change-password'
+  | 'no-access'
   | 'starting'
   | 'locked'
   | 'needs-setup'
@@ -197,6 +200,7 @@ export function initializeAppStore(
       // replaced before the server will answer anything else.
       if (appSignInRequired.get()) return 'sign-in';
       if (appPasswordChangeRequired.get()) return 'change-password';
+      if (_statusError.get()?.isRoleForbidden) return 'no-access';
       const locked = (_status.get()?.locked ?? false) || appLocked.get();
       // Locked wins: an encrypted file is somebody's books, and offering to
       // set up over it would be offering to replace them.

@@ -208,6 +208,31 @@ describe('wc-login-card', () => {
       expect(out).toBe(1);
     });
   });
+
+  describe('no access', () => {
+    it('says who is signed in and asks for nothing', async () => {
+      const el = await mount({ step: 'no-access', email: 'sam@acme.example' });
+      expect(text(el)).toContain('sam@acme.example');
+      expect(text(el)).toContain('Ask an admin');
+      expect(el.shadowRoot?.querySelector('wa-input')).toBeNull();
+    });
+
+    it('sends nothing on submit, and signs out on request', async () => {
+      const el = await mount({ step: 'no-access', email: 'sam@acme.example' });
+      let out = 0;
+      el.addEventListener('nc-sign-out', () => (out += 1));
+      const sent = ['nc-sign-in', 'nc-sign-in-code', 'nc-change-password'].map((type) =>
+        collect(el, type),
+      );
+      submit(el);
+      expect(sent.flat()).toEqual([]);
+      const button = [...(el.shadowRoot?.querySelectorAll('wa-button') ?? [])].find(
+        (b) => b.textContent?.trim() === 'Sign out',
+      );
+      (button as HTMLElement).click();
+      expect(out).toBe(1);
+    });
+  });
 });
 
 describePreviewA11y(preview);

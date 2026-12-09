@@ -461,8 +461,6 @@ export class FakeApiClient implements ApiClient {
     const error = this.loginErrors.shift();
     if (error) throw error;
     this.meResponse = sharedMe(this.signInAs);
-    appSignInRequired.set(false);
-    appPasswordChangeRequired.set(this.signInAs.mustChangePassword);
     return { user: this.signInAs };
   }
 
@@ -474,7 +472,13 @@ export class FakeApiClient implements ApiClient {
 
   async me(): Promise<MeResponse> {
     this.calls.push('me');
-    if (this.meError) throw this.meError;
+    if (this.meError) {
+      // As the real transport does: a shared-mode 401 raises the gate.
+      if (this.meError instanceof ApiError && this.meError.isSignInRequired) {
+        appSignInRequired.set(true);
+      }
+      throw this.meError;
+    }
     return this.meResponse;
   }
 

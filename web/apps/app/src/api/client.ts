@@ -199,6 +199,12 @@ export class ApiError extends Error {
     return details?.mode === 'shared';
   }
 
+  /** The server's role check refused this user, as opposed to an origin or other 403. */
+  get isRoleForbidden(): boolean {
+    if (this.status !== 403 || this.code !== 'forbidden') return false;
+    return (this.details as { reason?: unknown } | undefined)?.reason === 'role';
+  }
+
   get isPasswordChangeRequired(): boolean {
     return this.status === 403 && this.code === 'password_change_required';
   }
@@ -763,10 +769,7 @@ export class FetchApiClient implements ApiClient {
 
   async login(input: Omit<LoginRequest, 'client'>): Promise<LoginResponse> {
     const body: LoginRequest = { ...input, client: 'browser' };
-    const answer = await this.request<LoginResponse>('POST', '/auth/login', body);
-    appSignInRequired.set(false);
-    appPasswordChangeRequired.set(answer.user.mustChangePassword);
-    return answer;
+    return this.request<LoginResponse>('POST', '/auth/login', body);
   }
 
   logout(): Promise<LoggedOut> {

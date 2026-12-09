@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@karim'
 created_date: '2026-08-06 16:28'
-updated_date: '2026-12-09 18:33'
+updated_date: '2026-12-09 20:37'
 labels:
   - multiuser
   - frontend
@@ -45,4 +45,6 @@ Spec (docs/superpowers/specs/2026-10-23-multiuser-phase-1-design.md §9): reset 
 Design: docs/superpowers/specs/2026-10-23-multiuser-phase-1-design.md (approved, PR #74). Implementation sequence in §17.
 
 PR 1 (sign-in) on daltonrooney/spa-login: shared-mode sign-in gate with two-step code, rate-limit and busy waits; must-change-password step; account menu with name, role and Sign out; an expired session returns to sign-in keeping the hash and the email. AC #2 and #3 are PR 2 (users screen, roles.ts); #3 waits on TASK-32.3 for the role table and its fixture.
+
+PR #94 review fixes: a session that ends mid-use keeps the shell hidden and inert behind the sign-in gate (same user gets the open screen back, a different user reloads); role 403 on status is a no-access gate; the sign-in gate lifts only when me answers (cookie-refused message); waits count to a deadline; the password change honours 429/503 waits; sign-out reaches other tabs over BroadcastChannel; a failed me keeps the principal and shows a banner; the held password is kept only for the code or change-password step.
 <!-- SECTION:NOTES:END -->

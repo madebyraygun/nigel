@@ -1,4 +1,4 @@
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import { ifDefined } from 'lit/directives/if-defined.js';
@@ -153,6 +153,13 @@ export class NigelApp extends SignalWatcher(LitElement) {
   private readonly shortcut = paletteShortcut();
   private readonly apple = isApplePlatform();
   private wasReady = false;
+
+  /**
+   * The shell has been on screen. A session that ends after that keeps it,
+   * hidden and inert behind the sign-in gate, so the open screen and whatever
+   * was typed into it are still there when the same user signs back in.
+   */
+  private shellShown = false;
 
   private store: AppStore | null = null;
   private reportedError: string | null = null;
@@ -484,18 +491,25 @@ export class NigelApp extends SignalWatcher(LitElement) {
     const store = this.store ?? getAppStore();
     const error = store.statusError.get();
 
-    if (error) this.announceError(error.message);
+    // A role refusal has its own gate, which says it better than a toast.
+    if (error && !error.isRoleForbidden) this.announceError(error.message);
 
     const boot = store.boot.get();
     const ctx = this.screenContext();
 
     // Ahead of every other gate, and naming nothing about the books — not
     // even in the window title — because nothing is shown before sign-in.
-    if (boot === 'sign-in' || boot === 'change-password') {
-      document.title = boot === 'sign-in' ? 'Sign in · Nigel' : 'Choose your password · Nigel';
-      return html`<div class="gate">
+    if (boot === 'sign-in' || boot === 'change-password' || boot === 'no-access') {
+      document.title =
+        boot === 'sign-in'
+          ? 'Sign in · Nigel'
+          : boot === 'change-password'
+            ? 'Choose your password · Nigel'
+            : 'No access · Nigel';
+      const gate = html`<div class="gate">
         <nigel-sign-in-screen .phase=${boot}></nigel-sign-in-screen>
       </div>`;
+      return this.shellShown ? this.renderFrame(store, gate) : gate;
     }
 
     if (boot === 'starting') {
@@ -524,14 +538,28 @@ export class NigelApp extends SignalWatcher(LitElement) {
       return html`<div class="gate">${gate.render(ctx)}</div>`;
     }
 
+    document.title = windowTitle(trailFor(this.route), store.companyName.get());
+    this.shellShown = true;
+    return this.renderFrame(store, nothing);
+  }
+
+  /**
+   * The shell, with a gate in front of it or not. One template either way, so
+   * a gate coming and going leaves the shell and its screen mounted.
+   */
+  private renderFrame(store: AppStore, gate: TemplateResult | typeof nothing) {
+    const error = store.statusError.get();
+    const ctx = this.screenContext();
+    const behindGate = gate !== nothing;
     const screen = screenDef(this.route.screen);
     const heading = shellHeading(screen);
     const book = store.companyName.get();
     const trail = trailFor(this.route);
-    document.title = windowTitle(trail, book);
 
     return html`
+      ${gate}
       <wc-app-shell
+        ?hidden=${behindGate}
         screen-title=${heading.title}
         ?title-hidden=${heading.hidden}
         book-name=${book}
@@ -543,7 +571,7 @@ export class NigelApp extends SignalWatcher(LitElement) {
         ?hide-sidebar=${this.hosted}
         .statusLine=${this.hosted ? undefined : statusLineOf(store.status.get())}
         review-count=${ifDefined(this.reviewCount)}
-        ?inert=${this.snakeOpen || this.paletteOpen}
+        ?inert=${behindGate || this.snakeOpen || this.paletteOpen}
         ?sidebar-collapsed=${this.sidebarCollapsed}
         @nc-sidebar-toggle=${this.handleSidebarToggle}
         @nc-navigate=${this.handleNavigate}
@@ -559,7 +587,7 @@ export class NigelApp extends SignalWatcher(LitElement) {
               active=${screen.id}
             ></wc-nav-sidebar>`}
         ${this.renderAccount(store)}
-        ${this.renderBanner(error?.message ?? null)}
+        ${this.renderBanner(error?.message ?? null, store.session.principalError.get())}
         ${screen.id === 'dashboard' && this.reviewCount
           ? html`<wc-review-pill
               slot="page-actions"
@@ -610,7 +638,7 @@ export class NigelApp extends SignalWatcher(LitElement) {
     }
   };
 
-  private renderBanner(errorMessage: string | null) {
+  private renderBanner(errorMessage: string | null, accountError: string | null) {
     if (appUnauthorized.get()) {
       return html`
         <div slot="banner" class="banner">
@@ -624,6 +652,16 @@ export class NigelApp extends SignalWatcher(LitElement) {
       return html`
         <div slot="banner" class="banner">
           <strong>Could not load status.</strong> ${errorMessage}
+          <wa-button class="retry" size="s" @click=${this.handleRetry}>
+            Retry
+          </wa-button>
+        </div>
+      `;
+    }
+    if (accountError) {
+      return html`
+        <div slot="banner" class="banner">
+          <strong>Could not load your account.</strong> ${accountError}
           <wa-button class="retry" size="s" @click=${this.handleRetry}>
             Retry
           </wa-button>

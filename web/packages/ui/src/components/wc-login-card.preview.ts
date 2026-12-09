@@ -7,7 +7,7 @@ const preview: Preview = {
   title: 'Login Card',
   group: 'Forms',
   description:
-    'The sign-in gate for a shared server: email and password, a two-step code, and a new password after a temporary one. It shows nothing about the books.',
+    'The sign-in gate for a shared server: email and password, a two-step code, and a new password after a temporary one, and a signed-in user the books are not open to. It shows nothing about the books.',
   layout: 'stack',
   states: [
     { name: 'default', render: () => html`<wc-login-card></wc-login-card>` },
@@ -61,6 +61,11 @@ const preview: Preview = {
           step="change-password"
           error="Use at least 12 characters."
         ></wc-login-card>`,
+    },
+    {
+      name: 'no-access',
+      render: () =>
+        html`<wc-login-card step="no-access" email="sam@acme.example"></wc-login-card>`,
     },
   ],
 };

@@ -63,14 +63,24 @@ describe('FetchApiClient', () => {
       expect(JSON.parse(fetchImpl.mock.calls[1][1].body).code).toBe('123456');
     });
 
-    it('a sign-in clears the gate, and raises the password one when it is due', async () => {
+    it('a sign-in leaves both gates where they are: who-am-I decides them', async () => {
       appSignInRequired.set(true);
       const fetchImpl = vi
         .fn()
         .mockResolvedValue(jsonResponse({ user: { ...user, mustChangePassword: true } }));
       await clientFor(fetchImpl).login({ email: 'owner@acme.example', password: 'x' });
-      expect(appSignInRequired.get()).toBe(false);
-      expect(appPasswordChangeRequired.get()).toBe(true);
+      expect(appSignInRequired.get()).toBe(true);
+      expect(appPasswordChangeRequired.get()).toBe(false);
+    });
+
+    it('tells a role refusal from any other 403', async () => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValueOnce(envelope('forbidden', 'No.', { reason: 'role', required: 'admin' }, 403))
+        .mockResolvedValueOnce(envelope('forbidden', 'No.', { reason: 'origin_required' }, 403));
+      const client = clientFor(fetchImpl);
+      await expect(client.getStatus()).rejects.toMatchObject({ isRoleForbidden: true });
+      await expect(client.getStatus()).rejects.toMatchObject({ isRoleForbidden: false });
     });
 
     it('a shared-mode 401 asks for sign-in, not for the token link', async () => {

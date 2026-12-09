@@ -69,6 +69,10 @@ export class WcAppShell extends LitElement {
         line-height: var(--wa-line-height);
       }
 
+      :host([hidden]) {
+        display: none;
+      }
+
       :host([hide-sidebar]) ::slotted([slot='sidebar']) {
         display: none;
       }
