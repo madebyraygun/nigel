@@ -19,6 +19,9 @@ import type { Refusal, SignInInput } from '../state/session.js';
  */
 export type SignInPhase = 'sign-in' | 'change-password' | 'no-access';
 
+/** A sign-in the server took, followed by a `me` that could not be read at all. */
+export const ACCOUNT_UNREADABLE = "Signed in, but your account couldn't be loaded. Try again.";
+
 /** A sign-in the server took, followed by a session the browser did not keep. */
 export const COOKIE_REFUSED =
   "Signed in, but this browser didn't keep the session. Check that cookies are allowed, and use the https address.";
@@ -125,7 +128,9 @@ export class NigelSignInScreen extends LitElement {
     if (appSignInRequired.get()) {
       this.heldPassword = null;
       this.step = 'credentials';
-      this.error = COOKIE_REFUSED;
+      // A `me` that failed outright is not a refused cookie; say which it was.
+      const failed = this.store.session.principalError.get();
+      this.error = failed ? `${ACCOUNT_UNREADABLE} ${failed}` : COOKIE_REFUSED;
     }
   }
 

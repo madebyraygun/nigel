@@ -45,6 +45,7 @@ export {
 } from './wc-login-card.js';
 export { WcRoleBadge, roleLabel, type NcRole } from './wc-role-badge.js';
 export { WcAccountMenu } from './wc-account-menu.js';
+export { WcModalGate } from './wc-modal-gate.js';
 export {
   WcPasswordForm,
   type NcPasswordSubmitDetail,

@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ApiError, appPasswordChangeRequired, appSignInRequired } from '../api/index.js';
+import {
+  resetUnloadAllowed,
+  setUnsavedChanges,
+  unloadAllowed,
+  unsavedChanges,
+} from './unsaved.js';
 import { BUSY_MESSAGE, SESSION_CHANNEL, getSession, initializeSession } from './session.js';
 
 const signedOut = () =>
@@ -16,6 +22,8 @@ describe('session', () => {
   beforeEach(() => {
     appSignInRequired.set(false);
     appPasswordChangeRequired.set(false);
+    resetUnloadAllowed();
+    setUnsavedChanges(null);
   });
 
   it('loads who is signed in, and raises the password gate when one is due', async () => {
@@ -97,20 +105,44 @@ describe('session', () => {
     const reload = vi.fn();
     const client = new FakeApiClient();
     client.meResponse = sharedMe(ACME_ADMIN);
-    const session = initializeSession(client, { reload });
+    const session = initializeSession(client, { reload, booksShown: () => true });
     await session.loadPrincipal();
+    setUnsavedChanges({ heading: 'Discard?', message: 'Not saved.' });
     client.signInAs = { ...ACME_ADMIN, id: 2, email: 'sam@acme.example' };
     const outcome = await session.signIn({ email: 'sam@acme.example', password: 'x' });
     expect(outcome).toMatchObject({ ok: true, restarting: true });
     expect(reload).toHaveBeenCalledOnce();
     expect(session.principal.get()?.user?.email).toBe('owner@acme.example');
+    // The last user's draft does not get to ask the next one "Leave site?".
+    expect(unloadAllowed()).toBe(true);
+    expect(unsavedChanges()).toBeNull();
+  });
+
+  it('starts over when nobody knows who the page was loaded for', async () => {
+    const reload = vi.fn();
+    const client = new FakeApiClient();
+    const session = initializeSession(client, { reload, booksShown: () => true });
+    await session.loadPrincipal();
+    expect(session.principal.get()?.user).toBeNull();
+    const outcome = await session.signIn({ email: 'owner@acme.example', password: 'x' });
+    expect(outcome).toMatchObject({ ok: true, restarting: true });
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('carries on in place when nothing from the books was loaded yet', async () => {
+    const reload = vi.fn();
+    const session = initializeSession(new FakeApiClient(), { reload, booksShown: () => false });
+    const outcome = await session.signIn({ email: 'owner@acme.example', password: 'x' });
+    expect(outcome).toMatchObject({ ok: true, restarting: false });
+    expect(reload).not.toHaveBeenCalled();
+    expect(unloadAllowed()).toBe(false);
   });
 
   it('carries on in place when the same user signs back in', async () => {
     const reload = vi.fn();
     const client = new FakeApiClient();
     client.meResponse = sharedMe(ACME_ADMIN);
-    const session = initializeSession(client, { reload });
+    const session = initializeSession(client, { reload, booksShown: () => true });
     await session.loadPrincipal();
     const outcome = await session.signIn({ email: 'owner@acme.example', password: 'x' });
     expect(outcome).toMatchObject({ ok: true, restarting: false });
@@ -133,7 +165,7 @@ describe('session', () => {
     try {
       initializeSession(new FakeApiClient(), { reload: vi.fn() });
       await getSession().signOut();
-      await expect(heard).resolves.toBe('signed-out');
+      await expect(heard).resolves.toEqual({ type: 'signed-out' });
     } finally {
       tab.close();
     }
@@ -144,7 +176,43 @@ describe('session', () => {
     initializeSession(new FakeApiClient(), { reload });
     const tab = new BroadcastChannel(SESSION_CHANNEL);
     try {
-      tab.postMessage('signed-out');
+      tab.postMessage({ type: 'signed-out' });
+      await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
+    } finally {
+      tab.close();
+    }
+  });
+
+  it('tells the other tabs who signed in', async () => {
+    const tab = new BroadcastChannel(SESSION_CHANNEL);
+    const heard = new Promise<unknown>((resolve) => {
+      tab.onmessage = (event) => resolve(event.data);
+    });
+    try {
+      const client = new FakeApiClient();
+      client.signInAs = { ...ACME_ADMIN, id: 7 };
+      await initializeSession(client, { reload: vi.fn() }).signIn({
+        email: 'owner@acme.example',
+        password: 'x',
+      });
+      await expect(heard).resolves.toEqual({ type: 'signed-in', userId: 7 });
+    } finally {
+      tab.close();
+    }
+  });
+
+  it('starts over when another tab signs in as someone else, and not for the same user', async () => {
+    const reload = vi.fn();
+    const client = new FakeApiClient();
+    client.meResponse = sharedMe(ACME_ADMIN);
+    const session = initializeSession(client, { reload });
+    await session.loadPrincipal();
+    const tab = new BroadcastChannel(SESSION_CHANNEL);
+    try {
+      tab.postMessage({ type: 'signed-in', userId: ACME_ADMIN.id });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(reload).not.toHaveBeenCalled();
+      tab.postMessage({ type: 'signed-in', userId: ACME_ADMIN.id + 1 });
       await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
     } finally {
       tab.close();

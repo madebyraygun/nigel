@@ -6,6 +6,7 @@ import {
   type ApiClient,
 } from '../api/index.js';
 import type { MeResponse } from '../api/types.js';
+import { allowUnload } from './unsaved.js';
 
 /** A refusal the form shows as it is, or a wait it holds the form shut for. */
 export type Refusal =
@@ -54,11 +55,19 @@ export interface Session {
 export interface SessionOptions {
   /** How the app starts over once signed out; injected because jsdom cannot reload. */
   reload?: () => void;
+  /**
+   * Whether anything from the books has been loaded into this page. A sign-in
+   * after that carries on in place only for the user it was loaded for.
+   */
+  booksShown?: () => boolean;
 }
+
+/** What one tab tells this browser's others. */
+type SessionMessage = { type: 'signed-out' } | { type: 'signed-in'; userId: number };
 
 export const BUSY_MESSAGE = 'Nigel is busy checking other sign-ins. Try again in a moment.';
 
-/** Where a sign-out tells this browser's other tabs to start over. */
+/** Where a sign-out or a sign-in tells this browser's other tabs. */
 export const SESSION_CHANNEL = 'nigel-session';
 
 function messageOf(error: unknown): string {
@@ -84,11 +93,28 @@ export function initializeSession(client: ApiClient, options: SessionOptions = {
   const principal = signal<MeResponse | null>(null);
   const principalError = signal<string | null>(null);
 
+  const booksShown = options.booksShown ?? (() => false);
+
+  /** Start over on purpose: nothing unsaved is this person's to keep, so nothing asks first. */
+  const restart = (): void => {
+    allowUnload();
+    reload();
+  };
+
   _channel?.close();
   _channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(SESSION_CHANNEL);
-  // Another tab signed out: the session this one holds is the same cookie,
-  // so it is gone here too, and what is on screen belongs to whoever it was.
-  if (_channel) _channel.onmessage = () => reload();
+  const channel = _channel;
+  // The tabs share one cookie, so another tab's sign-out ended this tab's
+  // session, and another tab's sign-in made this one's requests that user's.
+  // Either way, what is on screen here may belong to someone else.
+  if (channel) {
+    channel.onmessage = (event: MessageEvent<SessionMessage>) => {
+      const message = event.data;
+      if (message?.type === 'signed-in' && principal.get()?.user?.id === message.userId) return;
+      restart();
+    };
+  }
+  const tell = (message: SessionMessage): void => channel?.postMessage(message);
 
   const loadPrincipal = async (): Promise<void> => {
     try {
@@ -105,9 +131,9 @@ export function initializeSession(client: ApiClient, options: SessionOptions = {
       // A dead session has already raised the gate that decides what is
       // shown. Anything else is a failed read, not a signed-out user: the
       // account and its Sign out stay, and the failure is said.
-      if (!(error instanceof ApiError && error.isSignInRequired)) {
-        principalError.set(messageOf(error));
-      }
+      principalError.set(
+        error instanceof ApiError && error.isSignInRequired ? null : messageOf(error),
+      );
     }
   };
 
@@ -115,8 +141,12 @@ export function initializeSession(client: ApiClient, options: SessionOptions = {
     const before = principal.get()?.user?.id ?? null;
     try {
       const { user } = await client.login(input);
-      if (before !== null && before !== user.id) {
-        reload();
+      tell({ type: 'signed-in', userId: user.id });
+      // Carry on in place only for the user the page was loaded for; a
+      // previous user nobody knows (local mode, or a `me` that never
+      // answered) is not that.
+      if (booksShown() && before !== user.id) {
+        restart();
         return { ok: true, mustChangePassword: user.mustChangePassword, restarting: true };
       }
       principal.set({ mode: 'shared', user, role: user.role });
@@ -152,10 +182,10 @@ export function initializeSession(client: ApiClient, options: SessionOptions = {
       }
     }
     principal.set(null);
-    _channel?.postMessage('signed-out');
+    tell({ type: 'signed-out' });
     // Every screen and store holds what the last user loaded; starting over
     // is the one way to be sure none of it is left for the next.
-    reload();
+    restart();
     return { ok: true };
   };
 

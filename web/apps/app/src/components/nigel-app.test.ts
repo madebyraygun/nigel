@@ -10,6 +10,7 @@ import {
   FetchApiClient,
 } from '../api/index.js';
 import { BUSY_MESSAGE } from '../state/session.js';
+import { ACCOUNT_UNREADABLE } from '../screens/sign-in.js';
 import { resetAppStore } from '../state/app-store.js';
 import { setUnsavedChanges, unsavedChanges } from '../state/unsaved.js';
 import { consumeMenuIntent, requestMenuIntent, resetMenuIntent } from '../state/menu-intent.js';
@@ -1104,6 +1105,37 @@ describe('nigel-app', () => {
       expect(shell(el)).toBeNull();
       expect(loginCard(el)?.step).toBe('credentials');
       expect(loginCard(el)?.error).toContain("didn't keep the session");
+    });
+
+    it('says the account could not be loaded, not that the cookie was refused', async () => {
+      const client = sharedClient();
+      const el = await mount(client);
+      client.meError = new ApiError({
+        code: 'internal',
+        rawCode: 'internal',
+        message: 'database is on fire',
+        status: 500,
+      });
+      fire(el, 'nc-sign-in', { email: 'owner@acme.example', password: 'correct horse' });
+      await settle(el);
+      expect(loginCard(el)?.error).toBe(`${ACCOUNT_UNREADABLE} database is on fire`);
+    });
+
+    it('puts the gate in the top layer in front of a kept shell, and in place before one', async () => {
+      const client = sharedClient();
+      const el = await mount(client);
+      expect(el.shadowRoot?.querySelector('wc-modal-gate')).toBeNull();
+      client.meError = null;
+      fire(el, 'nc-sign-in', { email: 'owner@acme.example', password: 'correct horse' });
+      await settle(el);
+      expect(visibleShell(el)).toBeTruthy();
+
+      appSignInRequired.set(true);
+      await settle(el);
+      const gate = el.shadowRoot?.querySelector('wc-modal-gate');
+      expect(gate?.label).toBe('Sign in');
+      expect(gate?.shadowRoot?.querySelector('dialog')?.open).toBe(true);
+      expect(gate?.querySelector('nigel-sign-in-screen')).toBeTruthy();
     });
 
     it('signs out from the change-password card', async () => {

@@ -500,16 +500,22 @@ export class NigelApp extends SignalWatcher(LitElement) {
     // Ahead of every other gate, and naming nothing about the books — not
     // even in the window title — because nothing is shown before sign-in.
     if (boot === 'sign-in' || boot === 'change-password' || boot === 'no-access') {
-      document.title =
+      const gateTitle =
         boot === 'sign-in'
-          ? 'Sign in · Nigel'
+          ? 'Sign in'
           : boot === 'change-password'
-            ? 'Choose your password · Nigel'
-            : 'No access · Nigel';
-      const gate = html`<div class="gate">
-        <nigel-sign-in-screen .phase=${boot}></nigel-sign-in-screen>
-      </div>`;
-      return this.shellShown ? this.renderFrame(store, gate) : gate;
+            ? 'Choose your password'
+            : 'No access';
+      document.title = `${gateTitle} · Nigel`;
+      const card = html`<nigel-sign-in-screen .phase=${boot}></nigel-sign-in-screen>`;
+      if (!this.shellShown) return html`<div class="gate">${card}</div>`;
+      // In front of the kept shell it has to be a top-layer modal: a screen's
+      // own dialog may be open in there, and a modal makes everything outside
+      // it inert, the gate included, unless the gate opens above it.
+      return this.renderFrame(
+        store,
+        html`<wc-modal-gate label=${gateTitle}>${card}</wc-modal-gate>`,
+      );
     }
 
     if (boot === 'starting') {

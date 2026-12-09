@@ -102,8 +102,8 @@ export function initializeAppStore(
   options: AppStoreOptions = {},
 ): AppStore {
   const reload = options.reload ?? (() => window.location.reload());
-  const session = initializeSession(client, { reload });
   _status = signal<StatusResponse | null>(null);
+  const session = initializeSession(client, { reload, booksShown: () => _status.get() !== null });
   _statusLoading = signal(false);
   _statusError = signal<ApiError | null>(null);
 
