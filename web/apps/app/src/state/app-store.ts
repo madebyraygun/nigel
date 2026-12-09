@@ -1,6 +1,13 @@
 import { signal, computed, Signal } from '../mixins/signal-watcher.js';
-import { ApiError, appLocked, type ApiClient } from '../api/index.js';
+import {
+  ApiError,
+  appLocked,
+  appPasswordChangeRequired,
+  appSignInRequired,
+  type ApiClient,
+} from '../api/index.js';
 import type { SetupRequest, StatusResponse } from '../api/types.js';
+import { initializeSession, type Session } from './session.js';
 
 /**
  * Read-only view handed to consumers. Mutation goes through the store's
@@ -18,6 +25,13 @@ export type UnlockOutcome =
 /**
  * Where the app is in its boot sequence.
  *
+ * `sign-in` — the server is shared and this browser has no live session, so
+ * the sign-in gate is the only thing rendered. Nothing about the books is
+ * shown before it, not even their name.
+ * `change-password` — signed in with a temporary password, which has to be
+ * replaced before the server will answer anything else.
+ * `no-access` — signed in, but the server's role check refuses this user the
+ * status every screen starts from, so there is nothing to open but Sign out.
  * `starting` — the first `/api/status` has not answered yet.
  * `locked` — the database is encrypted and this process has no key, so the
  * unlock gate is the only thing rendered and no screen exists to fetch data.
@@ -26,7 +40,15 @@ export type UnlockOutcome =
  * `failed` — status could not be read at all.
  * `ready` — the app proper.
  */
-export type BootPhase = 'starting' | 'locked' | 'needs-setup' | 'failed' | 'ready';
+export type BootPhase =
+  | 'sign-in'
+  | 'change-password'
+  | 'no-access'
+  | 'starting'
+  | 'locked'
+  | 'needs-setup'
+  | 'failed'
+  | 'ready';
 
 /** What a data-directory switch reported. */
 export type SwitchOutcome = { ok: true } | { ok: false; message: string };
@@ -45,6 +67,14 @@ export interface AppStore {
   companyName: Signal.Computed<string>;
   version: Signal.Computed<string>;
 
+  /** Who is signed in, and the sign-in and sign-out actions. */
+  session: Session;
+
+  /**
+   * Who is signed in, then the status: the order the gates are decided in.
+   * Run at boot and again once a sign-in or a password change lands.
+   */
+  start(): Promise<void>;
   refreshStatus(): Promise<void>;
   unlock(password: string): Promise<UnlockOutcome>;
   runSetup(input: SetupRequest): Promise<SetupOutcome>;
@@ -73,6 +103,7 @@ export function initializeAppStore(
 ): AppStore {
   const reload = options.reload ?? (() => window.location.reload());
   _status = signal<StatusResponse | null>(null);
+  const session = initializeSession(client, { reload, booksShown: () => _status.get() !== null });
   _statusLoading = signal(false);
   _statusError = signal<ApiError | null>(null);
 
@@ -95,6 +126,13 @@ export function initializeAppStore(
     } finally {
       _statusLoading.set(false);
     }
+  };
+
+  const start = async (): Promise<void> => {
+    await session.loadPrincipal();
+    // Status would only be refused the same way; the gate is already decided.
+    if (appSignInRequired.get()) return;
+    await refreshStatus();
   };
 
   const unlock = async (password: string): Promise<UnlockOutcome> => {
@@ -157,6 +195,12 @@ export function initializeAppStore(
     // Derived rather than stored, so a 423 from any later call sends the whole
     // app back to the gate without a bespoke code path.
     boot: computed((): BootPhase => {
+      // Ahead of everything: an expired session must not leave a screen up
+      // that can only answer with errors, and a temporary password must be
+      // replaced before the server will answer anything else.
+      if (appSignInRequired.get()) return 'sign-in';
+      if (appPasswordChangeRequired.get()) return 'change-password';
+      if (_statusError.get()?.isRoleForbidden) return 'no-access';
       const locked = (_status.get()?.locked ?? false) || appLocked.get();
       // Locked wins: an encrypted file is somebody's books, and offering to
       // set up over it would be offering to replace them.
@@ -171,6 +215,8 @@ export function initializeAppStore(
     companyName: computed(() => _status.get()?.companyName || 'Nigel'),
     version: computed(() => _status.get()?.version ?? ''),
 
+    session,
+    start,
     refreshStatus,
     unlock,
     runSetup,

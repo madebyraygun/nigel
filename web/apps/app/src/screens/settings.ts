@@ -30,7 +30,7 @@ import { getAppStore, type AppStore } from '../state/app-store.js';
 import type { AppSettings, BankSyncState, Company } from '../api/types.js';
 import type { ScreenContext } from './context.js';
 import { activeSection, scrolledToBottom, scrollingAncestor } from './settings-spy.js';
-import { setUnsavedChanges, type UnsavedChanges } from '../state/unsaved.js';
+import { setUnsavedChanges, unloadAllowed, type UnsavedChanges } from '../state/unsaved.js';
 import { applyMode, controlsCss, readMode, writeMode, type ColorMode } from '@nigel/theme';
 
 /**
@@ -226,7 +226,7 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
    * ours can ask about, so the browser's own prompt does it.
    */
   private onBeforeUnload = (event: BeforeUnloadEvent) => {
-    if (!this.companyDirty) return;
+    if (!this.companyDirty || unloadAllowed()) return;
     event.preventDefault();
     event.returnValue = '';
   };

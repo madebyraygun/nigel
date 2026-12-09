@@ -47,3 +47,25 @@ export async function confirmDiscard(): Promise<boolean> {
   if (confirmed) pending.set(null);
   return confirmed;
 }
+
+let leaving = false;
+
+/**
+ * The page is about to start over on purpose — a sign-out, or a different
+ * user signing in — and what was unsaved is not this person's to keep. A
+ * screen's `beforeunload` checks this, so the reload is not met with a
+ * "Leave site?" that could leave the page half gone.
+ */
+export function allowUnload(): void {
+  leaving = true;
+  pending.set(null);
+}
+
+export function unloadAllowed(): boolean {
+  return leaving;
+}
+
+/** Test seam. */
+export function resetUnloadAllowed(): void {
+  leaving = false;
+}

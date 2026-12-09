@@ -217,7 +217,7 @@ describe('snakeAllowedOnBoot', () => {
     expect(snakeAllowedOnBoot('ready')).toBe(true);
   });
 
-  it.each(['starting', 'locked', 'failed'] as const)(
+  it.each(['sign-in', 'change-password', 'no-access', 'starting', 'locked', 'failed'] as const)(
     'refuses over the %s screen',
     (phase) => {
       expect(snakeAllowedOnBoot(phase)).toBe(false);

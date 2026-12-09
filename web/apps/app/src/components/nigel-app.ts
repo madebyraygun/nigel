@@ -1,4 +1,4 @@
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import { ifDefined } from 'lit/directives/if-defined.js';
@@ -33,6 +33,7 @@ import {
   type ScreenId,
 } from '../screens/registry.js';
 import { trailFor, windowTitle } from '../screens/trail.js';
+import '../screens/sign-in.js';
 import {
   isHostedShell,
   isApplePlatform,
@@ -98,6 +99,9 @@ export class NigelApp extends SignalWatcher(LitElement) {
   /** Overridable so tests can drive the app with a fake transport. */
   client: ApiClient = createApiClient();
 
+  /** How the app starts over (after sign-out); overridable because jsdom cannot reload. */
+  reload: () => void = () => window.location.reload();
+
   @state()
   private route: Route = { screen: DEFAULT_SCREEN, params: new URLSearchParams() };
 
@@ -150,6 +154,13 @@ export class NigelApp extends SignalWatcher(LitElement) {
   private readonly apple = isApplePlatform();
   private wasReady = false;
 
+  /**
+   * The shell has been on screen. A session that ends after that keeps it,
+   * hidden and inert behind the sign-in gate, so the open screen and whatever
+   * was typed into it are still there when the same user signs back in.
+   */
+  private shellShown = false;
+
   private store: AppStore | null = null;
   private reportedError: string | null = null;
   private focusBeforeSnake: HTMLElement | null = null;
@@ -157,7 +168,7 @@ export class NigelApp extends SignalWatcher(LitElement) {
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.store = initializeAppStore(this.client);
+    this.store = initializeAppStore(this.client, { reload: () => this.reload() });
     window.addEventListener('hashchange', this.handleHashChange);
     window.addEventListener('keydown', this.handleGlobalKeydown);
     // On the Mac the native shell draws the palette and owns the chord.
@@ -167,7 +178,7 @@ export class NigelApp extends SignalWatcher(LitElement) {
       this.unsubscribeMenu = menu.onCommand(this.handleMenuCommand);
     }
     this.syncRouteFromHash();
-    void this.store.refreshStatus();
+    void this.store.start();
   }
 
   disconnectedCallback(): void {
@@ -466,7 +477,7 @@ export class NigelApp extends SignalWatcher(LitElement) {
 
   private handleRetry = (): void => {
     this.reportedError = null;
-    void this.store?.refreshStatus();
+    void this.store?.start();
   };
 
   /** Surface a status failure once per occurrence rather than every render. */
@@ -480,10 +491,32 @@ export class NigelApp extends SignalWatcher(LitElement) {
     const store = this.store ?? getAppStore();
     const error = store.statusError.get();
 
-    if (error) this.announceError(error.message);
+    // A role refusal has its own gate, which says it better than a toast.
+    if (error && !error.isRoleForbidden) this.announceError(error.message);
 
     const boot = store.boot.get();
     const ctx = this.screenContext();
+
+    // Ahead of every other gate, and naming nothing about the books — not
+    // even in the window title — because nothing is shown before sign-in.
+    if (boot === 'sign-in' || boot === 'change-password' || boot === 'no-access') {
+      const gateTitle =
+        boot === 'sign-in'
+          ? 'Sign in'
+          : boot === 'change-password'
+            ? 'Choose your password'
+            : 'No access';
+      document.title = `${gateTitle} · Nigel`;
+      const card = html`<nigel-sign-in-screen .phase=${boot}></nigel-sign-in-screen>`;
+      if (!this.shellShown) return html`<div class="gate">${card}</div>`;
+      // In front of the kept shell it has to be a top-layer modal: a screen's
+      // own dialog may be open in there, and a modal makes everything outside
+      // it inert, the gate included, unless the gate opens above it.
+      return this.renderFrame(
+        store,
+        html`<wc-modal-gate label=${gateTitle}>${card}</wc-modal-gate>`,
+      );
+    }
 
     if (boot === 'starting') {
       return html`
@@ -511,14 +544,28 @@ export class NigelApp extends SignalWatcher(LitElement) {
       return html`<div class="gate">${gate.render(ctx)}</div>`;
     }
 
+    document.title = windowTitle(trailFor(this.route), store.companyName.get());
+    this.shellShown = true;
+    return this.renderFrame(store, nothing);
+  }
+
+  /**
+   * The shell, with a gate in front of it or not. One template either way, so
+   * a gate coming and going leaves the shell and its screen mounted.
+   */
+  private renderFrame(store: AppStore, gate: TemplateResult | typeof nothing) {
+    const error = store.statusError.get();
+    const ctx = this.screenContext();
+    const behindGate = gate !== nothing;
     const screen = screenDef(this.route.screen);
     const heading = shellHeading(screen);
     const book = store.companyName.get();
     const trail = trailFor(this.route);
-    document.title = windowTitle(trail, book);
 
     return html`
+      ${gate}
       <wc-app-shell
+        ?hidden=${behindGate}
         screen-title=${heading.title}
         ?title-hidden=${heading.hidden}
         book-name=${book}
@@ -530,7 +577,7 @@ export class NigelApp extends SignalWatcher(LitElement) {
         ?hide-sidebar=${this.hosted}
         .statusLine=${this.hosted ? undefined : statusLineOf(store.status.get())}
         review-count=${ifDefined(this.reviewCount)}
-        ?inert=${this.snakeOpen || this.paletteOpen}
+        ?inert=${behindGate || this.snakeOpen || this.paletteOpen}
         ?sidebar-collapsed=${this.sidebarCollapsed}
         @nc-sidebar-toggle=${this.handleSidebarToggle}
         @nc-navigate=${this.handleNavigate}
@@ -545,7 +592,8 @@ export class NigelApp extends SignalWatcher(LitElement) {
               .items=${navItems({ counts: { review: this.reviewCount } })}
               active=${screen.id}
             ></wc-nav-sidebar>`}
-        ${this.renderBanner(error?.message ?? null)}
+        ${this.renderAccount(store)}
+        ${this.renderBanner(error?.message ?? null, store.session.principalError.get())}
         ${screen.id === 'dashboard' && this.reviewCount
           ? html`<wc-review-pill
               slot="page-actions"
@@ -571,7 +619,32 @@ export class NigelApp extends SignalWatcher(LitElement) {
     `;
   }
 
-  private renderBanner(errorMessage: string | null) {
+  /** Who is signed in, in shared mode; local mode has no account to show. */
+  private renderAccount(store: AppStore) {
+    const user = store.session.principal.get()?.user;
+    if (!user) return nothing;
+    return html`<wc-account-menu
+      slot="account"
+      display-name=${user.displayName}
+      email=${user.email}
+      role-name=${user.role}
+      @nc-sign-out=${this.handleSignOut}
+    ></wc-account-menu>`;
+  }
+
+  private handleSignOut = async (): Promise<void> => {
+    // Signing out unmounts the screen, which would drop a draft as surely as leaving it.
+    if (!(await confirmDiscard())) return;
+    const outcome = await (this.store ?? getAppStore()).session.signOut();
+    if (!outcome.ok) {
+      dispatchNcToast(this, {
+        message: `Could not sign out. ${outcome.message}`,
+        variant: 'danger',
+      });
+    }
+  };
+
+  private renderBanner(errorMessage: string | null, accountError: string | null) {
     if (appUnauthorized.get()) {
       return html`
         <div slot="banner" class="banner">
@@ -585,6 +658,16 @@ export class NigelApp extends SignalWatcher(LitElement) {
       return html`
         <div slot="banner" class="banner">
           <strong>Could not load status.</strong> ${errorMessage}
+          <wa-button class="retry" size="s" @click=${this.handleRetry}>
+            Retry
+          </wa-button>
+        </div>
+      `;
+    }
+    if (accountError) {
+      return html`
+        <div slot="banner" class="banner">
+          <strong>Could not load your account.</strong> ${accountError}
           <wa-button class="retry" size="s" @click=${this.handleRetry}>
             Retry
           </wa-button>
