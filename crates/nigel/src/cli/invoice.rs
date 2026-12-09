@@ -732,6 +732,7 @@ pub fn sync(today: &str) -> Result<()> {
     for warning in republish_all(&conn, &report.recorded_invoices, &cfg, &data_dir) {
         println!("{warning}");
     }
+    crate::cli::notify::deliver(&conn);
     Ok(())
 }
 
@@ -753,6 +754,7 @@ pub fn pay(number: i64, amount: Option<f64>, date: &str, method: &str, today: &s
     for warning in republish_after_payment(&conn, invoice.id, &invoicing_config(), &data_dir) {
         println!("{warning}");
     }
+    crate::cli::notify::deliver(&conn);
     Ok(())
 }
 

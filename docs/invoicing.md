@@ -67,6 +67,7 @@ Secrets and endpoints resolve from the environment first, then from
 | `r2_secret_key` | `NIGEL_R2_SECRET_KEY` | `send` | — |
 | `r2_bucket` | `NIGEL_R2_BUCKET` | `send` | — |
 | `public_base_url` | `NIGEL_PUBLIC_BASE_URL` | `send` | — |
+| `notify_email` | `NIGEL_NOTIFY_EMAIL` | [operator notices](#operator-notices) | unset: no notices |
 
 A missing value is reported by name, e.g.
 `missing invoicing config: r2_bucket (set it in settings.json or the matching NIGEL_ env var)`.
@@ -1265,6 +1266,9 @@ run where *every* invoice failed is an error. Each invoice it moved has its
 published page corrected, with `republishWarnings` carrying anything that could
 not be.
 
+Every payment recorded, by sync or by hand, can email you a notice — see
+[Operator notices](#operator-notices).
+
 Payments made outside Stripe are entered by hand:
 
 ```bash
@@ -1322,6 +1326,57 @@ when it cannot. `init`, `demo`, `load`,
 `update`, `password`, `restore`, `completions`, `invoice sync` itself, and
 `invoice preview` skip the hook — preview is defined to make no network call, and
 the launch sync would make that false on a configured machine.
+
+## Operator notices
+
+Nigel can email you when something happens that you need to act on or want to
+know about:
+
+- **A client accepts a document.** It now waits for your countersignature, and
+  the email says how: the `nigel document countersign <id>` command, and the
+  document's page in the web UI when `server_public_url` is set.
+- **A payment is recorded** against an invoice, whichever way it arrived:
+  `nigel invoice pay`, the Stripe sync (`nigel invoice sync`, or the sync every
+  command runs at launch), the dashboard, the web UI or the API. The email says
+  how much, from which client, on what day and by what method, and whether the
+  invoice is now paid in full or what balance is left.
+
+Notices are **off until you set where they go**:
+
+```json
+{ "notify_email": "you@example.com" }
+```
+
+or `NIGEL_NOTIFY_EMAIL`. Nothing is compiled in, and an upgrade sends nothing
+until the address is set. They go out through the same Mailgun account and from
+the same address as invoices, so `mailgun_api_key`, `mailgun_domain` and
+`from_email` must be set too. With an address and no Mailgun, every run says
+which key is missing.
+
+**One email per event.** The write that records an acceptance or a payment
+queues its notice in the same transaction, so a notice exists exactly when the
+event was newly recorded: a sync that re-reads an acceptance it already has, or
+a Stripe session it has already seen, queues nothing. Countersignatures, change
+requests and declines send nothing.
+
+**Queued, then sent.** Every command that can record one of these events sends
+what is queued once the event is recorded: `document sync`, `document accept`,
+`invoice sync`, `invoice pay`, the sync at launch (so `invoice schedule run` and
+`sync` too), and the web UI's pay, accept and sync. The dashboard queues and
+leaves the sending to the next command. A send that fails never undoes the
+event. It prints `notice: operator notice for invoice #1249 not sent, will
+retry: …` (over HTTP, a sentence in `noticeWarnings` or the action's
+`warnings`), stays queued, and goes out on the next run. Two runs at the same
+moment cannot both send one.
+
+**Nothing from before.** Only events recorded once this version is installed
+are queued, so upgrading never sends a burst of emails about old acceptances
+and payments. With no `notify_email` set, each run marks what it queued as
+skipped, so setting the address later does not release a backlog either. The
+demo books never send notices.
+
+The emails carry your clients' names and amounts. They go only to the address
+you set.
 
 ## Recurring schedules
 

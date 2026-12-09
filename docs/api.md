@@ -1145,7 +1145,7 @@ refused with `423 locked` until an encrypted database is unlocked. Three are
 | `/api/documents/:id/withdraw` | `POST` | `{}` | `DocumentActionResult` |
 | `/api/documents/:id/signing-record` | `POST` | `{}` | `DocumentActionResult` with `published` |
 | `/api/document-kinds/:id/reactivate` | `POST` | — | `DocumentKind`; `409 already_active` for an active kind, `404 kind_not_found` for none |
-| `/api/documents/sync` | `POST` | — | `DocumentSyncReport` |
+| `/api/documents/sync` | `POST` | — | `DocumentSyncReport`, plus `noticeWarnings` when any |
 | `/api/sync/setup` | `POST` | `token` | `SyncState` |
 | `/api/sync/accounts/refresh` | `POST` | — | `SyncState` |
 | `/api/sync/accounts/map` | `PUT` | `key`, `account` (`null` to stop syncing) | `SyncState` |
@@ -1719,6 +1719,13 @@ The republish is **best-effort**, the shape `void`'s teardown established: the
 payment commits first, nothing afterwards can undo it, and a failure is a `200`
 carrying a correct invoice plus a sentence naming what a person still has to do.
 No unpublished invoice and no successful republish carries the field at all.
+
+The payment queues an [operator notice](invoicing.md#operator-notices), which
+the route then sends. A notice that could not be sent stays queued for the next
+run and comes back as a sentence in `noticeWarnings`, absent when there is
+none. The same field rides on `POST /api/invoices/sync` and
+`POST /api/documents/sync`; `POST /api/documents/:id/accept` puts the sentence in
+its `warnings`.
 
 #### Syncing payments
 

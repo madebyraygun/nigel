@@ -879,13 +879,14 @@ async fn record_and_republish(
     let data_dir = state.data_dir();
     let result = with_conn_api(state, move |conn| {
         record(conn).map_err(|e| not_found_because(e, "document_not_found"))?;
-        let warnings = republish_after_change(
+        let mut warnings = republish_after_change(
             conn,
             id,
             &company_name(conn),
             publisher.as_ref(),
             source.as_ref(),
         );
+        warnings.extend(super::deliver_notices(conn));
         Ok(ActionResult::after_commit(conn, &data_dir, id, warnings))
     })
     .await?;
@@ -1090,7 +1091,17 @@ fn sync_not_configured() -> ApiError {
 
 /// `POST /api/documents/sync` — fetch the responses signers left online and
 /// record them.
-async fn sync(State(state): State<AppState>) -> ApiResult<Json<DocumentSyncReport>> {
+/// A document sync's report, plus the operator notices it could not email.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DocumentSyncResult {
+    #[serde(flatten)]
+    report: DocumentSyncReport,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notice_warnings: Vec<String>,
+}
+
+async fn sync(State(state): State<AppState>) -> ApiResult<Json<DocumentSyncResult>> {
     let config = crate::settings::documents_config();
     if !crate::settings::documents_status(&config).sync_configured {
         return Err(sync_not_configured());
@@ -1099,11 +1110,15 @@ async fn sync(State(state): State<AppState>) -> ApiResult<Json<DocumentSyncRepor
     let Some(source) = optional_response_source(&config) else {
         return Err(sync_not_configured());
     };
-    let report = with_conn_api(&state, move |conn| {
-        sync_with(conn, &company_name(conn), &source, publisher.as_ref())
+    let result = with_conn_api(&state, move |conn| {
+        let report = sync_with(conn, &company_name(conn), &source, publisher.as_ref())?;
+        Ok(DocumentSyncResult {
+            report,
+            notice_warnings: super::deliver_notices(conn),
+        })
     })
     .await?;
-    Ok(Json(report))
+    Ok(Json(result))
 }
 
 /// Sync with its response source and publisher passed in, so a test drives the route's
@@ -2226,6 +2241,15 @@ mod tests {
         )
         .await;
         assert_eq!(accepted["status"], "accepted", "{accepted}");
+        let queued: i64 = crate::db::get_connection(&db_path)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM operator_notices WHERE kind = 'document_accepted'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(queued, 1, "one notice for the acceptance");
         assert_eq!(accepted["canCountersign"], true, "{accepted}");
         assert_eq!(accepted["canAccept"], false, "{accepted}");
         assert!(accepted["warnings"].is_array(), "{accepted}");

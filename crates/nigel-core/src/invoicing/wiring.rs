@@ -29,7 +29,8 @@ use crate::invoicing::render_html::{load_template, Branding};
 use crate::invoicing::republish::republish_invoice;
 use crate::invoicing::stripe::StripeClient;
 use crate::models::Invoice;
-use crate::settings::{derive_documents_base, DocumentsConfig, InvoicingConfig};
+use crate::notices::{deliver_pending, NoticeReport, Outlet};
+use crate::settings::{derive_documents_base, DocumentsConfig, InvoicingConfig, NoticeConfig};
 
 fn require(value: Option<String>, what: &str) -> Result<String> {
     value.ok_or_else(|| {
@@ -291,6 +292,59 @@ fn build_mailer(
         },
     };
     Ok((mail, warnings))
+}
+
+/// Send the pending operator notices with the configured mailer, or discharge
+/// them when no recipient is set.
+///
+/// A recipient with no way to reach it (Mailgun unconfigured, or an address
+/// that cannot go in a header) is a failure per pending notice, which stays
+/// queued: the operator asked for these emails and is told why none arrived.
+pub fn deliver_notices(
+    conn: &Connection,
+    notice: &NoticeConfig,
+    cfg: &InvoicingConfig,
+) -> Result<NoticeReport> {
+    let web_url = notice.web_url.as_deref();
+    let Some(to) = notice.recipient.as_deref() else {
+        return deliver_pending(conn, &Outlet::<MailgunClient>::Off, web_url);
+    };
+    let checked = validate_header_value(to, "notify_email")
+        .and_then(|()| validate_bare_address(to, "notify_email"))
+        .and_then(|()| {
+            if to.contains('@') {
+                Ok(())
+            } else {
+                Err(NigelError::Invalid(
+                    "notify_email must be an email address".into(),
+                ))
+            }
+        })
+        .and_then(|()| {
+            build_mailer(
+                cfg.mailgun_api_key.clone(),
+                cfg.mailgun_domain.clone(),
+                cfg.from_email.clone(),
+                cfg.from_name.clone(),
+                cfg.reply_to_email.clone(),
+                &company_name(conn),
+            )
+        });
+    match checked {
+        Ok((mailer, _)) => deliver_pending(
+            conn,
+            &Outlet::Mail {
+                to,
+                mailer: &mailer,
+            },
+            web_url,
+        ),
+        Err(e) => deliver_pending(
+            conn,
+            &Outlet::<MailgunClient>::Unavailable(e.to_string()),
+            web_url,
+        ),
+    }
 }
 
 /// The clients a document send needs. No Stripe: a document has no payment.
