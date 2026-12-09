@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@karim'
 created_date: '2026-09-11 16:21'
-updated_date: '2026-12-01 22:11'
+updated_date: '2026-12-09 20:11'
 labels:
   - invoicing
 milestone: m-4
@@ -41,5 +41,5 @@ The run takes every in-scope invoice, computes due_date + offset for each config
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Engine in crates/nigel-core/src/invoicing/reminders.rs, migration 26, settings keys reminders_enabled and reminder_offsets, CLI in crates/nigel/src/cli/invoice_remind.rs. The global switch is turned on with 'nigel invoice remind enable'. Beyond the spec, decided with the PM: an invoice with no Stripe payment link is listed as skipped and never mailed, because the InvoiceShelf import marks invoices sent without publishing a page; the link is a proxy for 'has a page', not a record of it. The email body here is a placeholder that TASK-139.2 replaces.
+Engine in crates/nigel-core/src/invoicing/reminders.rs, migration 27, settings keys reminders_enabled and reminder_offsets, CLI in crates/nigel/src/cli/invoice_remind.rs. The global switch is turned on with 'nigel invoice remind enable'. Beyond the spec, decided with the PM: an invoice with no Stripe payment link is listed as skipped and never mailed, because the InvoiceShelf import marks invoices sent without publishing a page; the link is a proxy for 'has a page', not a record of it. The email body here is a placeholder that TASK-139.2 replaces.
 <!-- SECTION:NOTES:END -->

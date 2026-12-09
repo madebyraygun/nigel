@@ -1028,7 +1028,7 @@ mod tests {
              ALTER TABLE invoices DROP COLUMN reminders_enabled;",
         )
         .unwrap();
-        crate::db::set_metadata(&conn, "schema_version", "25").unwrap();
+        crate::db::set_metadata(&conn, "schema_version", "26").unwrap();
         crate::migrations::run_migrations(&conn).unwrap();
         // The settings file that install has carries neither key.
         let settings: crate::settings::Settings =

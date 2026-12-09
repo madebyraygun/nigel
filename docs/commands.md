@@ -178,6 +178,12 @@ nigel update                                      # Check for and install the la
 nigel completions bash                            # Generate shell completions (bash, zsh, fish, powershell)
 ```
 
+With `notify_email` set, a newly recorded client acceptance or payment emails you
+a notice. `document sync`, `document accept`, `invoice sync`, `invoice pay` and
+every command that runs the launch sync send what is queued, and print
+`notice: operator notice for … not sent, will retry: …` when a send fails. See
+[Operator notices](invoicing.md#operator-notices).
+
 A renamed distributions category needs its class set by hand. The v10 backfill
 recognizes `Owner Draw / Distribution` and `Owner Contribution` by name; a
 category called something else was classified from its type and landed on

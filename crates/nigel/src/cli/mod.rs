@@ -24,6 +24,7 @@ pub mod invoice_remind;
 pub mod invoice_schedule;
 pub mod load;
 pub mod load_manager;
+pub mod notify;
 pub mod onboarding;
 pub mod password;
 pub mod password_manager;

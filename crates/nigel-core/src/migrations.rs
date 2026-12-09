@@ -678,6 +678,31 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 26,
+        description: "operator notices: the queue of acceptance and payment emails",
+        // Created empty: a row is queued only by the write that records the
+        // event, so nothing recorded before this version is ever announced.
+        up: |conn| {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS operator_notices (
+                     id INTEGER PRIMARY KEY,
+                     kind TEXT NOT NULL CHECK (kind IN ('document_accepted', 'invoice_payment')),
+                     source_id INTEGER NOT NULL,
+                     created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                     claimed_at TEXT,
+                     outcome TEXT CHECK (outcome IN ('sent', 'skipped')),
+                     decided_at TEXT,
+                     attempts INTEGER NOT NULL DEFAULT 0,
+                     last_error TEXT,
+                     UNIQUE (kind, source_id)
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_operator_notices_pending
+                     ON operator_notices(outcome) WHERE outcome IS NULL;",
+            )?;
+            Ok(())
+        },
+    },
+    Migration {
+        version: 27,
         description: "invoices: payment reminders — discharged offsets and the per-invoice switch",
         up: |conn| {
             conn.execute_batch(
@@ -2201,11 +2226,11 @@ mod tests {
     }
 
     #[test]
-    fn v26_adds_the_reminder_table_and_the_invoice_switch_and_is_replayable() {
+    fn v27_adds_the_reminder_table_and_the_invoice_switch_and_is_replayable() {
         let (_dir, conn) = test_db();
-        set_metadata(&conn, "schema_version", "25").unwrap();
+        set_metadata(&conn, "schema_version", "26").unwrap();
         run_migrations(&conn).unwrap();
-        set_metadata(&conn, "schema_version", "25").unwrap();
+        set_metadata(&conn, "schema_version", "26").unwrap();
         run_migrations(&conn).unwrap();
         assert_eq!(get_schema_version(&conn).unwrap(), LATEST_VERSION);
 
@@ -2237,6 +2262,32 @@ mod tests {
                      VALUES (1, 14, '2026-09-11', 'queued');",
             )
             .is_err());
+    }
+
+    #[test]
+    fn a_database_at_v26_upgrades_to_v27_with_its_notices_intact() {
+        let (_dir, conn) = test_db();
+        conn.execute_batch(
+            "DROP TABLE invoice_reminders;
+             ALTER TABLE invoices DROP COLUMN reminders_enabled;
+             INSERT INTO operator_notices (kind, source_id) VALUES ('invoice_payment', 1);",
+        )
+        .unwrap();
+        set_metadata(&conn, "schema_version", "26").unwrap();
+        run_migrations(&conn).unwrap();
+        assert_eq!(get_schema_version(&conn).unwrap(), 27);
+        let queued: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM operator_notices WHERE outcome IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(queued, 1);
+        let reminders: i64 = conn
+            .query_row("SELECT COUNT(*) FROM invoice_reminders", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(reminders, 0);
     }
 
     #[test]
