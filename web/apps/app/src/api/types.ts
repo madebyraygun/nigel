@@ -1251,6 +1251,11 @@ export interface InvoiceDetail {
   emailGreeting: string | null;
   /** Payment reminders for this invoice, read on `asOf`. */
   reminders: InvoiceReminders;
+  /**
+   * Present only when settings.json could not be read: `reminders.pending` is
+   * then on the default cadence, and this names the file.
+   */
+  remindersWarning?: string;
 }
 
 /** A delete the detail already knows the server would refuse. */

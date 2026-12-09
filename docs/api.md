@@ -850,8 +850,13 @@ invoice was never sent.
 - **`enabled`** is the per-invoice switch, set with
   `PUT /api/invoices/:number/reminders`. **`globalEnabled`** is the switch for
   these books, stored in the database, which no route writes — it is turned on
-  with `nigel invoice remind enable`. A settings.json that cannot be read is a
-  `500` naming the file, not a detail computed from defaults.
+  with `nigel invoice remind enable`.
+- **`remindersWarning`** is present only when settings.json could not be read.
+  `pending` is then worked out on the default cadence, and the warning names
+  the file. The detail still answers `200`: it is also the body of `pay` and
+  `send`, which return it after their write has committed, so a broken settings
+  file must not turn a recorded payment or a sent email into an error a client
+  would retry.
 - **`history`** is every offset of the cadence already discharged, earliest
   offset first: `offsetDays` relative to the due date (negative before it),
   `decidedOn` the run date that dealt with it, and `outcome` `sent`,

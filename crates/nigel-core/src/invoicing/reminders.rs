@@ -1041,6 +1041,41 @@ mod tests {
         assert_eq!(rows(&conn, id), vec![(-3, Superseded), (1, Sent)]);
     }
 
+    /// The window two overlapping runs can share: both planned from the same
+    /// rows, and the other one claimed first. The claim plans again under the
+    /// write lock and refuses, rather than trusting the plan it was handed.
+    #[test]
+    fn a_claim_made_on_a_stale_plan_finds_the_other_run_got_there_first() {
+        let (dir, conn) = test_conn();
+        let id = seed(&conn);
+        let due = parse_date("2026-08-14", "due").unwrap();
+        let today = parse_date("2026-08-15", "run").unwrap();
+        let published = published_day(&get_invoice(&conn, id).unwrap());
+        let policy = default_policy();
+        let stale = plan(
+            due,
+            published,
+            today,
+            policy.offsets(),
+            &reminder_rows(&conn, id).unwrap(),
+        );
+        assert_eq!(stale.send, Some(1));
+
+        let other = get_connection(&dir.path().join("t.db")).unwrap();
+        let first = claim(&other, id, 1, "2026-08-15", |rows| {
+            plan_for(&other, id, due, published, today, &policy, rows)
+        })
+        .unwrap();
+        let second = claim(&conn, id, 1, "2026-08-15", |rows| {
+            plan_for(&conn, id, due, published, today, &policy, rows)
+        })
+        .unwrap();
+
+        assert!(first);
+        assert!(!second, "the re-read under the lock saw the claim");
+        assert_eq!(rows(&conn, id), vec![(1, ReminderOutcome::Sending)]);
+    }
+
     #[test]
     fn a_send_whose_record_fails_is_reported_once_as_sent_and_never_sent_again() {
         let (_d, conn) = test_conn();

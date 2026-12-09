@@ -116,6 +116,10 @@ struct InvoiceDetail {
     /// discharged, the ones still to come as of `as_of`, and why none are when
     /// none are.
     reminders: ReminderState,
+    /// Why `reminders.pending` was worked out on the default cadence: the
+    /// settings file could not be read. Absent when it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reminders_warning: Option<String>,
 }
 
 /// A delete the detail already knows would be refused.
@@ -166,8 +170,19 @@ fn detail_for(conn: &Connection, invoice: Invoice, today: &str) -> ApiResult<Inv
     });
     let can_delete = delete_blocked.is_none();
     let email_greeting = inv::email_greeting(conn, invoice.id)?;
-    let settings = crate::settings::try_load_settings()?;
-    let policy = reminders::reminder_policy(conn, &settings.reminder_offsets)?;
+    // Only what is still to come depends on settings, and pay and send read
+    // the detail after their write has committed: a broken settings.json is
+    // a warning on the screen, never a failed request that invites a retry.
+    let (offsets, reminders_warning) = match crate::settings::try_load_settings() {
+        Ok(settings) => (settings.reminder_offsets, None),
+        Err(e) => (
+            reminders::DEFAULT_OFFSETS.to_vec(),
+            Some(format!(
+                "Upcoming reminders are shown on the default cadence: {e}"
+            )),
+        ),
+    };
+    let policy = reminders::reminder_policy(conn, &offsets)?;
     let reminders = reminders::reminder_state(conn, &invoice, paid, &policy, today)?;
 
     let invoice = inv::with_effective_status(invoice, paid, today);
@@ -189,6 +204,7 @@ fn detail_for(conn: &Connection, invoice: Invoice, today: &str) -> ApiResult<Inv
         as_of: today.to_string(),
         email_greeting,
         reminders,
+        reminders_warning,
     })
 }
 
@@ -2645,6 +2661,49 @@ mod tests {
         rows
     }
 
+    /// A settings.json someone left a typo in.
+    fn break_settings() {
+        std::fs::write(
+            crate::settings::config_dir().join("settings.json"),
+            r#"{"reminder_offsets": [-3, 1,],}"#,
+        )
+        .expect("write settings");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_settings_file_still_gives_the_detail_with_a_warning() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let (app, token) = app_for(&db_path);
+        break_settings();
+
+        let body = ok_json(&app, "/api/invoices/1251?asOf=2026-04-01", &token).await;
+
+        let warning = body["remindersWarning"].as_str().expect("a warning");
+        assert!(warning.contains("settings.json"), "{warning}");
+        assert_eq!(body["number"], 1251, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_payment_with_an_unreadable_settings_file_succeeds_after_its_write() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let (app, token) = app_for(&db_path);
+        break_settings();
+
+        let (status, paid) = post_json(
+            &app,
+            "/api/invoices/1250/pay",
+            &token,
+            &serde_json::json!({ "date": "2026-03-14" }),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK, "{paid}");
+        assert_eq!(paid["status"], "paid", "{paid}");
+        assert!(paid["remindersWarning"].is_string(), "{paid}");
+    }
+
     #[tokio::test]
     async fn a_payment_over_the_api_queues_one_notice_and_with_no_recipient_sends_none() {
         let _config = TempConfig::new();
@@ -3610,6 +3669,34 @@ mod tests {
         assert_eq!(json["error"]["code"], "feature_disabled");
         assert_eq!(json["error"]["details"]["step"], "render");
         assert_eq!(json["error"]["details"]["emailSent"], false);
+    }
+
+    #[cfg(feature = "pdf")]
+    #[test]
+    fn a_send_with_an_unreadable_settings_file_succeeds_after_the_email_went() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let conn = open_db(&db_path);
+        let mailer = FakeMail::default();
+        break_settings();
+
+        let result = send_with(
+            &conn,
+            db_path.parent().unwrap(),
+            1252,
+            AS_OF,
+            "billing@example.test",
+            None,
+            &FakeGw::default(),
+            &FakePub::default(),
+            &mailer,
+        )
+        .expect("the send succeeded, so the answer does too");
+
+        assert_eq!(*mailer.sent.borrow(), 1);
+        let json = serde_json::to_value(&result).expect("serializes");
+        assert_eq!(json["invoice"]["status"], "sent");
+        assert!(json["invoice"]["remindersWarning"].is_string(), "{json}");
     }
 
     #[cfg(feature = "pdf")]
