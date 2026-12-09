@@ -179,13 +179,10 @@ pub(super) fn ensure_account_exists(conn: &Connection, name: &str) -> crate::err
 /// missing. Everything else passes through untouched.
 /// Send the queued operator notices after a route recorded an acceptance or a
 /// payment. Best-effort: the event is committed, so what could not be emailed
-/// comes back as warnings and stays queued for the next run.
+/// comes back as warnings and stays queued for the next run, and beyond
+/// [`crate::notices::SENDS_PER_REQUEST`] the rest wait for the timer.
 pub(super) fn deliver_notices(conn: &Connection) -> Vec<String> {
-    let result = crate::invoicing::wiring::deliver_notices(
-        conn,
-        &crate::settings::notice_config(),
-        &crate::settings::invoicing_config(),
-    );
+    let result = crate::notices::deliver_configured(conn, Some(crate::notices::SENDS_PER_REQUEST));
     match result {
         Ok(report) => report.failure_lines(),
         Err(e) => vec![format!("operator notices skipped: {e}")],

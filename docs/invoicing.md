@@ -1351,11 +1351,13 @@ or `NIGEL_NOTIFY_EMAIL`. Nothing is compiled in, and an upgrade sends nothing
 until the address is set. They go out through the same Mailgun account and from
 the same address as invoices, so `mailgun_api_key`, `mailgun_domain` and
 `from_email` must be set too. With an address and no Mailgun, every run says
-which key is missing.
+which key is missing. If settings.json cannot be read, no run treats that as
+notices switched off: each one stays queued and every run names the file until
+it is fixed.
 
-**One email per event.** The write that records an acceptance or a payment
-queues its notice in the same transaction, so a notice exists exactly when the
-event was newly recorded: a sync that re-reads an acceptance it already has, or
+**One notice per event.** The write that records an acceptance or a payment
+queues its notice in the same transaction, so the queue holds a notice exactly
+when the event was newly recorded: a sync that re-reads an acceptance it already has, or
 a Stripe session it has already seen, queues nothing. Countersignatures, change
 requests and declines send nothing.
 
@@ -1367,7 +1369,11 @@ leaves the sending to the next command. A send that fails never undoes the
 event. It prints `notice: operator notice for invoice #1249 not sent, will
 retry: …` (over HTTP, a sentence in `noticeWarnings` or the action's
 `warnings`), stays queued, and goes out on the next run. Two runs at the same
-moment cannot both send one.
+moment cannot both send one. Delivery is at least once, not exactly once:
+sending and recording that it was sent are two steps, so if Mailgun accepts an
+email and the answer is lost, or the process dies in between, the next run
+sends it again. A web request sends at most three notices and leaves the rest
+to the next command or timer run.
 
 **Nothing from before.** Only events recorded once this version is installed
 are queued, so upgrading never sends a burst of emails about old acceptances

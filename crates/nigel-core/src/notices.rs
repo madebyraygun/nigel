@@ -7,8 +7,9 @@
 //! failed send leaves the event standing and the row pending for the next run,
 //! and nothing recorded before the queue existed is ever announced.
 //!
-//! Like `src/invoicing/`, nothing here reads settings: the recipient, the
-//! mailer and the web address arrive as parameters.
+//! Like `src/invoicing/`, nothing here reads settings except
+//! [`deliver_configured`], the entry point every surface calls: the recipient,
+//! the mailer and the web address arrive as parameters.
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -56,25 +57,55 @@ pub(crate) fn enqueue(conn: &Connection, kind: NoticeKind, source_id: i64) -> Re
     Ok(())
 }
 
-/// Mark every pending notice as decided without sending it. What a run does
-/// when no recipient is set, so switching notices on later does not release a
-/// backlog, and what the demo does with the events it seeds.
+/// Mark every pending notice that no run is sending as decided without sending
+/// it. What a run does when no recipient is set, so switching notices on later
+/// does not release a backlog, and what the demo does with the events it seeds.
+/// A row another run has claimed is left to that run.
 pub fn discharge_pending(conn: &Connection) -> Result<u32> {
     let n = conn.execute(
         "UPDATE operator_notices SET outcome = 'skipped', decided_at = datetime('now'),
                 claimed_at = NULL
-          WHERE outcome IS NULL",
-        [],
+          WHERE outcome IS NULL
+            AND (claimed_at IS NULL OR claimed_at <= datetime('now', ?1))",
+        [STALE_CLAIM],
     )?;
     Ok(n as u32)
+}
+
+/// How many notices one HTTP request sends. The request holds the database
+/// gate while it sends, so after a mail outage it takes a few and leaves the
+/// rest to the timer rather than waiting out one timeout per notice.
+pub const SENDS_PER_REQUEST: usize = 3;
+
+/// Deliver the pending notices with the settings in effect. When settings.json
+/// cannot be read, nothing is discharged: every notice stays pending and is
+/// reported with the reason, since a missing recipient there is not the
+/// operator's choice.
+pub fn deliver_configured(conn: &Connection, max_sends: Option<usize>) -> Result<NoticeReport> {
+    use crate::settings::{invoicing_config_from, notice_config_from, try_load_settings};
+    match try_load_settings() {
+        Ok(s) => crate::invoicing::wiring::deliver_notices(
+            conn,
+            &notice_config_from(&s),
+            &invoicing_config_from(&s),
+            max_sends,
+        ),
+        Err(e) => deliver_pending(
+            conn,
+            &Outlet::<crate::invoicing::mailgun::MailgunClient>::Unavailable(e.to_string()),
+            None,
+            max_sends,
+        ),
+    }
 }
 
 /// Where a run's notices go.
 pub enum Outlet<'a, M: Mailer> {
     /// No recipient is set: pending notices are discharged unsent.
     Off,
-    /// A recipient is set but nothing can send to it. Every pending notice is
-    /// a failure carrying this reason and stays pending.
+    /// Nothing can send them: settings.json is unreadable, or a recipient is
+    /// set and the mailer is not. Every pending notice is a failure carrying
+    /// this reason and stays pending.
     Unavailable(String),
     Mail {
         to: &'a str,
@@ -90,6 +121,9 @@ pub struct NoticeFailure {
     /// read.
     pub about: Option<String>,
     pub message: String,
+    /// The notice is still queued and the next run tries it again. `false`
+    /// when another run settled it while this one was failing to send it.
+    pub will_retry: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -105,12 +139,17 @@ impl NoticeReport {
     pub fn failure_lines(&self) -> Vec<String> {
         self.failures
             .iter()
-            .map(|f| match &f.about {
-                Some(about) => format!(
-                    "operator notice for {about} not sent, will retry: {}",
-                    f.message
-                ),
-                None => format!("operator notice not sent, will retry: {}", f.message),
+            .map(|f| {
+                let what = match &f.about {
+                    Some(about) => format!("operator notice for {about}"),
+                    None => "operator notice".to_string(),
+                };
+                let then = if f.will_retry {
+                    "will retry"
+                } else {
+                    "another run has since settled it"
+                };
+                format!("{what} not sent, {then}: {}", f.message)
             })
             .collect()
     }
@@ -120,16 +159,19 @@ impl NoticeReport {
 /// taken over.
 const STALE_CLAIM: &str = "-10 minutes";
 
-/// Send every pending notice once, oldest first.
+/// Send the pending notices, oldest first, at most `max_sends` of them when a
+/// limit is given; the rest wait for the next run.
 ///
 /// Each row is claimed before it is sent, so two runs at the same moment (the
 /// timer and the web server, say) cannot both send it. A sent row is marked
 /// `sent`; a failed one is released with its error and retried on the next
-/// run. A notice whose event has since been deleted is skipped.
+/// run. A notice whose event has since been deleted is skipped. One row that
+/// cannot be claimed or rendered is reported and the run goes on to the next.
 pub fn deliver_pending<M: Mailer>(
     conn: &Connection,
     outlet: &Outlet<'_, M>,
     web_url: Option<&str>,
+    max_sends: Option<usize>,
 ) -> Result<NoticeReport> {
     let mut report = NoticeReport::default();
     let (to, mailer) = match outlet {
@@ -141,8 +183,12 @@ pub fn deliver_pending<M: Mailer>(
             for (_, kind, source_id) in pending(conn)? {
                 report.failures.push(NoticeFailure {
                     kind,
-                    about: render(conn, kind, source_id, web_url)?.map(|n| n.about),
+                    about: render(conn, kind, source_id, web_url)
+                        .ok()
+                        .flatten()
+                        .map(|n| n.about),
                     message: why.clone(),
+                    will_retry: true,
                 });
             }
             return Ok(report);
@@ -150,19 +196,43 @@ pub fn deliver_pending<M: Mailer>(
         Outlet::Mail { to, mailer } => (*to, *mailer),
     };
 
+    let mut attempts = 0;
     for (id, kind, source_id) in pending(conn)? {
-        if !claim(conn, id)? {
-            continue;
+        if max_sends.is_some_and(|max| attempts >= max) {
+            break;
         }
-        let Some(notice) = render(conn, kind, source_id, web_url)? else {
-            conn.execute(
-                "UPDATE operator_notices SET outcome = 'skipped', decided_at = datetime('now')
-                  WHERE id = ?1",
-                [id],
-            )?;
-            report.skipped += 1;
-            continue;
+        match claim(conn, id) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                report.failures.push(NoticeFailure {
+                    kind,
+                    about: None,
+                    message: e.to_string(),
+                    will_retry: true,
+                });
+                continue;
+            }
+        }
+        let notice = match render(conn, kind, source_id, web_url) {
+            Ok(Some(notice)) => notice,
+            Ok(None) => {
+                conn.execute(
+                    "UPDATE operator_notices SET outcome = 'skipped', decided_at = datetime('now')
+                      WHERE id = ?1",
+                    [id],
+                )?;
+                report.skipped += 1;
+                continue;
+            }
+            Err(e) => {
+                report
+                    .failures
+                    .push(release(conn, id, kind, None, e.to_string())?);
+                continue;
+            }
         };
+        attempts += 1;
         let sent = mailer.send(&OutgoingMail {
             to,
             cc: &[],
@@ -181,21 +251,36 @@ pub fn deliver_pending<M: Mailer>(
                 report.sent += 1;
             }
             Err(e) => {
-                conn.execute(
-                    "UPDATE operator_notices SET claimed_at = NULL, attempts = attempts + 1,
-                            last_error = ?2
-                      WHERE id = ?1",
-                    params![id, e.to_string()],
-                )?;
-                report.failures.push(NoticeFailure {
-                    kind,
-                    about: Some(notice.about),
-                    message: e.to_string(),
-                });
+                report
+                    .failures
+                    .push(release(conn, id, kind, Some(notice.about), e.to_string())?);
             }
         }
     }
     Ok(report)
+}
+
+/// Give a claimed row back with the error that stopped it, for the next run to
+/// retry, unless another run has decided it in the meantime.
+fn release(
+    conn: &Connection,
+    id: i64,
+    kind: NoticeKind,
+    about: Option<String>,
+    message: String,
+) -> Result<NoticeFailure> {
+    let n = conn.execute(
+        "UPDATE operator_notices SET claimed_at = NULL, attempts = attempts + 1,
+                last_error = ?2
+          WHERE id = ?1 AND outcome IS NULL",
+        params![id, message],
+    )?;
+    Ok(NoticeFailure {
+        kind,
+        about,
+        message,
+        will_retry: n == 1,
+    })
 }
 
 fn pending(conn: &Connection) -> Result<Vec<(i64, NoticeKind, i64)>> {
@@ -343,11 +428,14 @@ fn render_acceptance(
             status.as_str()
         ));
     }
+    let subject = if status == DocumentStatus::Accepted {
+        format!("Accepted: {title} (document #{id}) — awaiting your countersignature")
+    } else {
+        format!("Accepted: {title} (document #{id})")
+    };
     Ok(Some(Notice {
         about: format!("document #{id}"),
-        subject: one_line(&format!(
-            "Accepted: {title} (document #{id}) — awaiting your countersignature"
-        )),
+        subject: one_line(&subject),
         text,
     }))
 }
@@ -448,7 +536,7 @@ mod tests {
     }
 
     fn deliver(conn: &Connection, mailer: &FakeMailer) -> NoticeReport {
-        deliver_pending(conn, &mail(mailer), None).unwrap()
+        deliver_pending(conn, &mail(mailer), None, None).unwrap()
     }
 
     fn pending_count(conn: &Connection) -> i64 {
@@ -583,6 +671,8 @@ mod tests {
         let text = &mailer.sent.borrow()[0].text;
         assert!(text.contains("now executed"), "{text}");
         assert!(!text.contains("countersign {id}"));
+        let subject = &mailer.sent.borrow()[0].subject;
+        assert!(!subject.contains("countersignature"), "{subject}");
     }
 
     #[test]
@@ -591,7 +681,13 @@ mod tests {
         let (id, _, _) = sent_document_with_fakes(&conn, dir.path());
         accept_online(&conn, id, "Pat Example", "UA");
         let mailer = FakeMailer::default();
-        deliver_pending(&conn, &mail(&mailer), Some("https://books.example.test/")).unwrap();
+        deliver_pending(
+            &conn,
+            &mail(&mailer),
+            Some("https://books.example.test/"),
+            None,
+        )
+        .unwrap();
         assert!(mailer.sent.borrow()[0]
             .text
             .contains(&format!("https://books.example.test/#/documents?id={id}")));
@@ -731,7 +827,7 @@ mod tests {
         let (id, _) = open_invoice(&conn);
         record_payment(&conn, id, 400.0, "2026-11-10", "ach", None, "2026-11-10").unwrap();
 
-        let report = deliver_pending(&conn, &Outlet::<FakeMailer>::Off, None).unwrap();
+        let report = deliver_pending(&conn, &Outlet::<FakeMailer>::Off, None, None).unwrap();
         assert_eq!((report.sent, report.skipped), (0, 2));
         assert_eq!(pending_count(&conn), 0);
 
@@ -748,6 +844,7 @@ mod tests {
         let report = deliver_pending(
             &conn,
             &Outlet::<FakeMailer>::Unavailable("missing invoicing config: mailgun_api_key".into()),
+            None,
             None,
         )
         .unwrap();
@@ -802,6 +899,7 @@ mod tests {
             &conn,
             &crate::settings::NoticeConfig::default(),
             &crate::settings::InvoicingConfig::default(),
+            None,
         )
         .unwrap();
         assert_eq!((report.sent, report.skipped), (0, 1));
@@ -820,6 +918,7 @@ mod tests {
             &conn,
             &notice,
             &crate::settings::InvoicingConfig::default(),
+            None,
         )
         .unwrap();
         assert_eq!(report.failures.len(), 1);
@@ -834,9 +933,146 @@ mod tests {
             &conn,
             &bad,
             &crate::settings::InvoicingConfig::default(),
+            None,
         )
         .unwrap();
         assert!(report.failures[0].message.contains("notify_email"));
+    }
+
+    #[test]
+    fn an_unreadable_settings_file_holds_every_notice_and_says_why() {
+        let _config = crate::settings::TempConfigDir::new();
+        let (_d, conn) = test_conn();
+        let (id, number) = open_invoice(&conn);
+        record_payment(&conn, id, 400.0, "2026-11-10", "ach", None, "2026-11-10").unwrap();
+        let path = crate::settings::config_dir().join("settings.json");
+        let broken = format!("{{\"notify_email\": \"{TO}\",}}");
+        std::fs::write(&path, &broken).unwrap();
+
+        for _ in 0..2 {
+            let report = deliver_configured(&conn, None).unwrap();
+            assert_eq!((report.sent, report.skipped), (0, 0));
+            assert_eq!(report.failures.len(), 1);
+            assert_eq!(report.failures[0].about, Some(format!("invoice #{number}")));
+            let line = &report.failure_lines()[0];
+            assert!(line.contains("settings.json"), "{line}");
+            assert!(line.contains("will retry"), "{line}");
+            assert_eq!(pending_count(&conn), 1);
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+    }
+
+    #[test]
+    fn a_discharge_leaves_a_freshly_claimed_row_to_the_run_sending_it() {
+        let (_d, conn) = test_conn();
+        let (id, _) = open_invoice(&conn);
+        record_payment(&conn, id, 400.0, "2026-11-10", "ach", None, "2026-11-10").unwrap();
+        conn.execute(
+            "UPDATE operator_notices SET claimed_at = datetime('now')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(discharge_pending(&conn).unwrap(), 0);
+        let (outcome, claimed): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT outcome, claimed_at FROM operator_notices",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(outcome, None);
+        assert!(claimed.is_some(), "the claim is left in place");
+
+        conn.execute(
+            "UPDATE operator_notices SET claimed_at = datetime('now', '-1 hour')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(discharge_pending(&conn).unwrap(), 1, "a stale claim is not");
+    }
+
+    /// A mailer that fails, and while it does another run settles the notice.
+    struct SettledElsewhere<'a>(&'a Connection);
+
+    impl Mailer for SettledElsewhere<'_> {
+        fn send(&self, _mail: &OutgoingMail<'_>) -> Result<()> {
+            self.0
+                .execute(
+                    "UPDATE operator_notices SET outcome = 'sent', claimed_at = NULL",
+                    [],
+                )
+                .unwrap();
+            Err(crate::error::NigelError::Other("mailgun 500: boom".into()))
+        }
+    }
+
+    #[test]
+    fn a_failed_send_on_a_notice_settled_elsewhere_does_not_promise_a_retry() {
+        let (_d, conn) = test_conn();
+        let (id, _) = open_invoice(&conn);
+        record_payment(&conn, id, 400.0, "2026-11-10", "ach", None, "2026-11-10").unwrap();
+        let mailer = SettledElsewhere(&conn);
+        let report = deliver_pending(
+            &conn,
+            &Outlet::Mail {
+                to: TO,
+                mailer: &mailer,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(report.failures.len(), 1);
+        assert!(!report.failures[0].will_retry);
+        let line = &report.failure_lines()[0];
+        assert!(!line.contains("will retry"), "{line}");
+        let outcome: String = conn
+            .query_row("SELECT outcome FROM operator_notices", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(outcome, "sent");
+    }
+
+    #[test]
+    fn a_notice_that_cannot_be_rendered_is_reported_and_the_run_goes_on() {
+        let (_d, conn) = test_conn();
+        let (id, _) = open_invoice(&conn);
+        record_payment(&conn, id, 400.0, "2026-11-10", "ach", None, "2026-11-10").unwrap();
+        record_payment(&conn, id, 400.0, "2026-11-12", "ach", None, "2026-11-12").unwrap();
+        conn.execute(
+            "UPDATE invoice_payments SET paid_date = X'00'
+              WHERE id = (SELECT MIN(id) FROM invoice_payments)",
+            [],
+        )
+        .unwrap();
+
+        let mailer = FakeMailer::default();
+        let report = deliver(&conn, &mailer);
+        assert_eq!(report.sent, 1, "the next notice still goes");
+        assert_eq!(report.failures.len(), 1);
+        assert!(report.failures[0].will_retry);
+        let (claimed, error): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT claimed_at, last_error FROM operator_notices WHERE outcome IS NULL",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(claimed, None, "the claim is released");
+        assert!(error.is_some());
+    }
+
+    #[test]
+    fn a_limited_run_sends_that_many_and_leaves_the_rest_queued() {
+        let (_d, conn) = test_conn();
+        let (id, _) = open_invoice(&conn);
+        for day in ["2026-11-10", "2026-11-11", "2026-11-12"] {
+            record_payment(&conn, id, 100.0, day, "ach", None, day).unwrap();
+        }
+        let mailer = FakeMailer::default();
+        let report = deliver_pending(&conn, &mail(&mailer), None, Some(2)).unwrap();
+        assert_eq!(report.sent, 2);
+        assert_eq!(pending_count(&conn), 1);
+        assert_eq!(deliver(&conn, &mailer).sent, 1);
     }
 
     #[test]

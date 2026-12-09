@@ -600,10 +600,6 @@ fn notice_config_with(s: &Settings, env: impl Fn(&str) -> Option<String>) -> Not
     }
 }
 
-pub fn notice_config() -> NoticeConfig {
-    notice_config_from(&load_settings())
-}
-
 /// The base URL documents publish under: the explicit override, or the invoice
 /// base with its trailing `/i` replaced by `/d`. `None` when neither gives one.
 pub fn derive_documents_base(

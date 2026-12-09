@@ -2,9 +2,7 @@
 use rusqlite::Connection;
 
 use nigel_core::fmt::printable;
-use nigel_core::invoicing::wiring::deliver_notices;
-use nigel_core::notices::NoticeReport;
-use nigel_core::settings::{invoicing_config, notice_config};
+use nigel_core::notices::{deliver_configured, NoticeReport};
 
 /// The `notice:` lines a run prints for what its delivery did.
 pub fn format_notice_report(report: &NoticeReport) -> Vec<String> {
@@ -25,7 +23,7 @@ pub fn format_notice_report(report: &NoticeReport) -> Vec<String> {
 /// Send whatever notices are queued, best-effort: the event they describe is
 /// already recorded, so nothing here can fail the command.
 pub fn deliver(conn: &Connection) {
-    match deliver_notices(conn, &notice_config(), &invoicing_config()) {
+    match deliver_configured(conn, None) {
         Ok(report) => {
             for line in format_notice_report(&report) {
                 eprintln!("{line}");
@@ -52,6 +50,7 @@ mod tests {
                 kind: NoticeKind::InvoicePayment,
                 about: Some("invoice #1249".into()),
                 message: "mailgun 503: unavailable".into(),
+                will_retry: true,
             }],
         };
         assert_eq!(

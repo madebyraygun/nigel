@@ -304,10 +304,11 @@ pub fn deliver_notices(
     conn: &Connection,
     notice: &NoticeConfig,
     cfg: &InvoicingConfig,
+    max_sends: Option<usize>,
 ) -> Result<NoticeReport> {
     let web_url = notice.web_url.as_deref();
     let Some(to) = notice.recipient.as_deref() else {
-        return deliver_pending(conn, &Outlet::<MailgunClient>::Off, web_url);
+        return deliver_pending(conn, &Outlet::<MailgunClient>::Off, web_url, max_sends);
     };
     let checked = validate_header_value(to, "notify_email")
         .and_then(|()| validate_bare_address(to, "notify_email"))
@@ -338,11 +339,13 @@ pub fn deliver_notices(
                 mailer: &mailer,
             },
             web_url,
+            max_sends,
         ),
         Err(e) => deliver_pending(
             conn,
             &Outlet::<MailgunClient>::Unavailable(e.to_string()),
             web_url,
+            max_sends,
         ),
     }
 }

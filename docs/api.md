@@ -1721,9 +1721,11 @@ carrying a correct invoice plus a sentence naming what a person still has to do.
 No unpublished invoice and no successful republish carries the field at all.
 
 The payment queues an [operator notice](invoicing.md#operator-notices), which
-the route then sends. A notice that could not be sent stays queued for the next
-run and comes back as a sentence in `noticeWarnings`, absent when there is
-none. The same field rides on `POST /api/invoices/sync` and
+the route then sends, along with up to two others still queued; anything beyond
+that waits for the next command or timer run, so a mail outage cannot hold the
+request through one timeout per notice. A notice that could not be sent stays
+queued for the next run and comes back as a sentence in `noticeWarnings`,
+absent when there is none. The same field rides on `POST /api/invoices/sync` and
 `POST /api/documents/sync`; `POST /api/documents/:id/accept` puts the sentence in
 its `warnings`.
 
