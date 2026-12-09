@@ -920,12 +920,12 @@ says why: the client already has the invoice.
 
 The **Reminders** panel shows what has gone out for that invoice and what is
 still to come — each point in the cadence with its date, marked Sent, Passed
-over, Scheduled or Next run — and a switch that takes the invoice out of the
+over, Unconfirmed, Scheduled or Next run — and a switch that takes the invoice out of the
 cadence or puts it back, the same switch as `nigel invoice remind off|on`. The
 line under the switch says what happens next, or why nothing will: the invoice
 is paid, void, still a draft, has no due date, was never sent from Nigel, or
-reminders are off for the installation. Turning reminders on for the
-installation is done from the CLI, with `nigel invoice remind enable`.
+reminders are off for these books. Turning reminders on for the books is done
+from the CLI, with `nigel invoice remind enable`.
 
 Drafting a new invoice is a full screen rather than a dialog, with repeatable
 line items and a running subtotal. A/R aging lives under **Reports** as its
@@ -1663,26 +1663,33 @@ them on. The command mails clients with nobody watching, so starting it is a
 deliberate act:
 
 ```bash
-nigel invoice remind enable            # turn reminders on for this installation
+nigel invoice remind run --dry-run     # what a run would send; syncs, sends and records nothing
+nigel invoice remind enable            # show the first run, ask, and turn reminders on for these books
 nigel invoice remind disable           # and off again
-nigel invoice remind run --dry-run     # what a run would send; sends and records nothing
 nigel invoice remind run               # send every reminder currently due
 nigel invoice remind off 1248          # take one invoice out of the cadence
 nigel invoice remind on 1248           # put it back
 ```
 
-Look at `remind run --dry-run` before the first real run. Switching reminders on
-puts every open invoice already on the books in scope, including ones long
-overdue, and each of those gets one email on the first run.
+Switching reminders on puts every open invoice already on the books in scope,
+including ones long overdue, and each of those gets one email on the first run.
+So `remind enable` first lists what that run would send, with the count, and
+asks before it turns anything on; `--yes` skips the question for a script, and
+with no terminal and no `--yes` it refuses. `remind run --dry-run` shows the
+same list whenever you like, with reminders on or off.
+
+The switch belongs to the books, not the installation: it is stored in the
+database, beside the per-invoice switches and the record of what was sent.
+`nigel load` or the web app's data-directory switch never carries reminders on
+to books that were not opted in.
 
 ### The cadence
 
 The cadence is a list of day offsets relative to each invoice's due date:
-negative before it, positive after. Two keys in `settings.json` hold it:
+negative before it, positive after. `settings.json` holds it:
 
 | settings.json key | Meaning | Default |
 |---|---|---|
-| `reminders_enabled` | The global switch `remind enable` and `remind disable` write | `false` |
 | `reminder_offsets` | The cadence, in days from the due date | `[-3, 1, 7, 14, 30]` |
 
 With the default cadence a client hears three days before the due date, the day
@@ -1726,22 +1733,46 @@ not been dealt with, **sends one email for the latest of them**, and marks the
 earlier ones as passed over. A machine that was shut for three weeks therefore
 sends one current message per invoice rather than three in a minute.
 
-Every offset is dealt with exactly once per invoice, so a second run on the same
-day sends nothing, and a rerun after a cron misfire costs nothing. An offset
-added to the cadence behind one already sent — `3` dropped in after the `7`
-reminder went out — is marked passed over and never sent: a gentle nudge does
-not follow an escalation.
+Offsets that fell on or before the day the invoice was sent are passed over too:
+an invoice sent late, or backdated, is not chased the next morning for days that
+went by before the client had it. An offset added to the cadence behind one
+already sent — `3` dropped in after the `7` reminder went out — is marked passed
+over and never sent: a gentle nudge does not follow an escalation.
 
-A reminder that could not be sent is **reported and not recorded**. A client
-with no billing address, or a mail outage, leaves nothing behind, so the
-reminder goes out on the first run after the cause is fixed. Until then every
-run reports it and exits non-zero. One unsendable invoice does not stop the
-others.
+**Each reminder is emailed at most once.** Before it sends, a run claims the
+offset: it takes the database's write lock, reads the invoice's reminders again,
+and records the offset as `sending`. A second run at the same moment — cron and
+a manual run, or launchd catching up after a sleep — waits for the lock, sees
+the claim and sends nothing. Once Mailgun accepts the email the row becomes
+`sent`, so a second run on the same day sends nothing, and a rerun after a cron
+misfire costs nothing.
 
-A run sends email and does nothing else: the published page is not rewritten, no
-payment link is created, and no PDF is attached. It needs the Mailgun keys and
-`public_base_url` and none of the Stripe or R2 keys. With reminders on and mail
-not configured, a run fails by naming the missing key and records nothing.
+What happens when something goes wrong depends on whether the email could have
+gone:
+
+- **Certainly not sent** — a client with no billing address, Mailgun refusing
+  the message, a connection that was never made. Nothing is recorded, the run
+  reports it and exits non-zero, and the reminder goes out on the first run
+  after the cause is fixed. One unsendable invoice does not stop the others.
+- **Sent, and recording that failed** — the database was busy, say. The line
+  says `sent … but recording it failed`, the run exits non-zero, and the
+  offset stays claimed, so no run sends it again.
+- **Unknown** — Mailgun's answer never arrived. The line says `unconfirmed`,
+  the run exits non-zero, and the offset stays claimed: a client might miss
+  one reminder, but is never sent the same one twice. The Mailgun log says
+  whether it went; the invoice's reminder history shows it as unconfirmed, and
+  the cadence carries on with the next offset.
+
+A run first checks Stripe for payments, so it never chases a client for a
+balance they have already paid. It needs `stripe_secret_key` and refuses
+without it. A sync that fails as a whole refuses the run and sends nothing; an
+invoice whose own payments could not be checked is reported as not sent, and
+the rest go. Payments the sync finds are recorded, their pages republished, and
+any [operator notices](#operator-notices) delivered, as `invoice sync` would.
+Beyond that a run only sends email: no payment link is created and no PDF is
+attached. It needs the Mailgun keys, `public_base_url` and the Stripe key. With
+reminders on and one of them missing, a run fails by naming it and records
+nothing.
 
 ### The email
 
@@ -1795,13 +1826,15 @@ NIGEL_DB_PASSWORD="$(security find-generic-password -s nigel-db -w)" \
 ```
 
 A cron line installed before reminders are enabled is harmless: the run prints
-`Reminders are off.` and exits clean. Like every command that reads the books,
-the run does the launch-time Stripe sync first (see
-[Sync on launch](#sync-on-launch)), so a payment taken through the payment link
-is recorded before anyone is reminded about it.
+`Reminders are off.` and exits clean. The reminder commands skip the
+[launch-time sync](#sync-on-launch): a live run does its own Stripe sync, as
+above, and a dry run syncs nothing at all. It previews against the payments
+already recorded and says so.
 
-`--today YYYY-MM-DD` runs as of another date, which with `--dry-run` answers
-"what goes out next Monday?" without sending anything.
+`--dry-run --today YYYY-MM-DD` previews as of another date, answering "what
+goes out next Monday?". `--today` is refused without `--dry-run`: a live run
+always sends as of today, since the email states how many days overdue the
+invoice is and the run records the day it sent.
 
 ## Trying it end to end in test mode
 

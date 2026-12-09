@@ -238,9 +238,12 @@ autosend opt-in.
 `nigel invoice remind run` emails a short reminder for every open invoice that
 has reached a point in the cadence — by default three days before the due date,
 then 1, 7, 14 and 30 days after it. **Reminders are off until you run
-`nigel invoice remind enable`**, and an upgrade never turns them on. Once on,
-run it daily from cron or launchd; it never prompts and reads
-`NIGEL_DB_PASSWORD` like the job above:
+`nigel invoice remind enable`**, which shows what the first run would send and
+asks first, and an upgrade never turns them on. The switch is kept in the books,
+so loading other books does not carry it over. Once on, run it daily from cron
+or launchd; it checks Stripe for payments before it emails anyone, so it needs
+`stripe_secret_key`, never prompts, and reads `NIGEL_DB_PASSWORD` like the job
+above:
 
 ```bash
 nigel invoice remind run --dry-run     # see what would go out first

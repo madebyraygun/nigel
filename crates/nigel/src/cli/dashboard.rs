@@ -785,9 +785,11 @@ impl Dashboard {
                 Err(e) => self.status_message = Some(format!("Error: {e}")),
             },
             8 => {
-                let reminders = nigel_core::settings::reminder_policy_from(
-                    &nigel_core::settings::load_settings(),
-                );
+                let offsets = nigel_core::settings::load_settings().reminder_offsets;
+                let reminders = nigel_core::invoicing::reminders::reminder_policy(conn, &offsets)
+                    .unwrap_or_else(|_| {
+                        nigel_core::invoicing::reminders::ReminderPolicy::new(false, &offsets)
+                    });
                 self.screen = DashboardScreen::Invoices(
                     InvoiceManager::new(conn, &self.greeting).with_reminder_policy(reminders),
                 )

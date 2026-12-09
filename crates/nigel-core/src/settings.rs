@@ -55,11 +55,6 @@ pub struct Settings {
     pub server_public_url: Option<String>,
     #[serde(default)]
     pub client_ip_header: Option<String>,
-    /// Whether `nigel invoice remind run` mails payment reminders. Off unless
-    /// the operator turns it on: a settings file from before the key existed
-    /// reads as off, so an upgrade never starts mailing clients by itself.
-    #[serde(default)]
-    pub reminders_enabled: bool,
     /// The reminder cadence, in days relative to an invoice's due date —
     /// negative before it, positive after.
     #[serde(default = "default_reminder_offsets")]
@@ -98,7 +93,6 @@ impl Default for Settings {
             document_response_url: None,
             server_public_url: None,
             client_ip_header: None,
-            reminders_enabled: false,
             reminder_offsets: default_reminder_offsets(),
             notify_email: None,
             simplefin_access_url: None,
@@ -506,11 +500,6 @@ pub fn invoicing_config_from(s: &Settings) -> InvoicingConfig {
 /// The process environment, or nothing at all under a `TempConfigDir` — see
 /// `SUPPRESS_INVOICING_ENV`, which exists so that a machine with the `NIGEL_*`
 /// variables exported cannot turn an offline test into a real send.
-/// The reminder switch and cadence a run is handed.
-pub fn reminder_policy_from(s: &Settings) -> crate::invoicing::reminders::ReminderPolicy {
-    crate::invoicing::reminders::ReminderPolicy::new(s.reminders_enabled, &s.reminder_offsets)
-}
-
 fn process_env(name: &str) -> Option<String> {
     #[cfg(any(test, feature = "testutil"))]
     if invoicing_env_is_suppressed() {
@@ -937,12 +926,10 @@ mod tests {
     }
 
     #[test]
-    fn a_settings_file_from_before_reminders_has_them_off_with_the_default_cadence() {
+    fn a_settings_file_from_before_reminders_has_the_default_cadence() {
         let json = r#"{"data_dir": "/tmp/t", "from_email": "billing@mg.example.com"}"#;
         let s: Settings = serde_json::from_str(json).unwrap();
-        assert!(!s.reminders_enabled, "an upgrade never turns reminders on");
         assert_eq!(s.reminder_offsets, vec![-3, 1, 7, 14, 30]);
-        assert!(!Settings::default().reminders_enabled);
     }
 
     #[test]

@@ -124,11 +124,12 @@ nigel invoice schedule end 1                      # End it for good; history is 
 nigel invoice schedule end 1 --bill               # Bill the periods it still owes, then end
 nigel invoice schedule end 1 --forgive            # Write those periods off, then end
 nigel invoice schedule run                        # Generate everything due (cron/launchd; never prompts)
-nigel invoice remind enable                       # Turn payment reminders on (off until you do)
+nigel invoice remind run --dry-run                # Show what would be sent; sync, send and record nothing
+nigel invoice remind run --dry-run --today 2026-09-01  # Preview as of another date (--today needs --dry-run)
+nigel invoice remind enable                       # Show the first run, ask, then turn reminders on for these books
+nigel invoice remind enable --yes                 # The same without the question, for a script
 nigel invoice remind disable                      # Turn them off again
-nigel invoice remind run                          # Send every reminder due (cron/launchd; never prompts)
-nigel invoice remind run --dry-run                # Show what would be sent; send and record nothing
-nigel invoice remind run --today 2026-09-01       # Run as of another date
+nigel invoice remind run                          # Sync Stripe, then send every reminder due (cron/launchd; never prompts)
 nigel invoice remind off 1248                     # Take one invoice out of the reminder cadence
 nigel invoice remind on 1248                      # Put it back
                                                   # Dashboard: n, Enter on an invoice — its detail lists reminders
@@ -195,11 +196,11 @@ equity` — and its `K-16d` money is reported as distributions.
 
 The dashboard's invoice detail (`nigel`, then `n`, then `Enter` on an invoice)
 has a **Reminders** section: one line saying what happens next or why nothing
-will, then each point in the cadence already dealt with — `sent` or
-`passed over`, with the date — and each one still to come, marked `scheduled`
+will, then each point in the cadence already dealt with — `sent`,
+`passed over` or `unconfirmed`, with the date — and each one still to come, marked `scheduled`
 or `next run`. `r` on that screen switches reminders off or on for the open
 invoice, which is the switch `nigel invoice remind off|on <number>` sets. The
-installation-wide switch is not on the dashboard; it is
+switch for the whole of the books is not on the dashboard; it is
 `nigel invoice remind enable`.
 
 ### Users

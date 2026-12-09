@@ -2,15 +2,23 @@
 //! the run that discharges the ones now due.
 //!
 //! The shape is the one recurring schedules set: no daemon, a run that does
-//! whatever is due, idempotent on a natural key. Here the key is
-//! `UNIQUE (invoice_id, offset_days)` on `invoice_reminders` — a row means the
-//! offset is **discharged**, by an email (`sent`) or by a later one standing in
-//! for it (`superseded`).
+//! whatever is due, keyed on `UNIQUE (invoice_id, offset_days)` in
+//! `invoice_reminders`. A row means the offset is **discharged**: claimed by a
+//! run that is sending it (`sending`), emailed (`sent`), or stood in for by a
+//! later one (`superseded`). A run claims an offset before it emails, so an
+//! email goes at most once; one whose outcome a run could not learn stays
+//! `sending` rather than risk a second email to a client.
+//!
+//! The global switch lives in the books (`metadata.reminders_enabled`), beside
+//! the rows and the per-invoice switches it governs, so loading other books
+//! never points live reminders at a database that did not opt in.
 //!
 //! A reminder states nothing new: it quotes a balance the database already
 //! holds and points at a page the client was already sent. So a run sends
 //! unattended, with no draft and no review step, and reads nothing but the
 //! invoice, its payments and its client's addresses.
+
+use std::collections::HashMap;
 
 use chrono::{Duration, NaiveDate};
 use rusqlite::Connection;
@@ -19,20 +27,41 @@ use serde::Serialize;
 use crate::error::{NigelError, Result};
 use crate::invoicing::clients::get_client;
 use crate::invoicing::document::MoneySummary;
-use crate::invoicing::gateway::{Mailer, OutgoingMail};
+use crate::invoicing::gateway::{Mailer, OutgoingMail, PaymentGateway};
 use crate::invoicing::invoices::{
     get_invoice, paid_amount, parse_date, validate_date, OPEN_STATUSES,
 };
 use crate::invoicing::r2::public_url;
 use crate::invoicing::render_text::render_reminder_text;
 use crate::invoicing::send::require_recipients;
+use crate::invoicing::sync::{sync_all_report, SyncReport};
 use crate::models::Invoice;
 
 /// The cadence a fresh installation adopts once reminders are switched on:
 /// days relative to the due date, negative before it.
 pub const DEFAULT_OFFSETS: [i64; 5] = [-3, 1, 7, 14, 30];
 
-/// The global switch and the cadence, as the front end resolved them.
+/// The metadata key that holds the global switch.
+const GLOBAL_SWITCH: &str = "reminders_enabled";
+
+/// Whether these books send reminders. Off until the operator turns it on, so
+/// an upgrade never starts mailing clients by itself.
+pub fn reminders_switched_on(conn: &Connection) -> Result<bool> {
+    Ok(crate::db::read_metadata(conn, GLOBAL_SWITCH)?.as_deref() == Some("1"))
+}
+
+/// Turn reminders on or off for these books.
+pub fn switch_reminders(conn: &Connection, on: bool) -> Result<()> {
+    crate::db::set_metadata(conn, GLOBAL_SWITCH, if on { "1" } else { "0" })
+}
+
+/// The policy these books run under: their own switch, and the cadence the
+/// front end resolved from settings.
+pub fn reminder_policy(conn: &Connection, offsets: &[i64]) -> Result<ReminderPolicy> {
+    Ok(ReminderPolicy::new(reminders_switched_on(conn)?, offsets))
+}
+
+/// The global switch and the cadence a run is handed.
 ///
 /// Injected rather than read: nothing under `invoicing/` reads settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +89,9 @@ impl ReminderPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReminderOutcome {
+    /// A run claimed it and is emailing it, or could not confirm whether the
+    /// email went. Treated as sent: no run sends it again.
+    Sending,
     /// An email went out for this offset.
     Sent,
     /// A later offset's email stood in for this one, or it fell behind one
@@ -70,6 +102,7 @@ pub enum ReminderOutcome {
 impl ReminderOutcome {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Sending => "sending",
             Self::Sent => "sent",
             Self::Superseded => "superseded",
         }
@@ -77,6 +110,7 @@ impl ReminderOutcome {
 
     fn parse(value: &str) -> Result<Self> {
         match value {
+            "sending" => Ok(Self::Sending),
             "sent" => Ok(Self::Sent),
             "superseded" => Ok(Self::Superseded),
             other => Err(NigelError::Other(format!(
@@ -175,19 +209,44 @@ fn offset_date(due: NaiveDate, offset_days: i64) -> NaiveDate {
     due + Duration::days(offset_days)
 }
 
+/// The latest offset an email went out for, or may have.
+fn latest_sent(rows: &[ReminderRow]) -> Option<i64> {
+    rows.iter()
+        .filter(|row| row.outcome != ReminderOutcome::Superseded)
+        .map(|row| row.offset_days)
+        .max()
+}
+
+/// Whether an offset may still be emailed: after the latest one that was, and
+/// after the day the invoice was sent. An invoice sent late, or backdated,
+/// does not chase the client the next morning for days that passed before
+/// they had it.
+fn sendable(
+    due: NaiveDate,
+    published: Option<NaiveDate>,
+    latest_sent: Option<i64>,
+    offset: i64,
+) -> bool {
+    latest_sent.is_none_or(|sent| offset > sent)
+        && published.is_none_or(|published| offset_date(due, offset) > published)
+}
+
 /// Decide one invoice.
 ///
 /// Of the offsets now passed and not yet discharged, the largest is sent and
 /// the rest are superseded: a machine shut for three weeks sends one current
 /// message rather than three in a minute. Nothing earlier than the latest
 /// offset already sent is ever sent, so an offset added to the cadence behind
-/// an escalation cannot fire a gentle nudge after it.
-fn plan(due: NaiveDate, today: NaiveDate, offsets: &[i64], rows: &[ReminderRow]) -> Plan {
-    let latest_sent = rows
-        .iter()
-        .filter(|row| row.outcome == ReminderOutcome::Sent)
-        .map(|row| row.offset_days)
-        .max();
+/// an escalation cannot fire a gentle nudge after it, and nothing falling on or
+/// before the day the invoice was sent is.
+fn plan(
+    due: NaiveDate,
+    published: Option<NaiveDate>,
+    today: NaiveDate,
+    offsets: &[i64],
+    rows: &[ReminderRow],
+) -> Plan {
+    let latest_sent = latest_sent(rows);
     let passed: Vec<i64> = offsets
         .iter()
         .copied()
@@ -197,7 +256,7 @@ fn plan(due: NaiveDate, today: NaiveDate, offsets: &[i64], rows: &[ReminderRow])
     let send = passed
         .iter()
         .copied()
-        .filter(|offset| latest_sent.is_none_or(|sent| *offset > sent))
+        .filter(|offset| sendable(due, published, latest_sent, *offset))
         .max();
     let supersede = passed
         .into_iter()
@@ -287,18 +346,15 @@ pub fn reminder_state(
     let pending = match (stopped, invoice.due_date.as_deref()) {
         (None, Some(due)) => {
             let due = parse_date(due, "due")?;
-            let next = plan(due, today, policy.offsets(), &history).send;
-            let latest_sent = history
-                .iter()
-                .filter(|row| row.outcome == ReminderOutcome::Sent)
-                .map(|row| row.offset_days)
-                .max();
+            let published = published_day(invoice);
+            let next = plan(due, published, today, policy.offsets(), &history).send;
+            let latest_sent = latest_sent(&history);
             policy
                 .offsets()
                 .iter()
                 .copied()
                 .filter(|offset| history.iter().all(|row| row.offset_days != *offset))
-                .filter(|offset| latest_sent.is_none_or(|sent| *offset > sent))
+                .filter(|offset| sendable(due, published, latest_sent, *offset))
                 .filter(|offset| offset_date(due, *offset) > today || Some(*offset) == next)
                 .map(|offset| PendingReminder {
                     offset_days: offset,
@@ -319,17 +375,60 @@ pub fn reminder_state(
 }
 
 /// What a sending run needs beyond the database.
-pub struct ReminderSenders<'a, M> {
+pub struct ReminderSenders<'a, M, G> {
     pub mailer: &'a M,
     /// `public_base_url`: where published invoice pages are served.
     pub public_base: &'a str,
+    /// Where payments are reconciled before anything is sent: a reminder
+    /// quoting a balance the client has just paid is the one email this
+    /// feature must never send.
+    pub gateway: &'a G,
 }
 
 /// Whether a run sends or only reports what it would send.
-pub enum Delivery<'a, M> {
-    /// Report only: no email, no row.
+pub enum Delivery<'a, M, G> {
+    /// Report only, against the payments already recorded: no sync, no email,
+    /// no row.
     DryRun,
-    Send(&'a ReminderSenders<'a, M>),
+    Send(&'a ReminderSenders<'a, M, G>),
+}
+
+/// What became of the email an invoice was due.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "state", content = "reason")]
+pub enum SendState {
+    /// Every due offset fell behind one already sent: they were marked passed
+    /// and there was nothing to mail.
+    NothingToSend,
+    /// A dry run: what a live run would send.
+    WouldSend,
+    Sent,
+    /// The email did not go and nothing was recorded, so the next run tries
+    /// again.
+    NotSent(String),
+    /// The email went and recording that failed. The offset stays claimed, so
+    /// no run sends it again.
+    SentUnrecorded(String),
+    /// Whether the email went is unknown — Mailgun's answer never arrived — or
+    /// its claim could not be released. The offset stays claimed, so no run
+    /// sends it again; the Mailgun log says whether it went.
+    Unconfirmed(String),
+}
+
+impl SendState {
+    /// An email left for the client, as far as Nigel knows.
+    pub fn sent(&self) -> bool {
+        matches!(self, Self::Sent | Self::SentUnrecorded(_))
+    }
+
+    /// Something a person has to look at: what a scheduled job must see in
+    /// the exit status.
+    pub fn is_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::NotSent(_) | Self::SentUnrecorded(_) | Self::Unconfirmed(_)
+        )
+    }
 }
 
 /// One invoice a run had something to do for.
@@ -348,11 +447,7 @@ pub struct Reminded {
     pub offset_days: Option<i64>,
     /// The offsets marked passed without an email of their own.
     pub superseded: Vec<i64>,
-    /// An email left for `offset_days`. Always `false` on a dry run.
-    pub sent: bool,
-    /// Why the email did not go, when one was due and did not. Nothing is
-    /// recorded for such an invoice, so the next run tries again.
-    pub not_sent: Option<String>,
+    pub state: SendState,
 }
 
 /// An open invoice a run left alone, and why.
@@ -373,20 +468,23 @@ pub const NEVER_SENT_FROM_NIGEL: &str =
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReminderRunReport {
-    /// The global switch as the run found it. Off means nothing was looked at.
+    /// The global switch as the run found it. A live run with it off looks at
+    /// nothing; a dry run with it off previews what the first run would send.
     pub enabled: bool,
     pub dry_run: bool,
     pub reminders: Vec<Reminded>,
     /// Open invoices that would be in scope and are never mailed. Not a
     /// failure: nothing about them changes from one run to the next.
     pub skipped: Vec<Skipped>,
+    /// The payment sync a live run does first. `None` on a dry run.
+    pub sync: Option<SyncReport>,
 }
 
 impl ReminderRunReport {
-    /// A reminder that was due and did not go — what a scheduled job must see
-    /// in the exit status.
+    /// A reminder that was due and did not go, or went and was not recorded —
+    /// what a scheduled job must see in the exit status.
     pub fn has_failures(&self) -> bool {
-        self.reminders.iter().any(|r| r.not_sent.is_some())
+        self.reminders.iter().any(|r| r.state.is_failure())
     }
 }
 
@@ -395,14 +493,20 @@ pub fn reminder_subject(number: i64) -> String {
     format!("Reminder: invoice {number}")
 }
 
-/// What a run with nothing configured to send through would do: the same
-/// selection, reported, with no email and no row.
+/// What a run would do, against the payments already recorded: the same
+/// selection, reported, with no sync, no email and no row. With the global
+/// switch off it is what the first run after switching it on would send.
 pub fn preview_reminders(
     conn: &Connection,
     today: &str,
     policy: &ReminderPolicy,
 ) -> Result<ReminderRunReport> {
-    run_reminders::<crate::invoicing::mailgun::MailgunClient>(conn, today, policy, Delivery::DryRun)
+    run_reminders::<crate::invoicing::mailgun::MailgunClient, crate::invoicing::stripe::StripeClient>(
+        conn,
+        today,
+        policy,
+        Delivery::DryRun,
+    )
 }
 
 /// Discharge every reminder offset now due.
@@ -413,27 +517,51 @@ pub fn preview_reminders(
 /// never selected. An invoice with no payment link is listed as skipped and
 /// never mailed — see [`sent_from_nigel`].
 ///
-/// The email goes first and the rows after it, in one transaction: a reminder
-/// that could not be sent — a client with no address, a mail outage — leaves
-/// no row at all and is reported, so the next run sends it once the cause is
-/// fixed. One unsendable invoice does not stop the others.
-pub fn run_reminders<M: Mailer>(
+/// A live run first reconciles Stripe payments: a sync that fails as a whole
+/// refuses the run, and an invoice whose own sync failed is reported unsent,
+/// since its balance may be one the client has already paid.
+///
+/// Each email is claimed before it goes: the offset's row is written as
+/// `sending` under `BEGIN IMMEDIATE`, after the rows are read again, so two
+/// runs at once cannot both send it. A sent email turns the row `sent`. A send
+/// Mailgun definitely refused releases the claim, so the next run retries; one
+/// whose outcome is unknown keeps it, and is never sent again by a run. One
+/// unsendable invoice does not stop the others.
+pub fn run_reminders<M: Mailer, G: PaymentGateway>(
     conn: &Connection,
     today: &str,
     policy: &ReminderPolicy,
-    delivery: Delivery<'_, M>,
+    delivery: Delivery<'_, M, G>,
 ) -> Result<ReminderRunReport> {
     let today_text = validate_date(today, "run")?;
     let today = parse_date(&today_text, "run")?;
     let mut report = ReminderRunReport {
         enabled: policy.enabled,
         dry_run: matches!(delivery, Delivery::DryRun),
-        reminders: Vec::new(),
-        skipped: Vec::new(),
+        ..ReminderRunReport::default()
     };
-    if !policy.enabled {
-        return Ok(report);
-    }
+    let senders = match delivery {
+        Delivery::DryRun => None,
+        Delivery::Send(_) if !policy.enabled => return Ok(report),
+        Delivery::Send(senders) => Some(senders),
+    };
+    let unsynced: HashMap<i64, String> = match senders {
+        Some(senders) => {
+            let sync = sync_all_report(conn, &today_text, senders.gateway).map_err(|e| {
+                NigelError::Other(format!(
+                    "the payment sync failed, so no reminder was sent: {e}"
+                ))
+            })?;
+            let failed = sync
+                .failures
+                .iter()
+                .map(|f| (f.number, f.message.clone()))
+                .collect();
+            report.sync = Some(sync);
+            failed
+        }
+        None => HashMap::new(),
+    };
 
     for invoice_id in in_scope(conn)? {
         let invoice = get_invoice(conn, invoice_id)?;
@@ -458,8 +586,9 @@ pub fn run_reminders<M: Mailer>(
             continue;
         }
         let due = parse_date(&due_text, "due")?;
+        let published = published_day(&invoice);
         let rows = reminder_rows(conn, invoice_id)?;
-        let plan = plan(due, today, policy.offsets(), &rows);
+        let plan = plan(due, published, today, policy.offsets(), &rows);
         if plan.is_empty() {
             continue;
         }
@@ -474,45 +603,178 @@ pub fn run_reminders<M: Mailer>(
             currency: invoice.currency.clone(),
             offset_days: plan.send,
             superseded: plan.supersede.clone(),
-            sent: false,
-            not_sent: None,
+            state: SendState::NothingToSend,
         };
 
-        let outcome = match plan.send {
+        let Some(senders) = senders else {
+            if plan.send.is_some() {
+                reminded.state = match require_recipients(conn, &client) {
+                    Ok(_) => SendState::WouldSend,
+                    Err(e) => SendState::NotSent(e.to_string()),
+                };
+            }
+            report.reminders.push(reminded);
+            continue;
+        };
+        if let Some(message) = unsynced.get(&invoice.number) {
+            reminded.state = SendState::NotSent(format!(
+                "its payments could not be checked with Stripe, so the balance may be out of \
+                 date: {message}"
+            ));
+            report.reminders.push(reminded);
+            continue;
+        }
+
+        let Some(offset) = plan.send else {
             // Nothing to mail: the offsets fell behind one already sent, and
             // marking them passed is the whole job.
-            None => match delivery {
-                Delivery::DryRun => Ok(()),
-                Delivery::Send(_) => record(conn, invoice_id, &today_text, &plan),
-            },
-            Some(_) => require_recipients(conn, &client).and_then(|recipients| {
-                let Delivery::Send(senders) = &delivery else {
-                    return Ok(());
-                };
-                let page_url = public_url(senders.public_base, &invoice.token);
-                senders.mailer.send(&OutgoingMail {
-                    to: &recipients.to,
-                    cc: &recipients.cc,
-                    subject: &reminder_subject(invoice.number),
-                    text: &render_reminder_text(
-                        &invoice,
-                        &summary,
-                        (today - due).num_days(),
-                        &page_url,
-                    ),
-                    attachments: &[],
-                })?;
-                reminded.sent = true;
-                record(conn, invoice_id, &today_text, &plan)
-            }),
+            if let Err(e) = record_superseded(conn, invoice_id, &today_text, &plan.supersede) {
+                reminded.state = SendState::NotSent(e.to_string());
+            }
+            report.reminders.push(reminded);
+            continue;
         };
-        if let Err(e) = outcome {
-            reminded.not_sent = Some(e.to_string());
+        let recipients = match require_recipients(conn, &client) {
+            Ok(recipients) => recipients,
+            Err(e) => {
+                reminded.state = SendState::NotSent(e.to_string());
+                report.reminders.push(reminded);
+                continue;
+            }
+        };
+        match claim(conn, invoice_id, offset, &today_text, |rows| {
+            plan_for(conn, invoice_id, due, published, today, policy, rows)
+        }) {
+            Ok(true) => {}
+            // Another run claimed it, or a payment landed, since the selection.
+            Ok(false) => continue,
+            Err(e) => {
+                reminded.state = SendState::NotSent(e.to_string());
+                report.reminders.push(reminded);
+                continue;
+            }
         }
+
+        // Read again under the claim: the balance the email quotes is the one
+        // the database holds now.
+        let invoice = get_invoice(conn, invoice_id)?;
+        let summary = MoneySummary::of(&invoice, paid_amount(conn, invoice_id)?);
+        reminded.balance = summary.balance;
+        let page_url = public_url(senders.public_base, &invoice.token);
+        let sent = senders.mailer.send(&OutgoingMail {
+            to: &recipients.to,
+            cc: &recipients.cc,
+            subject: &reminder_subject(invoice.number),
+            text: &render_reminder_text(&invoice, &summary, (today - due).num_days(), &page_url),
+            attachments: &[],
+        });
+        reminded.state = match sent {
+            Ok(()) => match mark_sent(conn, invoice_id, offset, &today_text, &plan.supersede) {
+                Ok(()) => SendState::Sent,
+                Err(e) => SendState::SentUnrecorded(e.to_string()),
+            },
+            Err(e) if definitely_not_sent(&e) => match release(conn, invoice_id, offset) {
+                Ok(()) => SendState::NotSent(e.to_string()),
+                Err(release_error) => SendState::Unconfirmed(format!(
+                    "{e}; releasing its claim failed too ({release_error})"
+                )),
+            },
+            Err(e) => SendState::Unconfirmed(e.to_string()),
+        };
         report.reminders.push(reminded);
     }
 
     Ok(report)
+}
+
+/// Whether a failed send certainly left no email behind: Mailgun answered
+/// with a refusal, the connection was never made, or the message could not be
+/// built. Anything else — a timeout, a lost answer — may have been delivered.
+fn definitely_not_sent(error: &NigelError) -> bool {
+    matches!(error, NigelError::MailRefused(_) | NigelError::Invalid(_))
+}
+
+/// The plan for one invoice as the database stands, or `None` when it has
+/// nothing to send any more.
+fn plan_for(
+    conn: &Connection,
+    invoice_id: i64,
+    due: NaiveDate,
+    published: Option<NaiveDate>,
+    today: NaiveDate,
+    policy: &ReminderPolicy,
+    rows: &[ReminderRow],
+) -> Result<Option<Plan>> {
+    let invoice = get_invoice(conn, invoice_id)?;
+    let balance = MoneySummary::of(&invoice, paid_amount(conn, invoice_id)?).balance;
+    if balance <= 0.0 || invoice.voided_at.is_some() || !reminders_enabled(conn, invoice_id)? {
+        return Ok(None);
+    }
+    Ok(Some(plan(due, published, today, policy.offsets(), rows)))
+}
+
+/// Claim `offset` under a write lock taken before the rows are read, so a
+/// second run waits and then sees the claim. `decide` plans the invoice again
+/// from the rows as they stand; the claim is made only when that plan still
+/// sends `offset`, and `false` means another run or a payment got there first.
+fn claim(
+    conn: &Connection,
+    invoice_id: i64,
+    offset: i64,
+    decided_on: &str,
+    decide: impl FnOnce(&[ReminderRow]) -> Result<Option<Plan>>,
+) -> Result<bool> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let claimed = (|| {
+        let rows = reminder_rows(conn, invoice_id)?;
+        let still_due = decide(&rows)?.is_some_and(|plan| plan.send == Some(offset));
+        if still_due {
+            conn.execute(
+                "INSERT INTO invoice_reminders
+                     (invoice_id, offset_days, decided_on, outcome, claimed_at)
+                 VALUES (?1, ?2, ?3, 'sending', datetime('now'))",
+                rusqlite::params![invoice_id, offset, decided_on],
+            )?;
+        }
+        Ok(still_due)
+    })();
+    claimed
+        .and_then(|still_due| {
+            conn.execute_batch("COMMIT")?;
+            Ok(still_due)
+        })
+        .inspect_err(|_| {
+            let _ = conn.execute_batch("ROLLBACK");
+        })
+}
+
+/// Turn a claim into a sent row, and mark the offsets it stood in for.
+fn mark_sent(
+    conn: &Connection,
+    invoice_id: i64,
+    offset: i64,
+    decided_on: &str,
+    superseded: &[i64],
+) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE invoice_reminders SET outcome = 'sent', decided_on = ?3, claimed_at = NULL
+          WHERE invoice_id = ?1 AND offset_days = ?2 AND outcome = 'sending'",
+        rusqlite::params![invoice_id, offset, decided_on],
+    )?;
+    insert_superseded(&tx, invoice_id, decided_on, superseded)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Give a claim back after a send that certainly did not go.
+fn release(conn: &Connection, invoice_id: i64, offset: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM invoice_reminders
+          WHERE invoice_id = ?1 AND offset_days = ?2 AND outcome = 'sending'",
+        rusqlite::params![invoice_id, offset],
+    )?;
+    Ok(())
 }
 
 /// Whether this invoice went out through Nigel's own send.
@@ -522,6 +784,12 @@ pub fn run_reminders<M: Mailer>(
 /// which uploads nothing.
 pub fn sent_from_nigel(invoice: &Invoice) -> bool {
     invoice.stripe_payment_link_url.is_some()
+}
+
+/// The day an invoice was sent, when the stored value reads as one.
+fn published_day(invoice: &Invoice) -> Option<NaiveDate> {
+    let published = invoice.published_at.as_deref()?;
+    NaiveDate::parse_from_str(published.get(..10)?, "%Y-%m-%d").ok()
 }
 
 /// The invoices a run looks at, lowest number first.
@@ -545,27 +813,34 @@ fn in_scope(conn: &Connection) -> Result<Vec<i64>> {
     Ok(ids)
 }
 
-/// Write one invoice's decisions. `INSERT OR IGNORE` because the unique key is
-/// the authority: a second writer finds the row and adds nothing.
-fn record(conn: &Connection, invoice_id: i64, decided_on: &str, plan: &Plan) -> Result<()> {
+/// Mark offsets passed with no email of their own.
+fn record_superseded(
+    conn: &Connection,
+    invoice_id: i64,
+    decided_on: &str,
+    offsets: &[i64],
+) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
-    let decisions = plan
-        .send
-        .map(|offset| (offset, ReminderOutcome::Sent))
-        .into_iter()
-        .chain(
-            plan.supersede
-                .iter()
-                .map(|offset| (*offset, ReminderOutcome::Superseded)),
-        );
-    for (offset, outcome) in decisions {
-        tx.execute(
+    insert_superseded(&tx, invoice_id, decided_on, offsets)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// `INSERT OR IGNORE` because the unique key is the authority: a second writer
+/// finds the row and adds nothing.
+fn insert_superseded(
+    conn: &Connection,
+    invoice_id: i64,
+    decided_on: &str,
+    offsets: &[i64],
+) -> Result<()> {
+    for offset in offsets {
+        conn.execute(
             "INSERT OR IGNORE INTO invoice_reminders (invoice_id, offset_days, decided_on, outcome)
-             VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![invoice_id, offset, decided_on, outcome.as_str()],
+             VALUES (?1, ?2, ?3, 'superseded')",
+            rusqlite::params![invoice_id, offset, decided_on],
         )?;
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -593,12 +868,18 @@ mod tests {
         /// (to, subject, body) of every message, in order.
         sent: RefCell<Vec<(String, String, String)>>,
         attachments: RefCell<usize>,
+        /// Mailgun refuses: certainly nothing went.
         fail: bool,
+        /// The answer is lost: whether anything went is unknown.
+        lose_answer: bool,
     }
     impl Mailer for FakeMail {
         fn send(&self, mail: &OutgoingMail<'_>) -> Result<()> {
             if self.fail {
-                return Err(NigelError::Other("mail down".into()));
+                return Err(NigelError::MailRefused("mail down".into()));
+            }
+            if self.lose_answer {
+                return Err(NigelError::Other("mailgun request: timed out".into()));
             }
             *self.attachments.borrow_mut() += mail.attachments.len();
             self.sent.borrow_mut().push((
@@ -607,6 +888,35 @@ mod tests {
                 mail.text.to_string(),
             ));
             Ok(())
+        }
+    }
+
+    /// A Stripe that answers every payment link with `sessions`, or fails
+    /// for the links listed in `fail_for`.
+    #[derive(Default)]
+    struct FakeStripe {
+        sessions: Vec<crate::invoicing::gateway::PaidSession>,
+        fail_for: Vec<String>,
+    }
+    impl PaymentGateway for FakeStripe {
+        fn create_payment_link(
+            &self,
+            _invoice: &Invoice,
+            _client: &crate::models::Client,
+        ) -> Result<crate::invoicing::gateway::PaymentLink> {
+            unreachable!("a reminder run creates no payment link")
+        }
+        fn paid_sessions(
+            &self,
+            payment_link_id: &str,
+        ) -> Result<Vec<crate::invoicing::gateway::PaidSession>> {
+            if self.fail_for.iter().any(|id| id == payment_link_id) {
+                return Err(NigelError::Other("stripe 503: unavailable".into()));
+            }
+            Ok(self.sessions.clone())
+        }
+        fn deactivate_payment_link(&self, _id: &str) -> Result<()> {
+            unreachable!("a reminder run deactivates nothing")
         }
     }
 
@@ -655,6 +965,16 @@ mod tests {
         policy: &ReminderPolicy,
         mail: &FakeMail,
     ) -> ReminderRunReport {
+        run_with(conn, today, policy, mail, &FakeStripe::default()).unwrap()
+    }
+
+    fn run_with<M: Mailer>(
+        conn: &Connection,
+        today: &str,
+        policy: &ReminderPolicy,
+        mail: &M,
+        stripe: &FakeStripe,
+    ) -> Result<ReminderRunReport> {
         run_reminders(
             conn,
             today,
@@ -662,9 +982,9 @@ mod tests {
             Delivery::Send(&ReminderSenders {
                 mailer: mail,
                 public_base: BASE,
+                gateway: stripe,
             }),
         )
-        .unwrap()
     }
 
     fn rows(conn: &Connection, id: i64) -> Vec<(i64, ReminderOutcome)> {
@@ -676,6 +996,305 @@ mod tests {
     }
 
     use ReminderOutcome::{Sent, Superseded};
+
+    /// A mailer that, while it sends, lets a second run loose on the same
+    /// books through its own connection — two runs overlapping.
+    struct Overlapping<'a> {
+        db: &'a std::path::Path,
+        mail: FakeMail,
+        inner: FakeMail,
+    }
+    impl Mailer for Overlapping<'_> {
+        fn send(&self, mail: &OutgoingMail<'_>) -> Result<()> {
+            let other = get_connection(self.db).unwrap();
+            let report = run(&other, "2026-08-15", &default_policy(), &self.inner);
+            assert!(!report.has_failures(), "{report:?}");
+            self.mail.send(mail)
+        }
+    }
+
+    #[test]
+    fn two_overlapping_runs_send_one_email() {
+        let (dir, conn) = test_conn();
+        let id = seed(&conn);
+        let mail = Overlapping {
+            db: &dir.path().join("t.db"),
+            mail: FakeMail::default(),
+            inner: FakeMail::default(),
+        };
+
+        let report = run_with(
+            &conn,
+            "2026-08-15",
+            &default_policy(),
+            &mail,
+            &FakeStripe::default(),
+        )
+        .unwrap();
+
+        assert_eq!(report.reminders[0].state, SendState::Sent);
+        assert_eq!(mail.mail.sent.borrow().len(), 1);
+        assert!(
+            mail.inner.sent.borrow().is_empty(),
+            "the second run found the claim"
+        );
+        assert_eq!(rows(&conn, id), vec![(-3, Superseded), (1, Sent)]);
+    }
+
+    #[test]
+    fn a_send_whose_record_fails_is_reported_once_as_sent_and_never_sent_again() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        conn.execute_batch(
+            "CREATE TRIGGER refuse_the_mark BEFORE UPDATE ON invoice_reminders
+             BEGIN SELECT RAISE(ABORT, 'database is locked'); END;",
+        )
+        .unwrap();
+        let mail = FakeMail::default();
+
+        let report = run(&conn, "2026-08-15", &default_policy(), &mail);
+
+        let state = &report.reminders[0].state;
+        assert!(
+            matches!(state, SendState::SentUnrecorded(reason) if reason.contains("locked")),
+            "{state:?}"
+        );
+        assert!(state.sent() && report.has_failures());
+        assert_eq!(mail.sent.borrow().len(), 1);
+        assert_eq!(rows(&conn, id), vec![(1, ReminderOutcome::Sending)]);
+
+        conn.execute_batch("DROP TRIGGER refuse_the_mark").unwrap();
+        let again = run(&conn, "2026-08-16", &default_policy(), &mail);
+        assert_eq!(mail.sent.borrow().len(), 1, "the claim holds it");
+        assert!(!again.has_failures());
+    }
+
+    #[test]
+    fn a_lost_mailgun_answer_keeps_the_claim_and_is_never_resent() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        let lost = FakeMail {
+            lose_answer: true,
+            ..FakeMail::default()
+        };
+
+        let report = run(&conn, "2026-08-15", &default_policy(), &lost);
+
+        assert!(matches!(
+            report.reminders[0].state,
+            SendState::Unconfirmed(_)
+        ));
+        assert!(report.has_failures());
+        assert_eq!(rows(&conn, id), vec![(1, ReminderOutcome::Sending)]);
+
+        let up = FakeMail::default();
+        run(&conn, "2026-08-16", &default_policy(), &up);
+        assert!(up.sent.borrow().is_empty());
+        // The cadence carries on past it.
+        run(&conn, "2026-08-21", &default_policy(), &up);
+        assert_eq!(up.sent.borrow().len(), 1);
+        let state = reminder_state(
+            &conn,
+            &get_invoice(&conn, id).unwrap(),
+            0.0,
+            &default_policy(),
+            "2026-08-21",
+        )
+        .unwrap();
+        let held = state
+            .history
+            .iter()
+            .find(|row| row.offset_days == 1)
+            .unwrap();
+        assert_eq!(held.outcome, ReminderOutcome::Sending);
+    }
+
+    #[test]
+    fn a_live_run_checks_stripe_first_and_never_chases_a_paid_invoice() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        let stripe = FakeStripe {
+            sessions: vec![crate::invoicing::gateway::PaidSession {
+                session_id: "cs_paid".into(),
+                amount: 2400.0,
+                paid_at: None,
+            }],
+            ..FakeStripe::default()
+        };
+        let mail = FakeMail::default();
+
+        let report = run_with(&conn, "2026-09-30", &default_policy(), &mail, &stripe).unwrap();
+
+        assert!(mail.sent.borrow().is_empty());
+        assert!(report.reminders.is_empty());
+        assert_eq!(report.sync.as_ref().unwrap().recorded, 1);
+        assert_eq!(paid_amount(&conn, id).unwrap(), 2400.0);
+    }
+
+    #[test]
+    fn an_invoice_whose_sync_failed_is_not_sent_and_the_rest_are() {
+        let (_d, conn) = test_conn();
+        let stuck = seed(&conn);
+        let juniper =
+            add_client(&conn, "Juniper Labs", Some("ap@juniper.test"), None, None).unwrap();
+        let items = vec![NewLineItem {
+            description: "Design sprint".into(),
+            quantity: 1.0,
+            unit_amount: 1200.0,
+        }];
+        let fine = create_invoice(
+            &conn,
+            juniper,
+            "2026-07-15",
+            Some("2026-08-14"),
+            "USD",
+            &items,
+            None,
+            None,
+        )
+        .unwrap();
+        set_payment_link(
+            &conn,
+            fine,
+            "plink_fine",
+            "https://pay.example.test/plink_fine",
+        )
+        .unwrap();
+        mark_published(&conn, fine, "2026-07-15").unwrap();
+        let stripe = FakeStripe {
+            fail_for: vec!["plink_test".into()],
+            ..FakeStripe::default()
+        };
+        let mail = FakeMail::default();
+
+        let report = run_with(&conn, "2026-08-15", &default_policy(), &mail, &stripe).unwrap();
+
+        assert!(report.has_failures());
+        let held = report
+            .reminders
+            .iter()
+            .find(|r| r.invoice_id == stuck)
+            .unwrap();
+        assert!(
+            matches!(&held.state, SendState::NotSent(reason) if reason.contains("Stripe")),
+            "{held:?}"
+        );
+        assert!(rows(&conn, stuck).is_empty());
+        assert_eq!(mail.sent.borrow().len(), 1);
+        assert_eq!(mail.sent.borrow()[0].0, "ap@juniper.test");
+    }
+
+    #[test]
+    fn a_sync_that_fails_as_a_whole_refuses_the_run() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        let stripe = FakeStripe {
+            fail_for: vec!["plink_test".into()],
+            ..FakeStripe::default()
+        };
+        let mail = FakeMail::default();
+
+        let err = run_with(&conn, "2026-08-15", &default_policy(), &mail, &stripe).unwrap_err();
+
+        assert!(err.to_string().contains("no reminder was sent"), "{err}");
+        assert!(mail.sent.borrow().is_empty());
+        assert!(rows(&conn, id).is_empty());
+    }
+
+    #[test]
+    fn a_late_sent_invoice_does_not_chase_days_before_it_was_sent() {
+        let (_d, conn) = test_conn();
+        let client = add_client(&conn, "Cedar Systems", Some("ap@cedar.test"), None, None).unwrap();
+        let items = vec![NewLineItem {
+            description: "Consulting".into(),
+            quantity: 1.0,
+            unit_amount: 2400.0,
+        }];
+        let id = create_invoice(
+            &conn,
+            client,
+            "2026-07-15",
+            Some("2026-08-14"),
+            "USD",
+            &items,
+            None,
+            None,
+        )
+        .unwrap();
+        set_payment_link(
+            &conn,
+            id,
+            "plink_late",
+            "https://pay.example.test/plink_late",
+        )
+        .unwrap();
+        mark_published(&conn, id, "2026-08-29").unwrap();
+        let mail = FakeMail::default();
+
+        let report = run(&conn, "2026-08-30", &default_policy(), &mail);
+
+        assert!(mail.sent.borrow().is_empty(), "nothing the morning after");
+        assert_eq!(report.reminders[0].state, SendState::NothingToSend);
+        assert_eq!(
+            rows(&conn, id),
+            vec![
+                (-3, Superseded),
+                (1, Superseded),
+                (7, Superseded),
+                (14, Superseded)
+            ]
+        );
+        let state = reminder_state(
+            &conn,
+            &get_invoice(&conn, id).unwrap(),
+            0.0,
+            &default_policy(),
+            "2026-08-30",
+        )
+        .unwrap();
+        assert_eq!(pending(&state), vec![(30, "2026-09-13")]);
+
+        run(&conn, "2026-09-13", &default_policy(), &mail);
+        assert_eq!(mail.sent.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_dry_run_with_the_switch_off_previews_the_first_run() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+
+        let report = preview_reminders(
+            &conn,
+            "2026-09-30",
+            &ReminderPolicy::new(false, &DEFAULT_OFFSETS),
+        )
+        .unwrap();
+
+        assert!(!report.enabled && report.dry_run);
+        assert_eq!(report.reminders.len(), 1);
+        assert_eq!(report.reminders[0].state, SendState::WouldSend);
+        assert_eq!(report.reminders[0].offset_days, Some(30));
+        assert!(report.sync.is_none(), "a preview syncs nothing");
+        assert!(rows(&conn, id).is_empty());
+    }
+
+    #[test]
+    fn the_global_switch_belongs_to_the_books_it_was_turned_on_in() {
+        let (_a, opted_in) = test_conn();
+        let (_b, other) = test_conn();
+        assert!(!reminders_switched_on(&opted_in).unwrap(), "off by default");
+
+        switch_reminders(&opted_in, true).unwrap();
+
+        assert!(
+            reminder_policy(&opted_in, &DEFAULT_OFFSETS)
+                .unwrap()
+                .enabled
+        );
+        assert!(!reminder_policy(&other, &DEFAULT_OFFSETS).unwrap().enabled);
+        switch_reminders(&opted_in, false).unwrap();
+        assert!(!reminders_switched_on(&opted_in).unwrap());
+    }
 
     #[test]
     fn a_policy_holds_its_offsets_ascending_and_distinct() {
@@ -697,7 +1316,7 @@ mod tests {
         assert_eq!(*mail.attachments.borrow(), 0);
         assert_eq!(rows(&conn, id), vec![(-3, Sent)]);
         assert_eq!(report.reminders.len(), 1);
-        assert!(report.reminders[0].sent);
+        assert_eq!(report.reminders[0].state, SendState::Sent);
         assert_eq!(report.reminders[0].offset_days, Some(-3));
         assert!(!report.has_failures());
     }
@@ -936,7 +1555,7 @@ mod tests {
     }
 
     #[test]
-    fn the_global_switch_off_looks_at_nothing() {
+    fn a_live_run_with_the_global_switch_off_looks_at_nothing() {
         let (_d, conn) = test_conn();
         let id = seed(&conn);
         let mail = FakeMail::default();
@@ -1030,10 +1649,7 @@ mod tests {
         .unwrap();
         crate::db::set_metadata(&conn, "schema_version", "26").unwrap();
         crate::migrations::run_migrations(&conn).unwrap();
-        // The settings file that install has carries neither key.
-        let settings: crate::settings::Settings =
-            serde_json::from_str(r#"{"data_dir": "/tmp/t"}"#).unwrap();
-        let policy = crate::settings::reminder_policy_from(&settings);
+        let policy = reminder_policy(&conn, &DEFAULT_OFFSETS).unwrap();
         let mail = FakeMail::default();
 
         let report = run(&conn, "2026-09-30", &policy, &mail);
@@ -1043,14 +1659,11 @@ mod tests {
         assert!(mail.sent.borrow().is_empty());
         assert!(rows(&conn, id).is_empty());
         // Switching it on is what starts the cadence, on the default offsets.
-        let switched_on = crate::settings::Settings {
-            reminders_enabled: true,
-            ..settings
-        };
+        switch_reminders(&conn, true).unwrap();
         run(
             &conn,
             "2026-09-30",
-            &crate::settings::reminder_policy_from(&switched_on),
+            &reminder_policy(&conn, &DEFAULT_OFFSETS).unwrap(),
             &mail,
         );
         assert_eq!(mail.sent.borrow().len(), 1);
@@ -1068,10 +1681,9 @@ mod tests {
             let report = run(&conn, day, &default_policy(), &mail);
             assert!(report.has_failures(), "reported on every run: {day}");
             assert_eq!(
-                report.reminders[0].not_sent.as_deref(),
-                Some("client 'Cedar Systems' has no email")
+                report.reminders[0].state,
+                SendState::NotSent("client 'Cedar Systems' has no email".into())
             );
-            assert!(!report.reminders[0].sent);
         }
         assert!(mail.sent.borrow().is_empty());
         assert!(rows(&conn, id).is_empty(), "reported, not recorded");
@@ -1096,7 +1708,10 @@ mod tests {
         let report = run(&conn, "2026-08-15", &default_policy(), &down);
 
         assert!(report.has_failures());
-        assert_eq!(report.reminders[0].not_sent.as_deref(), Some("mail down"));
+        assert_eq!(
+            report.reminders[0].state,
+            SendState::NotSent("mail down".into())
+        );
         assert!(rows(&conn, id).is_empty());
 
         let up = FakeMail::default();
@@ -1148,7 +1763,7 @@ mod tests {
         assert_eq!(report.reminders.len(), 1);
         assert_eq!(report.reminders[0].offset_days, Some(14));
         assert_eq!(report.reminders[0].superseded, vec![-3, 1, 7]);
-        assert!(!report.reminders[0].sent);
+        assert_eq!(report.reminders[0].state, SendState::WouldSend);
         assert!(rows(&conn, id).is_empty());
 
         // And the real run afterwards still has everything to do.

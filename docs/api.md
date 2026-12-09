@@ -848,13 +848,16 @@ invoice was never sent.
 `reminders` is the invoice's payment-reminder state, read on `asOf`:
 
 - **`enabled`** is the per-invoice switch, set with
-  `PUT /api/invoices/:number/reminders`. **`globalEnabled`** is the
-  installation's switch (`reminders_enabled` in settings.json), which no route
-  writes — it is turned on with `nigel invoice remind enable`.
+  `PUT /api/invoices/:number/reminders`. **`globalEnabled`** is the switch for
+  these books, stored in the database, which no route writes — it is turned on
+  with `nigel invoice remind enable`. A settings.json that cannot be read is a
+  `500` naming the file, not a detail computed from defaults.
 - **`history`** is every offset of the cadence already discharged, earliest
   offset first: `offsetDays` relative to the due date (negative before it),
-  `decidedOn` the run date that dealt with it, and `outcome` `sent` or
-  `superseded` — a later reminder stood in for it and no email went out.
+  `decidedOn` the run date that dealt with it, and `outcome` `sent`,
+  `superseded` — a later reminder stood in for it and no email went out — or
+  `sending`, a send whose outcome a run could not confirm, which is never sent
+  again.
 - **`pending`** is every offset that will still be sent if nothing about the
   invoice changes, with the day it falls on. A `dueOn` on or before `asOf`
   means the next `nigel invoice remind run` sends it. Of several offsets that

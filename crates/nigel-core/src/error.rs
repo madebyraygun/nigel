@@ -277,6 +277,12 @@ pub enum NigelError {
     #[error("PDF error: {0}")]
     Pdf(String),
 
+    /// The mail service refused a message, or was never reached: whatever the
+    /// reason, no email went. Distinct from [`NigelError::Other`] so a caller
+    /// that must not send twice knows a retry is safe.
+    #[error("{0}")]
+    MailRefused(String),
+
     #[error("{0}")]
     Other(String),
 }

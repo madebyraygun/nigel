@@ -166,7 +166,8 @@ fn detail_for(conn: &Connection, invoice: Invoice, today: &str) -> ApiResult<Inv
     });
     let can_delete = delete_blocked.is_none();
     let email_greeting = inv::email_greeting(conn, invoice.id)?;
-    let policy = crate::settings::reminder_policy_from(&crate::settings::load_settings());
+    let settings = crate::settings::try_load_settings()?;
+    let policy = reminders::reminder_policy(conn, &settings.reminder_offsets)?;
     let reminders = reminders::reminder_state(conn, &invoice, paid, &policy, today)?;
 
     let invoice = inv::with_effective_status(invoice, paid, today);
@@ -1425,10 +1426,9 @@ mod tests {
         assert_eq!(body["asOf"], "2026-03-15", "{body}");
     }
 
-    fn turn_reminders_on() {
-        let mut settings = crate::settings::load_settings();
-        settings.reminders_enabled = true;
-        crate::settings::save_settings(&settings).expect("settings");
+    fn turn_reminders_on(db_path: &std::path::Path) {
+        let conn = crate::db::get_connection(db_path).expect("conn");
+        crate::invoicing::reminders::switch_reminders(&conn, true).expect("switch");
     }
 
     #[tokio::test]
@@ -1450,8 +1450,8 @@ mod tests {
     #[tokio::test]
     async fn the_detail_lists_discharged_and_pending_offsets_once_reminders_are_on() {
         let _config = TempConfig::new();
-        turn_reminders_on();
         let (_dir, db_path) = seeded_db();
+        turn_reminders_on(&db_path);
         let (app, token) = app_for(&db_path);
         let conn = crate::db::open_connection(&db_path, None).expect("open db");
         let id = crate::invoicing::invoices::get_invoice_by_number(&conn, 1251)
@@ -1501,8 +1501,8 @@ mod tests {
     #[tokio::test]
     async fn the_reminders_switch_settles_on_the_state_asked_for() {
         let _config = TempConfig::new();
-        turn_reminders_on();
         let (_dir, db_path) = seeded_db();
+        turn_reminders_on(&db_path);
         let (app, token) = app_for(&db_path);
         let uri = "/api/invoices/1251/reminders";
 

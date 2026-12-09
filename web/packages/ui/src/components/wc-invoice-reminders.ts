@@ -10,7 +10,10 @@ export interface ReminderHistoryRow {
   offsetDays: number;
   /** The day the run dealt with it, `YYYY-MM-DD`. */
   decidedOn: string;
-  /** `sent`, or `superseded` when a later reminder stood in for it. */
+  /**
+   * `sent`; `superseded` when a later reminder stood in for it; or `sending`
+   * when a run could not confirm whether the email went — it is not sent again.
+   */
   outcome: string;
 }
 
@@ -42,7 +45,7 @@ const STOPPED: Record<string, string> = {
     'This invoice was not sent from Nigel, so there is no page for a reminder to link to. Send it to start reminders.',
   invoice_off: 'Reminders are off for this invoice. It will not be chased.',
   global_off:
-    'Reminders are off for this installation. Turn them on with “nigel invoice remind enable”.',
+    'Reminders are off for these books. Turn them on with “nigel invoice remind enable”.',
 };
 
 /**
@@ -172,6 +175,7 @@ export class WcInvoiceReminders extends LitElement {
   private outcomeLabel(outcome: string): string {
     if (outcome === 'sent') return 'Sent';
     if (outcome === 'superseded') return 'Passed over';
+    if (outcome === 'sending') return 'Unconfirmed';
     return outcome;
   }
 

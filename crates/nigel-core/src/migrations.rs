@@ -711,7 +711,9 @@ const MIGRATIONS: &[Migration] = &[
                      invoice_id  INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
                      offset_days INTEGER NOT NULL,
                      decided_on  TEXT    NOT NULL,
-                     outcome     TEXT    NOT NULL CHECK (outcome IN ('sent', 'superseded')),
+                     outcome     TEXT    NOT NULL
+                                 CHECK (outcome IN ('sending', 'sent', 'superseded')),
+                     claimed_at  TEXT,
                      UNIQUE (invoice_id, offset_days)
                  );",
             )?;

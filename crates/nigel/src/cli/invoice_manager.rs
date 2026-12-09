@@ -1035,9 +1035,9 @@ impl InvoiceManager {
             let hint = if is_void(invoice) {
                 " c=duplicate  Up/Down=scroll  Esc=back  q=quit"
             } else if detail.deletable {
-                " s=send  p=record payment  c=duplicate  v=void  d=delete  r=reminders"
+                " s=send  p=record payment  c=duplicate  v=void  d=delete  r=reminders  Up/Down=scroll"
             } else {
-                " s=send  p=record payment  c=duplicate  v=void  r=reminders  Esc=back  q=quit"
+                " s=send  p=record payment  c=duplicate  v=void  r=reminders  Up/Down=scroll  Esc=back  q=quit"
             };
             frame.render_widget(Paragraph::new(hint).style(FOOTER_STYLE), hints_area);
         }
@@ -2018,7 +2018,6 @@ fn send_confirmation(detail: &Detail, base_url_warning: Option<&str>, width: u16
     lines
 }
 
-/// The CLI names the flag it wants; a form names the field that was typed in.
 /// Why nothing is pending, or what happens next when something is.
 fn reminder_status(state: &ReminderState, today: &str) -> String {
     match state.stopped {
@@ -2061,6 +2060,7 @@ fn reminder_lines(state: &ReminderState, today: &str) -> Vec<Line<'static>> {
     };
     for sent in &state.history {
         let word = match sent.outcome {
+            ReminderOutcome::Sending => "unconfirmed",
             ReminderOutcome::Sent => "sent",
             ReminderOutcome::Superseded => "passed over",
         };
@@ -2080,6 +2080,7 @@ fn reminder_lines(state: &ReminderState, today: &str) -> Vec<Line<'static>> {
     lines
 }
 
+/// The CLI names the flag it wants; a form names the field that was typed in.
 fn field_wording(message: String) -> String {
     match message.strip_prefix("--amount ") {
         Some(rest) => format!("Amount {rest}"),

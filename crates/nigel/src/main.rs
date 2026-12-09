@@ -477,8 +477,12 @@ fn dispatch(command: Commands) -> error::Result<()> {
                 InvoiceRemindCommands::Off { number } => {
                     cli::invoice_remind::set_for_invoice(number, false)
                 }
-                InvoiceRemindCommands::Enable => cli::invoice_remind::set_global(true),
-                InvoiceRemindCommands::Disable => cli::invoice_remind::set_global(false),
+                InvoiceRemindCommands::Enable { yes } => {
+                    cli::invoice_remind::set_global(true, yes, &cli::today())
+                }
+                InvoiceRemindCommands::Disable => {
+                    cli::invoice_remind::set_global(false, false, &cli::today())
+                }
             },
             InvoiceCommands::Schedule { command } => match command {
                 InvoiceScheduleCommands::Add {

@@ -1146,21 +1146,17 @@ export interface InvoicePayment {
   stripeCheckoutSessionId: string | null;
 }
 
-/**
- * `GET /api/invoices/{number}` — the invoice flattened, plus everything a
- * detail screen prints.
- *
- * There is no `token`: it is the only access control on a published invoice and
- * never crosses the wire. `publicUrl` is the address computed from it.
- */
 /** An offset of the reminder cadence the run has dealt with. */
 export interface ReminderHistoryEntry {
   /** Days from the due date: negative before it, positive after. */
   offsetDays: number;
   /** The run date that dealt with it (`YYYY-MM-DD`). */
   decidedOn: string;
-  /** `sent`, or `superseded` when a later reminder stood in for it. */
-  outcome: 'sent' | 'superseded';
+  /**
+   * `sent`; `superseded` when a later reminder stood in for it; or `sending`
+   * when a run could not confirm whether the email went — it is not sent again.
+   */
+  outcome: 'sent' | 'superseded' | 'sending';
 }
 
 /** An offset that will still be sent if nothing about the invoice changes. */
@@ -1195,6 +1191,13 @@ export interface InvoiceReminders {
   stopped: ReminderStop | null;
 }
 
+/**
+ * `GET /api/invoices/{number}` — the invoice flattened, plus everything a
+ * detail screen prints.
+ *
+ * There is no `token`: it is the only access control on a published invoice and
+ * never crosses the wire. `publicUrl` is the address computed from it.
+ */
 export interface InvoiceDetail {
   id: number;
   number: number;

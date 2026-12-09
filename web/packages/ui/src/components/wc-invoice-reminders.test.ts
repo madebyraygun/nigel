@@ -108,6 +108,15 @@ describe('wc-invoice-reminders', () => {
     ]);
   });
 
+  it('says a reminder whose send was never confirmed is unconfirmed', async () => {
+    const el = await mount({
+      history: [{ offsetDays: 1, decidedOn: '2026-08-15', outcome: 'sending' }],
+    });
+    expect(cells(el, 'tr[data-history]')).toEqual([
+      ['Aug 15, 2026', '1 day after due', 'Unconfirmed'],
+    ]);
+  });
+
   it('marks a pending reminder that has come due as going on the next run', async () => {
     const el = await mount({ pending: PENDING, asOf: '2026-08-28' });
     expect(cells(el, 'tr[data-pending]').map((row) => row[2])).toEqual(['Next run', 'Scheduled']);

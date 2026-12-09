@@ -163,7 +163,7 @@ fn ensure_success(status: reqwest::StatusCode, body: &str) -> Result<()> {
     if status.is_success() {
         return Ok(());
     }
-    Err(NigelError::Other(format!("mailgun {status}: {body}")))
+    Err(NigelError::MailRefused(format!("mailgun {status}: {body}")))
 }
 
 pub struct MailgunClient {
@@ -238,10 +238,21 @@ impl Mailer for MailgunClient {
             .basic_auth("api", Some(&self.api_key))
             .multipart(form)
             .send()
-            .map_err(|e| NigelError::Other(format!("mailgun request: {e}")))?;
+            .map_err(|e| {
+                // A connection never made carried nothing; a timeout or a
+                // dropped answer may have left Mailgun holding the message.
+                let message = format!("mailgun request: {e}");
+                if e.is_connect() {
+                    NigelError::MailRefused(message)
+                } else {
+                    NigelError::Other(message)
+                }
+            })?;
         let status = resp.status();
-        let body = resp.text().map_err(|e| NigelError::Other(e.to_string()))?;
-        ensure_success(status, &body)
+        if status.is_success() {
+            return Ok(());
+        }
+        ensure_success(status, &resp.text().unwrap_or_default())
     }
 }
 
