@@ -377,12 +377,31 @@ pub fn record_payment(
             return Ok(false);
         }
     }
-    conn.execute(
-        "INSERT INTO invoice_payments (invoice_id, amount, paid_date, method, stripe_checkout_session_id)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![invoice_id, amount, paid_date, method, stripe_session],
-    )?;
-    refresh_status(conn, invoice_id, &today)?;
+    // The payment and its notice commit together, so the notice can be neither
+    // lost nor queued for a payment that was rolled back. A savepoint rather
+    // than a transaction, because a caller may already hold one.
+    conn.execute_batch("SAVEPOINT record_payment")?;
+    let written = (|| -> Result<()> {
+        conn.execute(
+            "INSERT INTO invoice_payments (invoice_id, amount, paid_date, method, stripe_checkout_session_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![invoice_id, amount, paid_date, method, stripe_session],
+        )?;
+        crate::notices::enqueue(
+            conn,
+            crate::notices::NoticeKind::InvoicePayment,
+            conn.last_insert_rowid(),
+        )?;
+        refresh_status(conn, invoice_id, &today)?;
+        Ok(())
+    })();
+    match written {
+        Ok(()) => conn.execute_batch("RELEASE record_payment")?,
+        Err(e) => {
+            conn.execute_batch("ROLLBACK TO record_payment; RELEASE record_payment")?;
+            return Err(e);
+        }
+    }
     Ok(true)
 }
 

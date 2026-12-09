@@ -84,6 +84,15 @@ fn sync_document_responses() {
     }
 }
 
+/// Send the operator notices still queued, whatever recorded them: the TUI,
+/// an earlier run whose send failed, or the launch syncs above.
+fn deliver_operator_notices() {
+    match nigel_core::db::get_connection(&nigel_core::settings::get_data_dir().join("nigel.db")) {
+        Ok(conn) => cli::notify::deliver(&conn),
+        Err(e) => eprintln!("notice: operator notices skipped: {e}"),
+    }
+}
+
 fn main() {
     // Install ratatui panic hook once — restores terminal on panic for all TUI screens
     let hook = std::panic::take_hook();
@@ -227,6 +236,7 @@ fn dispatch(command: Commands) -> error::Result<()> {
     if cli::launch_sync_allowed(&command) {
         sync_invoice_payments();
         sync_document_responses();
+        deliver_operator_notices();
     }
 
     match command {

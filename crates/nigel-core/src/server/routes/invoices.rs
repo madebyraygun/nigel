@@ -612,6 +612,9 @@ struct PayResult {
     invoice: InvoiceDetail,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     republish_warnings: Vec<String>,
+    /// Operator notices that could not be emailed; each is retried later.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notice_warnings: Vec<String>,
 }
 
 /// `POST /api/invoices/{number}/pay` — record a payment, then correct the page.
@@ -700,6 +703,7 @@ fn pay_with<P: AssetPublisher>(
     Ok(PayResult {
         invoice: detail_for(conn, refreshed, today)?,
         republish_warnings,
+        notice_warnings: super::deliver_notices(conn),
     })
 }
 
@@ -1042,6 +1046,8 @@ struct SyncResult {
     report: SyncReport,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     republish_warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notice_warnings: Vec<String>,
 }
 
 async fn sync(State(state): State<AppState>) -> ApiResult<Json<SyncResult>> {
@@ -1077,6 +1083,7 @@ async fn sync(State(state): State<AppState>) -> ApiResult<Json<SyncResult>> {
             Ok(SyncResult {
                 report,
                 republish_warnings,
+                notice_warnings: super::deliver_notices(conn),
             })
         }
     })
@@ -2459,6 +2466,69 @@ mod tests {
         assert_eq!(payments[1]["amount"], 1200.0);
         assert_eq!(payments[1]["method"], "direct_deposit", "the default");
         assert_eq!(payments[1]["paidDate"], "2026-03-14");
+    }
+
+    fn notices(db_path: &std::path::Path) -> Vec<(String, Option<String>)> {
+        let conn = crate::db::get_connection(db_path).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT kind, outcome FROM operator_notices ORDER BY id")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        rows
+    }
+
+    #[tokio::test]
+    async fn a_payment_over_the_api_queues_one_notice_and_with_no_recipient_sends_none() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let before = notices(&db_path).len();
+        let (app, token) = app_for(&db_path);
+        let (status, paid) = post_json(
+            &app,
+            "/api/invoices/1250/pay",
+            &token,
+            &serde_json::json!({ "date": "2026-03-14" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{paid}");
+        assert!(paid.get("noticeWarnings").is_none(), "{paid}");
+        let after = notices(&db_path);
+        assert_eq!(after.len(), before + 1);
+        assert_eq!(
+            after.last().unwrap(),
+            &("invoice_payment".to_string(), Some("skipped".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_payment_over_the_api_with_a_recipient_and_no_mailgun_warns_and_keeps_it_queued() {
+        let _config = TempConfig::new();
+        crate::settings::save_settings(&crate::settings::Settings {
+            notify_email: Some("owner@example.test".into()),
+            ..crate::settings::load_settings()
+        })
+        .unwrap();
+        let (_dir, db_path) = seeded_db();
+        let (app, token) = app_for(&db_path);
+        let (status, paid) = post_json(
+            &app,
+            "/api/invoices/1250/pay",
+            &token,
+            &serde_json::json!({ "date": "2026-03-14" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{paid}");
+        assert_eq!(paid["status"], "paid", "the payment stands");
+        let warning = paid["noticeWarnings"][0].as_str().expect("a warning");
+        assert!(warning.contains("mailgun_api_key"), "{warning}");
+        assert_eq!(
+            notices(&db_path).last().unwrap(),
+            &("invoice_payment".to_string(), None)
+        );
     }
 
     #[tokio::test]

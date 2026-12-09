@@ -471,6 +471,7 @@ fn record_then_republish(
     ) {
         eprintln!("{warning}");
     }
+    crate::cli::notify::deliver(&conn);
     Ok(())
 }
 
@@ -574,11 +575,13 @@ pub fn sync() -> Result<()> {
             "Document sync is not configured".into(),
         ));
     };
-    println!(
-        "{}",
-        sync_with(&conn, &company_name(&conn), &source, publisher.as_ref())?
-    );
-    Ok(())
+    let synced = sync_with(&conn, &company_name(&conn), &source, publisher.as_ref());
+    if let Ok(report) = &synced {
+        println!("{report}");
+    }
+    // Notices queued by any earlier run go out even when this sync failed.
+    crate::cli::notify::deliver(&conn);
+    synced.map(|_| ())
 }
 
 pub fn accept(id: i64, name: &str, title: Option<&str>, date: &str) -> Result<()> {

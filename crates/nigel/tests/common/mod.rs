@@ -13,9 +13,9 @@ use predicates::prelude::*;
 use std::sync::OnceLock;
 use tempfile::TempDir;
 
-/// Every `NIGEL_*` key `settings::invoicing_config()` reads. Env vars win over the
+/// Every `NIGEL_*` key the invoicing and notice config read. Env vars win over the
 /// settings file, and the temp HOME cannot mask them, so they are cleared per command.
-pub const INVOICING_ENV_VARS: [&str; 15] = [
+pub const INVOICING_ENV_VARS: [&str; 16] = [
     "NIGEL_STRIPE_SECRET_KEY",
     "NIGEL_MAILGUN_API_KEY",
     "NIGEL_MAILGUN_DOMAIN",
@@ -31,6 +31,7 @@ pub const INVOICING_ENV_VARS: [&str; 15] = [
     "NIGEL_R2_PRIVATE_BUCKET",
     "NIGEL_DOCUMENTS_BASE_URL",
     "NIGEL_DOCUMENT_RESPONSE_URL",
+    "NIGEL_NOTIFY_EMAIL",
 ];
 
 /// Bounds any run that could reach the interactive password prompt, so a test

@@ -51,6 +51,10 @@ pub struct Settings {
     pub server_public_url: Option<String>,
     #[serde(default)]
     pub client_ip_header: Option<String>,
+    /// Where the operator notices go: a client's acceptance of a document and
+    /// every recorded payment. Unset sends nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_email: Option<String>,
     /// The SimpleFIN access URL. A credential: it embeds the bridge's Basic
     /// Auth user and password.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -81,6 +85,7 @@ impl Default for Settings {
             document_response_url: None,
             server_public_url: None,
             client_ip_header: None,
+            notify_email: None,
             simplefin_access_url: None,
         }
     }
@@ -568,6 +573,31 @@ fn documents_config_with(s: &Settings, env: impl Fn(&str) -> Option<String>) -> 
 
 pub fn documents_config() -> DocumentsConfig {
     documents_config_from(&load_settings())
+}
+
+/// What the operator notices need beyond the mail keys: who receives them and,
+/// when the web UI is served at a public address, where their links point.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct NoticeConfig {
+    pub recipient: Option<String>,
+    pub web_url: Option<String>,
+}
+
+pub fn notice_config_from(s: &Settings) -> NoticeConfig {
+    // A unit test never reads the recipient from the environment, suppressed
+    // or not: one exported address and a test that records a payment would
+    // otherwise email the operator about a fixture.
+    #[cfg(test)]
+    return notice_config_with(s, |_| None);
+    #[cfg(not(test))]
+    notice_config_with(s, process_env)
+}
+
+fn notice_config_with(s: &Settings, env: impl Fn(&str) -> Option<String>) -> NoticeConfig {
+    NoticeConfig {
+        recipient: url_setting(&env, "NIGEL_NOTIFY_EMAIL", &s.notify_email),
+        web_url: url_setting(&env, "NIGEL_SERVER_PUBLIC_URL", &s.server_public_url),
+    }
 }
 
 /// The base URL documents publish under: the explicit override, or the invoice

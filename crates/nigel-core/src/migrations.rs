@@ -676,6 +676,31 @@ const MIGRATIONS: &[Migration] = &[
         description: "documents: the email greeting a version was sent with",
         up: |conn| add_column_if_missing(conn, "document_versions", "email_greeting", "TEXT"),
     },
+    Migration {
+        version: 26,
+        description: "operator notices: the queue of acceptance and payment emails",
+        // Created empty: a row is queued only by the write that records the
+        // event, so nothing recorded before this version is ever announced.
+        up: |conn| {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS operator_notices (
+                     id INTEGER PRIMARY KEY,
+                     kind TEXT NOT NULL CHECK (kind IN ('document_accepted', 'invoice_payment')),
+                     source_id INTEGER NOT NULL,
+                     created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                     claimed_at TEXT,
+                     outcome TEXT CHECK (outcome IN ('sent', 'skipped')),
+                     decided_at TEXT,
+                     attempts INTEGER NOT NULL DEFAULT 0,
+                     last_error TEXT,
+                     UNIQUE (kind, source_id)
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_operator_notices_pending
+                     ON operator_notices(outcome) WHERE outcome IS NULL;",
+            )?;
+            Ok(())
+        },
+    },
 ];
 
 pub const LATEST_VERSION: u32 = MIGRATIONS[MIGRATIONS.len() - 1].version;

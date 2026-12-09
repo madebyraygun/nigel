@@ -271,6 +271,13 @@ fn record_manual_signature(
          VALUES (?1, NULL, ?2, ?3, ?4, 'manual', ?5, ?6)",
         params![bound.version_id, role, name, title, at, bound.checksum],
     )?;
+    if action == Action::Accept {
+        crate::notices::enqueue(
+            &tx,
+            crate::notices::NoticeKind::DocumentAccepted,
+            tx.last_insert_rowid(),
+        )?;
+    }
     touch(&tx, id, &at)?;
     tx.commit()?;
     Ok(())
@@ -469,6 +476,11 @@ pub fn record_online_response(conn: &Connection, r: &OnlineResponse<'_>) -> Resu
                 return Ok(RecordOutcome::AlreadyRecorded);
             }
             inserted?;
+            crate::notices::enqueue(
+                &tx,
+                crate::notices::NoticeKind::DocumentAccepted,
+                tx.last_insert_rowid(),
+            )?;
         }
         ResponseKind::RequestChanges { note } => {
             ensure_open_online(document_id, status, Action::RequestChanges)?;

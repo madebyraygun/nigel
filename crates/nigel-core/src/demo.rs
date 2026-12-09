@@ -573,6 +573,8 @@ pub fn seed_demo(conn: &Connection) -> Result<bool> {
     }
     if !has_invoicing {
         insert_demo_invoicing(conn)?;
+        // Seeded history, not news: none of it is announced to the operator.
+        crate::notices::discharge_pending(conn)?;
     }
     crate::db::set_metadata(conn, "company_name", "Acme Consulting LLC")?;
     categorize_transactions(conn)?;

@@ -177,6 +177,18 @@ pub(super) fn ensure_account_exists(conn: &Connection, name: &str) -> crate::err
 /// terminal and not enough for a handler that resolves both an invoice and its
 /// client: a client branching on the status alone has to guess which one is
 /// missing. Everything else passes through untouched.
+/// Send the queued operator notices after a route recorded an acceptance or a
+/// payment. Best-effort: the event is committed, so what could not be emailed
+/// comes back as warnings and stays queued for the next run, and beyond
+/// [`crate::notices::SENDS_PER_REQUEST`] the rest wait for the timer.
+pub(super) fn deliver_notices(conn: &Connection) -> Vec<String> {
+    let result = crate::notices::deliver_configured(conn, Some(crate::notices::SENDS_PER_REQUEST));
+    match result {
+        Ok(report) => report.failure_lines(),
+        Err(e) => vec![format!("operator notices skipped: {e}")],
+    }
+}
+
 pub(super) fn not_found_because(err: crate::error::NigelError, reason: &str) -> ApiError {
     match err {
         crate::error::NigelError::NotFound(message) => ApiError::not_found_because(message, reason),
