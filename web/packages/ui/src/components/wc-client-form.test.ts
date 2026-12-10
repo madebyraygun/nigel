@@ -141,6 +141,21 @@ describe('wc-client-form', () => {
     expect(next).toEqual({ ...filled, billingAddress: '2 Elm St' });
   });
 
+  it('shows and edits a billing address over several lines', async () => {
+    const address = '9 Cubicle Way\nSuite 200\nSpringfield';
+    const el = await mount({ value: { ...filled, billingAddress: address } });
+    const field = el.shadowRoot?.querySelector<HTMLTextAreaElement>('[data-address]');
+    expect(field?.tagName).toBe('TEXTAREA');
+    expect(field?.value).toBe(address);
+
+    const edited = `${address}\nAttn: Accounts`;
+    const next = await emitted(el, () => {
+      field!.value = edited;
+      field!.dispatchEvent(new Event('input'));
+    });
+    expect(next?.billingAddress).toBe(edited);
+  });
+
   it('edits one contact without touching the others', async () => {
     const el = await mount({ value: two });
     const next = await emitted(el, () => {

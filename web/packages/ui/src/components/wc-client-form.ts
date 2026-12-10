@@ -409,14 +409,17 @@ export class WcClientForm extends LitElement {
           >
         </fieldset>
 
-        <wa-input
-          data-address
-          label="Billing address"
-          autocomplete="off"
-          value=${this.value.billingAddress}
-          ?disabled=${this.disabled}
-          @input=${this.handleField('billingAddress')}
-        ></wa-input>
+        <label class="stacked">
+          <span class="label">Billing address</span>
+          <textarea
+            data-address
+            rows="3"
+            autocomplete="off"
+            .value=${this.value.billingAddress}
+            ?disabled=${this.disabled}
+            @input=${this.handleField('billingAddress')}
+          ></textarea>
+        </label>
 
         <label class="stacked">
           <span class="label">Notes</span>

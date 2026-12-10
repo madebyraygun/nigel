@@ -368,6 +368,22 @@ describe('nigel-clients-screen', () => {
     expect(fake.calls).toContain('updateClient:1:{"billingAddress":"2 Elm St"}');
   });
 
+  it('keeps a multi-line billing address through an edit', async () => {
+    const { el, fake } = await mount();
+    const address = '9 Cubicle Way\nSuite 200\nSpringfield';
+    await rowAction(el, 'edit', 1);
+    await type(el, '[data-address]', address);
+    await save(el);
+    expect(fake.calls).toContain(
+      `updateClient:1:${JSON.stringify({ billingAddress: address })}`,
+    );
+
+    await rowAction(el, 'edit', 1);
+    expect(form(el).value.billingAddress).toBe(address);
+    const field = form(el).shadowRoot?.querySelector<HTMLTextAreaElement>('[data-address]');
+    expect(field?.value).toBe(address);
+  });
+
   it('closes rather than sending an all-absent patch', async () => {
     // An empty PATCH is a 400: a save with nothing changed is a close.
     const { el, fake } = await mount();
