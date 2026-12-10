@@ -386,3 +386,33 @@ fn the_invoicing_fixtures_are_present_and_parse() {
         assert!(!text.trim().is_empty(), "{view}.txt is empty");
     }
 }
+
+fn role_table_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web/apps/app/src/__fixtures__/role-table.json")
+}
+
+/// The server's role table as the SPA's role-aware screens read it. Run after
+/// changing `ROUTE_ROLES`:
+///
+/// ```text
+/// cargo test --features serve capture_role_table -- --ignored
+/// ```
+#[test]
+#[ignore = "writes fixtures into web/; run deliberately"]
+fn capture_role_table() {
+    let path = role_table_path();
+    std::fs::write(&path, nigel_core::server::authz::role_table_json())
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}
+
+#[test]
+fn the_committed_role_table_is_current() {
+    let path = role_table_path();
+    let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        committed == nigel_core::server::authz::role_table_json(),
+        "{} is stale: cargo test --features serve capture_role_table -- --ignored",
+        path.display()
+    );
+}

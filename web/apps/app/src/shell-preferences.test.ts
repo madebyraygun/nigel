@@ -30,6 +30,12 @@ describe('the status line', () => {
     expect(statusLineOf({ ...status, distribution: 'store' })?.distribution).toBe('store');
   });
 
+  it('shows no path when the server does not say where the books live', () => {
+    const line = statusLineOf({ ...status, dataDir: null, dataDirDisplay: null });
+    expect(line?.path).toBe('');
+    expect(line?.fullPath).toBeUndefined();
+  });
+
   it('is absent without a status', () => {
     expect(statusLineOf(null)).toBeUndefined();
   });

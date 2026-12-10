@@ -21,8 +21,8 @@ export function statusLineOf(
 ): StatusLineInfo | undefined {
   if (!status) return undefined;
   return {
-    path: status.dataDirDisplay,
-    fullPath: status.dataDir,
+    path: status.dataDirDisplay ?? '',
+    fullPath: status.dataDir ?? undefined,
     encrypted: status.encrypted,
     version: status.version,
     distribution: status.distribution,

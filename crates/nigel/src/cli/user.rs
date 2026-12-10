@@ -57,7 +57,10 @@ pub(crate) fn added_message(user: &User, temporary: &str) -> String {
 }
 
 pub(crate) fn first_user_message(email: &str) -> String {
-    format!("Nigel will now require sign-in. Run `nigel serve` and sign in as {email}.")
+    format!(
+        "Nigel will now require sign-in. Sign in to `nigel serve` as {email} — a server that is \
+         already running switches on its next request."
+    )
 }
 
 fn status(user: &User) -> &'static str {
@@ -189,7 +192,8 @@ mod tests {
     fn the_first_user_message_says_sign_in_is_now_required() {
         assert_eq!(
             first_user_message("pat@example.com"),
-            "Nigel will now require sign-in. Run `nigel serve` and sign in as pat@example.com."
+            "Nigel will now require sign-in. Sign in to `nigel serve` as pat@example.com — a server \
+             that is already running switches on its next request."
         );
     }
 

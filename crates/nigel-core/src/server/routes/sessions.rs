@@ -137,13 +137,47 @@ pub(super) fn report_full(attempt: &Attempt) {
     }
 }
 
-/// Whether a user row, enabled or not, has this address. Normalized as
+/// The id of the user row, enabled or not, with this address. Normalized as
 /// `account_key` normalizes it; anything that is not an address matches no one.
-fn is_known_user(conn: &Connection, email: &str) -> crate::error::Result<bool> {
+fn known_user_id(conn: &Connection, email: &str) -> crate::error::Result<Option<i64>> {
     if users::normalize_email(email).is_err() {
-        return Ok(false);
+        return Ok(None);
     }
-    Ok(users::find_by_email(conn, email)?.is_some())
+    Ok(users::find_by_email(conn, email)?.map(|user| user.id))
+}
+
+/// A `login_refused` line: the account key, and the user it belongs to when
+/// it is one.
+fn refused_event<'a>(account: &'a str, user_id: Option<i64>, ip: &'a ClientIp) -> AuthEvent<'a> {
+    let event = AuthEvent::new(EventKind::LoginRefused)
+        .email(account)
+        .ip(&ip.log);
+    match user_id {
+        Some(id) => event.user(id),
+        None => event,
+    }
+}
+
+/// A `login_failed` line and a `lockout` line per bucket it locked.
+fn failure_events<'a>(
+    ip: &'a ClientIp,
+    email: &'a str,
+    user_id: Option<i64>,
+    reason: &'static str,
+    locked: Vec<Bucket>,
+) -> Vec<AuthEvent<'a>> {
+    let event = |kind| {
+        let event = AuthEvent::new(kind).email(email).ip(&ip.log);
+        match user_id {
+            Some(id) => event.user(id),
+            None => event,
+        }
+    };
+    let mut events = vec![event(EventKind::LoginFailed).reason(reason)];
+    for bucket in locked {
+        events.push(event(EventKind::Lockout).reason(bucket.as_str()));
+    }
+    events
 }
 
 fn emit_failure(
@@ -153,16 +187,72 @@ fn emit_failure(
     reason: &'static str,
     locked: Vec<Bucket>,
 ) {
-    let event = |kind| {
-        let event = AuthEvent::new(kind).email(email).ip(&ip.log);
-        match user_id {
-            Some(id) => event.user(id),
-            None => event,
+    for event in failure_events(ip, email, user_id, reason, locked) {
+        emit(&event);
+    }
+}
+
+/// An admitted attempt not settled yet. Its charge was made when it was
+/// admitted, so a request dropped mid-check (the client went away while it
+/// waited for a verification slot or the database) keeps it; what would be
+/// lost is the `lockout` line, since no `failed` call reports one. Dropped
+/// unsettled, this settles the attempt as failed and logs it.
+pub(super) struct Unsettled<'a> {
+    state: &'a AppState,
+    attempt: Option<Attempt>,
+    lockout: AuthEvent<'a>,
+}
+
+impl<'a> Unsettled<'a> {
+    /// `lockout` is the line logged, with the bucket as its reason, for each
+    /// lockout the attempt started.
+    pub(super) fn new(state: &'a AppState, attempt: Attempt, lockout: AuthEvent<'a>) -> Self {
+        report_full(&attempt);
+        Self {
+            state,
+            attempt: Some(attempt),
+            lockout,
         }
-    };
-    emit(&event(EventKind::LoginFailed).reason(reason));
-    for bucket in locked {
-        emit(&event(EventKind::Lockout).reason(bucket.as_str()));
+    }
+
+    pub(super) fn take(mut self) -> Attempt {
+        self.attempt.take().expect("an attempt is settled once")
+    }
+
+    /// Settle the attempt as failed: the `lockout` lines it started.
+    pub(super) fn fail(mut self) -> Vec<AuthEvent<'a>> {
+        self.settle_failed()
+    }
+
+    fn settle_failed(&mut self) -> Vec<AuthEvent<'a>> {
+        let Some(attempt) = self.attempt.take() else {
+            return Vec::new();
+        };
+        self.state
+            .limiter
+            .failed(attempt)
+            .into_iter()
+            .map(|bucket| self.lockout.clone().reason(bucket.as_str()))
+            .collect()
+    }
+}
+
+impl Drop for Unsettled<'_> {
+    fn drop(&mut self) {
+        for event in self.settle_failed() {
+            emit(&event);
+        }
+    }
+}
+
+/// A `lockout` line's fields for this account key, and its user if it is one.
+fn lockout_event<'a>(account: &'a str, user_id: Option<i64>, ip: &'a ClientIp) -> AuthEvent<'a> {
+    let event = AuthEvent::new(EventKind::Lockout)
+        .email(account)
+        .ip(&ip.log);
+    match user_id {
+        Some(id) => event.user(id),
+        None => event,
     }
 }
 
@@ -186,25 +276,22 @@ async fn login(
 
     let lookup_email = request.email.clone();
     let known_user =
-        super::with_conn(&state, move |conn| is_known_user(conn, &lookup_email)).await?;
+        super::with_conn(&state, move |conn| known_user_id(conn, &lookup_email)).await?;
 
-    let attempt = match state
-        .limiter
-        .begin(&account, known_user, &ip.bucket, Instant::now())
-    {
-        Ok(attempt) => attempt,
-        Err(wait) => {
-            emit(
-                &AuthEvent::new(EventKind::LoginRefused)
-                    .email(&account)
-                    .ip(&ip.log),
-            );
-            return Err(ApiError::too_many_attempts(retry_after_ms(wait)));
-        }
-    };
-    report_full(&attempt);
+    let attempt =
+        match state
+            .limiter
+            .begin(&account, known_user.is_some(), &ip.bucket, Instant::now())
+        {
+            Ok(attempt) => attempt,
+            Err(wait) => {
+                emit(&refused_event(&account, known_user, &ip));
+                return Err(ApiError::too_many_attempts(retry_after_ms(wait)));
+            }
+        };
+    let attempt = Unsettled::new(&state, attempt, lockout_event(&account, known_user, &ip));
     let Some(permit) = state.password_check().await else {
-        state.limiter.not_a_failure(attempt);
+        state.limiter.not_a_failure(attempt.take());
         return Err(ApiError::busy());
     };
 
@@ -237,6 +324,7 @@ async fn login(
         Ok(
             match users::complete_sign_in(&conn, proof, key.as_ref(), code, now)? {
                 SignIn::Granted(user, grant) => {
+                    sessions::sweep_expired(&conn, now)?;
                     let issued = sessions::create_session(
                         &conn,
                         grant,
@@ -245,7 +333,6 @@ async fn login(
                         Some(&row_ip),
                         now,
                     )?;
-                    sessions::sweep_expired(&conn, now)?;
                     Outcome::SignedIn(user, issued)
                 }
                 SignIn::CodeRequired(_) => Outcome::CodeRequired,
@@ -258,32 +345,32 @@ async fn login(
     let outcome = match judged {
         Ok((_gate, Ok(outcome))) => outcome,
         Ok((_gate, Err(e))) => {
-            state.limiter.not_a_failure(attempt);
+            state.limiter.not_a_failure(attempt.take());
             return Err(e.into());
         }
         Err(e) => {
-            state.limiter.not_a_failure(attempt);
+            state.limiter.not_a_failure(attempt.take());
             return Err(e);
         }
     };
 
     match outcome {
         Outcome::BadPassword => {
-            let locked = state.limiter.failed(attempt);
-            emit_failure(&ip, &account, None, "credentials", locked);
+            let locked = state.limiter.failed(attempt.take());
+            emit_failure(&ip, &account, known_user, "credentials", locked);
             Err(ApiError::invalid_credentials())
         }
         Outcome::CodeRequired => {
-            state.limiter.not_a_failure(attempt);
+            state.limiter.not_a_failure(attempt.take());
             Err(ApiError::totp_required())
         }
         Outcome::BadCode(user) => {
-            let locked = state.limiter.failed(attempt);
+            let locked = state.limiter.failed(attempt.take());
             emit_failure(&ip, &user.email, Some(user.id), "code", locked);
             Err(ApiError::login_code_mismatch())
         }
         Outcome::TotpUnavailable(user) => {
-            state.limiter.not_a_failure(attempt);
+            state.limiter.not_a_failure(attempt.take());
             emit(
                 &AuthEvent::new(EventKind::TotpUnavailable)
                     .email(&user.email)
@@ -293,7 +380,7 @@ async fn login(
             Err(ApiError::totp_unavailable())
         }
         Outcome::SignedIn(user, issued) => {
-            state.limiter.succeeded(attempt);
+            state.limiter.succeeded(attempt.take());
             emit(
                 &AuthEvent::new(EventKind::LoginSucceeded)
                     .email(&user.email)
@@ -406,6 +493,75 @@ mod tests {
             LOCKOUT.as_millis()
         );
         assert_eq!(retry_after_ms(Duration::ZERO), 1);
+    }
+
+    /// What `Drop` logs for an attempt nobody settled: the lockout it
+    /// started, which a settled failure would have reported.
+    #[test]
+    fn an_unsettled_attempt_that_locks_logs_its_lockout() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().join("nigel.db"), "t".repeat(64));
+        let ip = ClientIp {
+            bucket: "203.0.113.9".into(),
+            log: "203.0.113.9".into(),
+        };
+        let now = Instant::now();
+        let begin = || {
+            state
+                .limiter
+                .begin("pat@example.com", true, &ip.bucket, now)
+                .unwrap()
+        };
+        for _ in 1..super::super::super::ratelimit::ACCOUNT_FAILURES {
+            let mut quiet = Unsettled::new(
+                &state,
+                begin(),
+                lockout_event("pat@example.com", Some(2), &ip),
+            );
+            assert!(quiet.settle_failed().is_empty());
+        }
+        let mut locking = Unsettled::new(
+            &state,
+            begin(),
+            lockout_event("pat@example.com", Some(2), &ip),
+        );
+        let lines: Vec<String> = locking
+            .settle_failed()
+            .iter()
+            .map(AuthEvent::line)
+            .collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("event=lockout")
+                && lines[0].contains(" user=2 ")
+                && lines[0].contains("reason=account"),
+            "{lines:?}"
+        );
+        assert!(locking.settle_failed().is_empty(), "settled once");
+    }
+
+    #[test]
+    fn a_wrong_password_line_names_the_user_when_the_email_is_one() {
+        let ip = ClientIp {
+            bucket: "203.0.113.9".into(),
+            log: "203.0.113.9".into(),
+        };
+        let lines: Vec<String> =
+            failure_events(&ip, "pat@example.com", Some(2), "credentials", vec![])
+                .iter()
+                .map(AuthEvent::line)
+                .collect();
+        assert!(
+            lines[0].contains("event=login_failed") && lines[0].contains(" user=2 "),
+            "{lines:?}"
+        );
+        let refused = refused_event("pat@example.com", Some(2), &ip).line();
+        assert!(
+            refused.contains("event=login_refused") && refused.contains(" user=2 "),
+            "{refused}"
+        );
+        let unknown = refused_event("nobody@example.com", None, &ip).line();
+        assert!(unknown.contains(" user=- "), "{unknown}");
     }
 
     #[test]

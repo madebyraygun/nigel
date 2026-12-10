@@ -587,33 +587,624 @@ async fn disabling_a_user_ends_their_next_request() {
     );
 }
 
+/// A bearer session for `id` and a request to `uri` carrying it, with a JSON
+/// body when one is given.
+fn bearer(method: &str, uri: &str, token: &str, body: Option<&str>) -> Request<Body> {
+    let builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, HOST)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    match body {
+        Some(json) => builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json.to_owned()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    }
+}
+
+fn bearer_for(db_path: &std::path::Path, id: i64) -> String {
+    session_for(db_path, id, SessionKind::Bearer, crate::clock::now_utc())
+}
+
+/// What the guards should answer `access` for `caller`, or `None` to admit.
+fn expected(access: super::authz::Access, caller: Option<Role>) -> Option<&'static str> {
+    use super::authz::Access;
+    match (access, caller) {
+        (Access::PreAuth, _) => None,
+        (Access::Min(_), None) => Some("unauthorized"),
+        (Access::Min(min), Some(role)) if role >= min => None,
+        (Access::Min(_), Some(_)) => Some("role"),
+    }
+}
+
 #[tokio::test]
-async fn until_roles_land_a_non_admin_reaches_only_their_own_account() {
+async fn the_role_matrix_holds_for_every_route_in_shared_mode() {
+    let _config = TempConfig::new();
+    let (_dir, db_path, ids) = matrix_books();
+    let (app, state) = served_app(&db_path, public_config());
+    assert_eq!(state.mode(), super::mode::Mode::Shared);
+    let callers = [
+        (None, None),
+        (Some(Role::ReadOnly), Some(ids[2])),
+        (Some(Role::Bookkeeper), Some(ids[1])),
+        (Some(Role::Admin), Some(ids[0])),
+    ];
+    for case in inventory() {
+        for (role, id) in callers {
+            let token = id.map(|id| bearer_for(&db_path, id));
+            let credential = token
+                .as_deref()
+                .map_or(Credential::None, Credential::Bearer);
+            let response = app
+                .clone()
+                .oneshot(case_request(&case, credential))
+                .await
+                .unwrap();
+            assert_eq!(
+                guard_refusal(response).await,
+                expected(case.access, role),
+                "{} {} as {role:?}",
+                case.method,
+                case.template
+            );
+        }
+    }
+    assert!(!crate::db::is_encrypted(&db_path).unwrap());
+    assert_eq!(state.db_path(), db_path);
+}
+
+/// Judged by the router, not the table: every method on every sampled path,
+/// as a read-only user. Whatever a guard does not refuse must be a route the
+/// table opens to read-only, so a route that escaped the guard — merged after
+/// it, say — fails here whatever the table says.
+#[tokio::test]
+async fn every_method_on_every_sampled_path_is_guarded_for_read_only() {
+    use super::authz::Access;
+    let _config = TempConfig::new();
+    let (_dir, db_path, ids) = matrix_books();
+    let (app, _state) = served_app(&db_path, public_config());
+    let reader = bearer_for(&db_path, ids[2]);
+    let mut paths: Vec<(&str, &str)> = inventory()
+        .iter()
+        .map(|case| (case.template, case.uri))
+        .collect();
+    paths.sort();
+    paths.dedup();
+    for (template, uri) in paths {
+        for method in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] {
+            let body = if matches!(method, "GET" | "HEAD") {
+                None
+            } else {
+                Some("{}")
+            };
+            let response = app
+                .clone()
+                .oneshot(bearer(method, uri, &reader, body))
+                .await
+                .unwrap();
+            let status = response.status();
+            let refused = if method == "HEAD" {
+                // A HEAD answer has no body to name its guard.
+                matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN).then_some("role")
+            } else {
+                guard_refusal(response).await
+            };
+            let looked_up = if method == "HEAD" { "GET" } else { method };
+            let entry = super::authz::ROUTE_ROLES
+                .iter()
+                .find(|(m, p, _)| m.as_str() == looked_up && *p == template)
+                .map(|(_, _, access)| *access);
+            match refused {
+                Some("role") | Some("no_role_entry") | Some("unauthorized") => {}
+                _ => assert!(
+                    matches!(
+                        entry,
+                        Some(Access::Min(Role::ReadOnly)) | Some(Access::PreAuth)
+                    ),
+                    "{method} {uri} reached its handler as read-only with entry {entry:?}"
+                ),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_local_owner_passes_every_listed_route_and_nothing_leaves_the_temp_dir() {
+    let _config = TempConfig::new();
+    let (_dir, db_path) = seeded_db();
+    let (app, token) = app_for(&db_path);
+    for case in inventory() {
+        let response = app
+            .clone()
+            .oneshot(case_request(&case, Credential::LocalCookie(&token)))
+            .await
+            .unwrap();
+        assert_eq!(
+            guard_refusal(response).await,
+            None,
+            "{} {}",
+            case.method,
+            case.template
+        );
+    }
+    assert!(!crate::db::is_encrypted(&db_path).unwrap());
+    assert!(crate::db::get_db_password().is_none());
+    assert!(crate::settings::try_load_settings()
+        .unwrap()
+        .simplefin_access_url
+        .is_none());
+}
+
+#[tokio::test]
+async fn a_non_admin_is_judged_by_the_route_not_refused_wholesale() {
+    let _config = TempConfig::new();
+    let (_dir, db_path, ids) = matrix_books();
+    let (app, _state) = served_app(&db_path, public_config());
+    let (sam, rae) = (bearer_for(&db_path, ids[1]), bearer_for(&db_path, ids[2]));
+    let account = r#"{"name":"Acme Checking","accountType":"checking"}"#;
+
+    let (status, json) = send(&app, bearer("POST", "/api/accounts", &rae, Some(account))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+    assert_eq!(json["error"]["details"]["reason"], "role");
+    assert_eq!(json["error"]["details"]["required"], "bookkeeper");
+
+    let (status, json) = send(&app, bearer("POST", "/api/accounts", &sam, Some(account))).await;
+    assert_eq!(status, StatusCode::CREATED, "{json}");
+
+    let (status, json) = send(
+        &app,
+        bearer("PUT", "/api/settings/company", &sam, Some("{}")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+    assert_eq!(json["error"]["details"]["required"], "admin");
+
+    for uri in ["/api/accounts", "/api/status", "/api/reports/pnl"] {
+        let (status, json) = send(&app, bearer("GET", uri, &rae, None)).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {json}");
+    }
+}
+
+#[tokio::test]
+async fn head_is_judged_as_get_and_an_unlisted_route_is_refused_for_everyone() {
+    let (_dir, db_path, ids) = matrix_books();
+    let (app, _state) = served_app(&db_path, public_config());
+    let (pat, rae) = (bearer_for(&db_path, ids[0]), bearer_for(&db_path, ids[2]));
+
+    let head = app
+        .clone()
+        .oneshot(bearer("HEAD", "/api/accounts", &rae, None))
+        .await
+        .unwrap();
+    assert_eq!(head.status(), StatusCode::OK);
+
+    let (status, json) = send(&app, bearer("GET", "/api/_unlisted_probe", &pat, None)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+    assert_eq!(json["error"]["details"]["reason"], "no_role_entry");
+
+    let (status, json) = send(&app, bearer("PUT", "/api/accounts", &pat, Some("{}"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+    assert_eq!(json["error"]["details"]["reason"], "no_role_entry");
+}
+
+#[tokio::test]
+async fn near_miss_paths_reach_the_fallback() {
+    let (_dir, db_path, ids) = matrix_books();
+    let (app, _state) = served_app(&db_path, public_config());
+    let rae = bearer_for(&db_path, ids[2]);
+    for uri in ["/api/accounts/", "/api/%61ccounts", "/api/no-such-route"] {
+        let (status, json) = send(&app, bearer("GET", uri, &rae, None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {json}");
+        assert_eq!(json["error"]["code"], "not_found", "{uri}");
+    }
+}
+
+// -- the users API -----------------------------------------------------------
+
+#[tokio::test]
+async fn an_admin_adds_lists_changes_and_resets_users() {
+    let (_dir, db_path, ids) = matrix_books();
+    let (app, _state) = served_app(&db_path, public_config());
+    let pat = bearer_for(&db_path, ids[0]);
+    let sam_session = bearer_for(&db_path, ids[1]);
+
+    let add = r#"{"email":"kim@example.com","displayName":"Kim Example","role":"read_only"}"#;
+    let (status, json) = send(&app, bearer("POST", "/api/users", &pat, Some(add))).await;
+    assert_eq!(status, StatusCode::CREATED, "{json}");
+    assert_eq!(json["user"]["role"], "read_only");
+    assert_eq!(json["user"]["mustChangePassword"], true);
+    let temporary = json["temporaryPassword"].as_str().unwrap();
+    assert!(temporary.len() >= 20, "{temporary}");
+    let kim = json["user"]["id"].as_i64().unwrap();
+
+    let (status, json) = send(&app, bearer("POST", "/api/users", &pat, Some(add))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"]["details"]["reason"], "duplicate_email");
+
+    let (status, json) = send(&app, bearer("GET", "/api/users", &pat, None)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let rows = json.as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    let keys: std::collections::BTreeSet<&str> = rows[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "activeSessions",
+            "createdAt",
+            "disabled",
+            "displayName",
+            "email",
+            "id",
+            "lastSeenAt",
+            "mustChangePassword",
+            "role",
+            "totpEnabled"
+        ]
+        .into_iter()
+        .collect()
+    );
+
+    let uri = format!("/api/users/{kim}");
+    let (status, json) = send(
+        &app,
+        bearer("PATCH", &uri, &pat, Some(r#"{"role":"bookkeeper"}"#)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["user"]["role"], "bookkeeper");
+    let (status, json) = send(&app, bearer("PATCH", &uri, &pat, Some("{}"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    assert_eq!(json["error"]["details"]["reason"], "empty_patch");
+    let (status, _) = send(
+        &app,
+        bearer("PATCH", &uri, &pat, Some(r#"{"role":"owner"}"#)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let reset = format!("/api/users/{}/reset-password", ids[1]);
+    let (status, json) = send(&app, bearer("POST", &reset, &pat, None)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(json["temporaryPassword"].is_string());
+    let (status, _) = send(&app, bearer("GET", "/api/ping", &sam_session, None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, json) = send(
+        &app,
+        bearer("DELETE", &format!("/api/users/{kim}/totp"), &pat, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let (status, json) = send(
+        &app,
+        bearer("POST", &format!("/api/users/{kim}/disable"), &pat, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["user"]["disabled"], true);
+    let (status, json) = send(
+        &app,
+        bearer("POST", &format!("/api/users/{kim}/enable"), &pat, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["user"]["disabled"], false);
+
+    let (status, json) = send(
+        &app,
+        bearer("POST", "/api/users/999999/disable", &pat, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{json}");
+    assert_eq!(json["error"]["details"]["reason"], "user");
+}
+
+#[tokio::test]
+async fn an_admin_cannot_act_on_themselves_except_to_sign_out() {
     let (_dir, db_path) = temp_db();
-    add_ready_user(&db_path, "pat@example.com", Role::Admin);
-    let sam = add_ready_user(&db_path, "sam@example.com", Role::Bookkeeper);
-    let token = session_for(
+    let pat = add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let (app, _state) = served_app(&db_path, public_config());
+    let token = bearer_for(&db_path, pat.id);
+    let me = format!("/api/users/{}", pat.id);
+
+    for (method, uri, body) in [
+        ("PATCH", me.clone(), Some(r#"{"role":"bookkeeper"}"#)),
+        ("POST", format!("{me}/disable"), None),
+        ("POST", format!("{me}/reset-password"), None),
+        ("DELETE", format!("{me}/totp"), None),
+    ] {
+        let (status, json) = send(&app, bearer(method, &uri, &token, body)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method} {uri}: {json}");
+        assert_eq!(json["error"]["details"]["reason"], "self", "{method} {uri}");
+    }
+    let (status, json) = send(
+        &app,
+        bearer("PATCH", &me, &token, Some(r#"{"role":"admin"}"#)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the same role is a no-op: {json}");
+    let (status, json) = send(
+        &app,
+        bearer(
+            "PATCH",
+            &me,
+            &token,
+            Some(r#"{"role":"admin","displayName":"Pat E."}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["user"]["displayName"], "Pat E.");
+
+    let cookie = session_for(
         &db_path,
-        sam.id,
-        SessionKind::Bearer,
+        pat.id,
+        SessionKind::Cookie,
         crate::clock::now_utc(),
     );
-    let (app, _state) = served_app(&db_path, public_config());
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("{me}/sessions"))
+                .header(header::HOST, HOST)
+                .header(header::ORIGIN, format!("http://{HOST}"))
+                .header(header::COOKIE, format!("nigel_session={cookie}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(header_str(&response, header::SET_COOKIE).contains("Max-Age=0"));
+    assert!(json_body(response).await["ended"].as_u64().unwrap() >= 2);
+    let (status, _) = send(&app, bearer("GET", "/api/ping", &token, None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
 
-    for uri in [
-        "/api/status",
-        "/api/accounts",
-        "/api/reports/pnl",
-        "/api/no-such-route",
+#[tokio::test]
+async fn another_admin_may_demote_and_the_last_admin_is_kept() {
+    let (_dir, db_path) = temp_db();
+    let pat = add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let sam = add_ready_user(&db_path, "sam@example.com", Role::Admin);
+    let (app, _state) = served_app(&db_path, public_config());
+    let sam_token = bearer_for(&db_path, sam.id);
+
+    let (status, json) = send(
+        &app,
+        bearer(
+            "PATCH",
+            &format!("/api/users/{}", pat.id),
+            &sam_token,
+            Some(r#"{"role":"bookkeeper"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let (status, json) = send(
+        &app,
+        bearer(
+            "PATCH",
+            &format!("/api/users/{}", sam.id),
+            &sam_token,
+            Some(r#"{"role":"read_only"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"]["details"]["reason"], "self");
+}
+
+#[cfg(feature = "desktop")]
+#[tokio::test]
+async fn the_local_owner_cannot_demote_or_disable_the_last_admin() {
+    let (_dir, db_path) = temp_db();
+    let pat = add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let state = AppState::new(db_path.clone(), super::auth::generate_token());
+    let app = super::build_desktop_router(
+        state,
+        super::auth::TrustedOrigins::exactly(vec!["localhost".to_string()]),
+    );
+    let call = |method: &str, uri: String, body: Option<&'static str>| {
+        let builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "localhost");
+        match body {
+            Some(body) => builder
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+            None => builder.body(Body::empty()).unwrap(),
+        }
+    };
+    let (status, json) = send(
+        &app,
+        call(
+            "PATCH",
+            format!("/api/users/{}", pat.id),
+            Some(r#"{"role":"read_only"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"]["details"]["reason"], "last_admin");
+    let (status, json) = send(
+        &app,
+        call("POST", format!("/api/users/{}/disable", pat.id), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"]["details"]["reason"], "last_admin");
+}
+
+#[tokio::test]
+async fn a_demotion_takes_effect_on_the_next_request() {
+    let (_dir, db_path, ids) = matrix_books();
+    let (app, _state) = served_app(&db_path, public_config());
+    let (pat, sam) = (bearer_for(&db_path, ids[0]), bearer_for(&db_path, ids[1]));
+    let account = r#"{"name":"Acme Checking","accountType":"checking"}"#;
+    let (status, _) = send(&app, bearer("POST", "/api/accounts", &sam, Some(account))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = send(
+        &app,
+        bearer(
+            "PATCH",
+            &format!("/api/users/{}", ids[1]),
+            &pat,
+            Some(r#"{"role":"read_only"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let other = r#"{"name":"Acme Savings","accountType":"savings"}"#;
+    let (status, json) = send(&app, bearer("POST", "/api/accounts", &sam, Some(other))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+    assert_eq!(json["error"]["details"]["reason"], "role");
+}
+
+#[tokio::test]
+async fn a_non_admin_learns_nothing_about_user_ids() {
+    let (_dir, db_path, ids) = matrix_books();
+    let (app, _state) = served_app(&db_path, public_config());
+    let sam = bearer_for(&db_path, ids[1]);
+    for (method, uri) in [
+        ("GET", "/api/users"),
+        ("POST", "/api/users/999999/disable"),
+        ("POST", "/api/users/abc/disable"),
+        ("POST", "/api/users/1/disable"),
     ] {
-        let response = app.clone().oneshot(bearer_get(uri, &token)).await.unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}");
-        let json = json_body(response).await;
+        let (status, json) = send(&app, bearer(method, uri, &sam, None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {json}");
         assert_eq!(json["error"]["details"]["reason"], "role", "{uri}");
-        assert_eq!(json["error"]["details"]["required"], "admin", "{uri}");
     }
-    let ping = app.oneshot(bearer_get("/api/ping", &token)).await.unwrap();
-    assert_eq!(ping.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn users_routes_on_books_without_users_are_local_mode() {
+    let (_dir, db_path) = temp_db();
+    let (app, token) = app_for(&db_path);
+    let (status, json) = get_json(&app, "/api/users", &token).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"]["details"]["reason"], "local_mode");
+    let add = serde_json::json!({ "email": "pat@example.com", "displayName": "Pat Example", "role": "admin" });
+    let (status, json) = post_json(&app, "/api/users", &token, &add).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"]["details"]["reason"], "local_mode");
+    let (status, json) =
+        post_json(&app, "/api/users/1/disable", &token, &serde_json::json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error"]["details"]["reason"], "local_mode");
+    let conn = crate::db::get_connection(&db_path).unwrap();
+    assert!(!crate::identity::users::has_users(&conn).unwrap());
+}
+
+#[tokio::test]
+async fn adding_a_user_through_the_api_rederives_the_mode() {
+    let (_dir, db_path) = temp_db();
+    let state = AppState::for_serve(db_path.clone(), super::mode::Mode::Local, public_config());
+    let app = super::build_router(state.clone());
+    let token = state.local_token().unwrap().expose().to_string();
+    state.refresh_mode_throttled().await;
+    add_ready_user(&db_path, "pat@example.com", Role::Admin);
+
+    let add = serde_json::json!({ "email": "sam@example.com", "displayName": "Sam Example", "role": "read_only" });
+    let (status, json) = post_json(&app, "/api/users", &token, &add).await;
+    assert_eq!(status, StatusCode::CREATED, "{json}");
+    assert_eq!(state.mode(), super::mode::Mode::Shared);
+    let response = app.oneshot(session_get("/api/ping", &token)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+// -- shared-mode refusals ----------------------------------------------------
+
+#[tokio::test]
+async fn a_shared_server_refuses_to_move_or_rekey_its_books() {
+    let _config = TempConfig::new();
+    let (_dir, db_path) = temp_db();
+    let pat = add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let (app, state) = served_app(&db_path, public_config());
+    let token = bearer_for(&db_path, pat.id);
+
+    let (other_dir, other_db) = temp_db();
+    let (locked_dir, locked_db) = temp_db();
+    encrypt(&locked_db);
+    crate::db::set_db_password_for_tests(None);
+    let _ = other_db;
+
+    for path in [other_dir.path(), locked_dir.path()] {
+        let body = serde_json::json!({ "path": path }).to_string();
+        let (status, json) = send(
+            &app,
+            bearer("POST", "/api/settings/data-dir", &token, Some(&body)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{json}");
+        assert_eq!(json["error"]["details"]["reason"], "shared_mode");
+    }
+    for (uri, body) in [
+        (
+            "/api/settings/password/set",
+            r#"{"newPassword":"a long passphrase for tests"}"#,
+        ),
+        (
+            "/api/settings/password/change",
+            r#"{"currentPassword":"x","newPassword":"a long passphrase for tests"}"#,
+        ),
+        (
+            "/api/settings/password/remove",
+            r#"{"currentPassword":"x"}"#,
+        ),
+    ] {
+        let (status, json) = send(&app, bearer("POST", uri, &token, Some(body))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{uri}: {json}");
+        assert_eq!(json["error"]["details"]["reason"], "shared_mode", "{uri}");
+    }
+    assert_eq!(state.db_path(), db_path);
+    assert!(!crate::db::is_encrypted(&db_path).unwrap());
+    assert_eq!(state.mode(), super::mode::Mode::Shared);
+}
+
+#[tokio::test]
+async fn a_local_server_keeps_the_folder_and_password_operations() {
+    let _config = TempConfig::new();
+    let (_dir, db_path) = temp_db();
+    let (app, token) = app_for(&db_path);
+    let (status, json) = post_json(
+        &app,
+        "/api/settings/data-dir",
+        &token,
+        &serde_json::json!({ "path": "/nonexistent/nigel-x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    assert_ne!(json["error"]["details"]["reason"], "shared_mode");
+}
+
+#[tokio::test]
+async fn status_hides_the_data_folder_from_non_admins_in_shared_mode() {
+    let (_dir, db_path, ids) = matrix_books();
+    let (app, _state) = served_app(&db_path, public_config());
+    for (id, hidden) in [(ids[1], true), (ids[2], true), (ids[0], false)] {
+        let token = bearer_for(&db_path, id);
+        let (status, json) = send(&app, bearer("GET", "/api/status", &token, None)).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["mode"], "shared");
+        assert_eq!(json["dataDir"].is_null(), hidden, "{json}");
+        assert_eq!(json["dataDirDisplay"].is_null(), hidden, "{json}");
+    }
+    let (_dir, db_path) = temp_db();
+    let (app, token) = app_for(&db_path);
+    let json = status_json(&app, &token).await;
+    assert!(json["dataDir"].is_string());
 }
 
 #[tokio::test]
@@ -1745,6 +2336,41 @@ async fn a_sign_in_with_no_verification_free_is_refused_busy_and_not_charged() {
     );
 }
 
+/// A login dropped while it waits for a verification slot (the client went
+/// away) was charged when it was admitted, and the charge stands: five
+/// dropped logins lock the account like five wrong passwords.
+#[tokio::test]
+async fn a_login_dropped_while_waiting_keeps_its_charge() {
+    let (_dir, db_path) = temp_db();
+    add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let (app, state) = served_app_waiting(&db_path, std::time::Duration::from_secs(30));
+
+    let held = hold_every_password_check(&state);
+    for _ in 0..super::ratelimit::ACCOUNT_FAILURES {
+        let login = app.clone().oneshot(login_request(
+            &login_body("pat@example.com", READY_PASSWORD),
+            Some(PUBLIC_URL),
+            PEER,
+        ));
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(300), login).await;
+        assert!(
+            waited.is_err(),
+            "the login answered while every slot was held"
+        );
+    }
+    drop(held);
+
+    let right = app
+        .oneshot(login_request(
+            &login_body("pat@example.com", READY_PASSWORD),
+            Some(PUBLIC_URL),
+            PEER,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(right.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
 #[tokio::test]
 async fn account_routes_with_no_verification_free_are_refused_busy_and_not_charged() {
     let (_dir, db_path) = temp_db();
@@ -1823,4 +2449,329 @@ async fn a_sign_in_waits_for_a_verification_freed_within_the_bound() {
 
     let response = waiting.await.unwrap().unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+// -- session-layer carry-overs ----------------------------------------------
+
+fn last_seen(db_path: &std::path::Path, token: &str) -> String {
+    let conn = crate::db::get_connection(db_path).unwrap();
+    let hash = crate::identity::sessions::token_hash(token).unwrap();
+    conn.query_row(
+        "SELECT last_seen_at FROM sessions WHERE token_hash = ?1",
+        [hash.to_vec()],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_refused_request_does_not_renew_its_session() {
+    let (_dir, db_path) = temp_db();
+    let pat = add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let cookie = session_for(&db_path, pat.id, SessionKind::Cookie, t0());
+    let conn = crate::db::get_connection(&db_path).unwrap();
+    let created = crate::identity::users::create_user(
+        &conn,
+        &crate::identity::users::NewUser {
+            email: "sam@example.com",
+            display_name: "Sam Example",
+            role: Role::Admin,
+        },
+        t0(),
+    )
+    .unwrap();
+    let must_change = session_for(&db_path, created.user.id, SessionKind::Bearer, t0());
+    let clock = Arc::new(Mutex::new(t0() + Duration::hours(2)));
+    let (app, _state) = served_at(&db_path, clock);
+    let before = (
+        last_seen(&db_path, &cookie),
+        last_seen(&db_path, &must_change),
+    );
+
+    let no_origin = public_request("POST", "/api/status")
+        .header(header::COOKIE, format!("nigel_session={cookie}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(no_origin).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let response = app
+        .clone()
+        .oneshot(bearer_get("/api/accounts", &must_change))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let response = app.oneshot(bearer_get("/api/ping", &cookie)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    assert_eq!(
+        (
+            last_seen(&db_path, &cookie),
+            last_seen(&db_path, &must_change)
+        ),
+        before
+    );
+}
+
+#[tokio::test]
+async fn an_accepted_request_renews_and_the_cookie_keeps_path_root() {
+    let (_dir, db_path) = temp_db();
+    let pat = add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let cookie = session_for(&db_path, pat.id, SessionKind::Cookie, t0());
+    let clock = Arc::new(Mutex::new(t0() + Duration::hours(2)));
+    let (app, _state) = served_at(&db_path, clock);
+    let response = app.oneshot(cookie_get("/api/ping", &cookie)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let set = header_str(&response, header::SET_COOKIE);
+    assert!(
+        set.contains("; Path=/;") && set.contains("Max-Age="),
+        "{set}"
+    );
+    assert_eq!(last_seen(&db_path, &cookie), "2026-01-01T02:00:00Z");
+}
+
+#[tokio::test]
+async fn must_change_allows_its_own_password_post_and_refuses_a_post_to_status() {
+    let (_dir, db_path) = temp_db();
+    let conn = crate::db::get_connection(&db_path).unwrap();
+    let created = crate::identity::users::create_user(
+        &conn,
+        &crate::identity::users::NewUser {
+            email: "pat@example.com",
+            display_name: "Pat Example",
+            role: Role::Admin,
+        },
+        crate::clock::now_utc(),
+    )
+    .unwrap();
+    let token = bearer_for(&db_path, created.user.id);
+    let (app, _state) = served_app(&db_path, public_config());
+    let (status, json) = send(
+        &app,
+        bearer(
+            "POST",
+            "/api/account/password",
+            &token,
+            Some(r#"{"currentPassword":"wrong","newPassword":"a long passphrase for tests"}"#),
+        ),
+    )
+    .await;
+    assert_ne!(
+        json["error"]["code"], "password_change_required",
+        "{status} {json}"
+    );
+    let (status, json) = send(&app, bearer("POST", "/api/status", &token, None)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+    assert_eq!(json["error"]["code"], "password_change_required");
+}
+
+#[tokio::test]
+async fn an_empty_bearer_is_unauthorized_and_never_falls_back_to_the_cookie() {
+    let (_dir, db_path) = temp_db();
+    let pat = add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let cookie = session_for(
+        &db_path,
+        pat.id,
+        SessionKind::Cookie,
+        crate::clock::now_utc(),
+    );
+    let (app, _state) = served_app(&db_path, public_config());
+    for value in ["Bearer", "Bearer ", "Bearer    "] {
+        let request = public_request("GET", "/api/ping")
+            .header(header::AUTHORIZATION, value)
+            .header(header::COOKIE, format!("nigel_session={cookie}"))
+            .body(Body::empty())
+            .unwrap();
+        let (status, json) = send(&app, request).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{value:?}");
+        assert_eq!(json["error"]["details"]["mode"], "shared", "{value:?}");
+    }
+}
+
+#[tokio::test]
+async fn logout_ends_this_session_and_keeps_the_others() {
+    let (_dir, db_path) = temp_db();
+    let pat = add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let (a, b) = (bearer_for(&db_path, pat.id), bearer_for(&db_path, pat.id));
+    let (app, _state) = served_app(&db_path, public_config());
+    let response = app
+        .clone()
+        .oneshot(bearer("POST", "/api/auth/logout", &a, None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&response, header::SET_COOKIE),
+        "",
+        "a bearer logout sets no cookie"
+    );
+    assert_eq!(
+        json_body(response).await,
+        serde_json::json!({ "loggedOut": true })
+    );
+    let (status, _) = send(&app, bearer("GET", "/api/ping", &a, None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = send(&app, bearer("GET", "/api/ping", &b, None)).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn two_origin_headers_are_refused() {
+    let (_dir, db_path) = temp_db();
+    add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let (app, _state) = served_app(&db_path, public_config());
+    let public = public_request("GET", "/api/ping")
+        .header(header::ORIGIN, PUBLIC_URL)
+        .header(header::ORIGIN, PUBLIC_URL)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(public).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let loopback = get_request("/api/ping")
+        .header(header::ORIGIN, "http://127.0.0.1:5731")
+        .header(header::ORIGIN, "http://127.0.0.1:5731")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(loopback).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_request_with_two_hosts_is_never_public() {
+    let (_dir, db_path) = temp_db();
+    add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let (app, _state) = served_app(&db_path, public_config());
+    let request = Request::builder()
+        .uri("/api/ping")
+        .header(header::HOST, PUBLIC_HOST)
+        .header(header::HOST, PUBLIC_HOST)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(header_str(&response, header::STRICT_TRANSPORT_SECURITY), "");
+}
+
+#[tokio::test]
+async fn a_login_sweeps_expired_sessions_before_it_issues_one() {
+    let (_dir, db_path) = temp_db();
+    let pat = add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    session_for(
+        &db_path,
+        pat.id,
+        SessionKind::Bearer,
+        crate::clock::now_utc() - Duration::days(100),
+    );
+    let (app, _state) = served_app(&db_path, public_config());
+    let login = public_request("POST", "/api/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({
+                "email": "pat@example.com",
+                "password": READY_PASSWORD,
+                "client": "native"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let (status, json) = send(&app, login).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let conn = crate::db::get_connection(&db_path).unwrap();
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn a_template_error_names_the_file_relative_to_the_data_folder_below_admin() {
+    let _config = TempConfig::new();
+    let (_dir, db_path, ids) = matrix_books();
+    let data_dir = db_path.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(data_dir.join("templates")).unwrap();
+    std::fs::write(data_dir.join("templates/invoice.html"), "<p>{{NOPE}}</p>").unwrap();
+    let (app, _state) = served_app(&db_path, public_config());
+    let (pat, rae) = (bearer_for(&db_path, ids[0]), bearer_for(&db_path, ids[2]));
+    let full = data_dir.display().to_string();
+
+    let mut uris = vec!["/api/invoices/1248/preview"];
+    if cfg!(feature = "pdf") {
+        uris.push("/api/invoices/1248/preview.pdf");
+    }
+    for uri in uris {
+        let (status, json) = send(&app, bearer("GET", uri, &rae, None)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {json}");
+        let message = json["error"]["message"].as_str().unwrap();
+        assert!(message.contains("templates/invoice.html"), "{message}");
+        assert!(!json.to_string().contains(&full), "{uri}: {json}");
+
+        let (status, json) = send(&app, bearer("GET", uri, &pat, None)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {json}");
+        assert!(
+            json.to_string().contains(&full),
+            "an admin sees the path: {json}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_settings_file_is_named_without_its_folder_below_admin() {
+    let _config = TempConfig::new();
+    let (_dir, db_path, ids) = matrix_books();
+    let (app, _state) = served_app(&db_path, public_config());
+    let (pat, rae) = (bearer_for(&db_path, ids[0]), bearer_for(&db_path, ids[2]));
+    let bytes = crate::settings::write_malformed_settings();
+    let config = crate::settings::config_dir().display().to_string();
+
+    for uri in ["/api/settings/app", "/api/sync"] {
+        let (status, json) = send(&app, bearer("GET", uri, &rae, None)).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {json}");
+        assert_eq!(json["error"]["details"]["reason"], "settings_unreadable");
+        let message = json["error"]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("settings.json could not be read"),
+            "{message}"
+        );
+        assert!(!json.to_string().contains(&config), "{uri}: {json}");
+
+        let (_, json) = send(&app, bearer("GET", uri, &pat, None)).await;
+        assert!(
+            json.to_string().contains(&config),
+            "an admin sees the path: {json}"
+        );
+    }
+    crate::settings::assert_settings_untouched(&bytes);
+}
+
+/// An error body too large to check for paths is not passed on: below admin
+/// it becomes a generic error with the same status.
+#[tokio::test]
+async fn an_error_too_large_to_check_is_answered_generically_with_its_status() {
+    let (_dir, db_path, _ids) = matrix_books();
+    let (_app, state) = served_app(&db_path, public_config());
+    let leaked = db_path.parent().unwrap().display().to_string();
+    let big = format!("{leaked} {}", "x".repeat(100 * 1024));
+    let app = axum::Router::new()
+        .route(
+            "/big",
+            axum::routing::get(move || {
+                let big = big.clone();
+                async move { (StatusCode::CONFLICT, big) }
+            }),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            super::routes::hide_paths_in_errors,
+        ))
+        .with_state(state);
+    let response = app
+        .oneshot(Request::builder().uri("/big").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let json = json_body(response).await;
+    assert_eq!(json["error"]["code"], "conflict", "{json}");
+    assert!(!json.to_string().contains(&leaked), "{json}");
 }

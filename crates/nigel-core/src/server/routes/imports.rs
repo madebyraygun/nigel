@@ -26,6 +26,7 @@ use crate::imports::{self, ImportListItem};
 
 use super::super::error::{ApiError, ApiResult};
 use super::super::extract::{ApiJson, ApiPath};
+use super::super::principal::Principal;
 use super::super::state::AppState;
 use super::super::uploads::{self, StoredUpload};
 use super::with_conn;
@@ -222,6 +223,7 @@ struct ConfirmResponse {
 /// dashboard's import screen has always used, in that order.
 async fn confirm(
     State(state): State<AppState>,
+    principal: Principal,
     ApiJson(request): ApiJson<ConfirmRequest>,
 ) -> ApiResult<Json<ConfirmResponse>> {
     let plan = ImportPlan::build(
@@ -234,14 +236,17 @@ async fn confirm(
     let profile = SaveProfile::build(request.save_profile, plan.mapping.as_ref())?;
 
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let snapshot = state
-        .data_dir()
-        .join(format!("snapshots/pre-import-{stamp}.db"));
+    let relative = format!("snapshots/pre-import-{stamp}.db");
+    let full = super::shows_full_paths(&state, &principal);
 
     let upload_id = plan.upload.id.clone();
-    let snapshot_path = snapshot.clone();
 
     let response = blocking(&state, move |db_path| {
+        let data_dir = db_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let snapshot_path = data_dir.join(&relative);
+        let shown = super::shown_path(full, data_dir, &relative);
         let conn = crate::db::get_connection(&db_path)?;
         // Checked before the snapshot: `import_file` would catch it a moment
         // later, but only after writing a snapshot for an import that was never
@@ -259,7 +264,7 @@ async fn confirm(
 
         Ok(ConfirmResponse {
             outcome,
-            snapshot: snapshot_path.display().to_string(),
+            snapshot: shown,
         })
     })
     .await?;
@@ -712,6 +717,45 @@ mod tests {
         assert_eq!(newest["id"], confirmed["importId"]);
 
         assert_eq!(spooled_count(&db_path), 0, "the upload was not cleaned up");
+    }
+
+    #[tokio::test]
+    async fn a_bookkeeper_on_a_shared_server_is_told_the_snapshot_relative_to_the_data_folder() {
+        use crate::identity::sessions::SessionKind;
+        use crate::identity::Role;
+        use axum::body::Body;
+        use axum::http::header;
+
+        let (dir, db_path) = seeded_db();
+        add_ready_user(&db_path, "pat@example.com", Role::Admin);
+        let keeper = add_ready_user(&db_path, "sam@example.com", Role::Bookkeeper);
+        let token = session_for(
+            &db_path,
+            keeper.id,
+            SessionKind::Bearer,
+            crate::clock::now_utc(),
+        );
+        let (app, _state) = served_app(&db_path, public_config());
+
+        let (content_type, body) = multipart_body("file", "april.csv", &statement());
+        let upload = public_request("POST", "/api/imports/upload")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, content_type)
+            .body(Body::from(body))
+            .unwrap();
+        let (status, uploaded) = send(&app, upload).await;
+        assert_eq!(status, StatusCode::OK, "{uploaded}");
+        let confirm = json!({"uploadId": uploaded["uploadId"], "account": "BofA Checking"});
+        let request = public_request("POST", "/api/imports/confirm")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(confirm.to_string()))
+            .unwrap();
+        let (status, confirmed) = send(&app, request).await;
+        assert_eq!(status, StatusCode::OK, "{confirmed}");
+        let snapshot = confirmed["snapshot"].as_str().unwrap();
+        assert!(snapshot.starts_with("snapshots/pre-import-"), "{snapshot}");
+        assert!(dir.path().join(snapshot).exists());
     }
 
     #[tokio::test]

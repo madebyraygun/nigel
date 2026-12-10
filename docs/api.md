@@ -110,12 +110,10 @@ Localhost is not a trust boundary on its own, so the checks below apply in order
      disabled session is `401 unauthorized` with `details.mode = "shared"`.
 
    Static assets carry no data and are served without a session.
-4. **Who may call what.** Until the role table lands, a signed-in user who is
-   not an admin may call only `GET /api/ping`, `GET /api/auth/me`,
-   `POST /api/auth/logout` and `POST /api/account/*`; everything else, unknown
-   paths included, answers `403 forbidden` with `details: { "reason": "role",
-   "required": "admin" }`. The local owner — a local-mode token session, or the
-   desktop shell — may call everything.
+4. **Role.** Every route has a minimum role, listed under [Roles](#roles). A
+   signed-in user below it gets `403 forbidden` with `details: { "reason":
+   "role", "required": "<role>" }`. The local owner — a local-mode token
+   session, or the desktop shell — passes every listed route.
 
 The token is never written to disk and never appears in a response body. The
 database password is likewise runtime-only.
@@ -128,7 +126,174 @@ serves it over a custom URI scheme registered inside its own process, which
 nothing else on the machine can address. The absence is structural rather than
 conditional: the layer is not attached, so there is no flag that could be set
 wrongly. Every desktop request runs as the local owner, so `GET /api/auth/me`
-answers `local` there whatever the books hold.
+answers `local` there whatever the books hold. Both routers carry the role
+guard.
+
+### Roles
+
+| Role | Can |
+|---|---|
+| `admin` | Everything: users, the books password, the bank-sync connection, the data folder, app settings, the letterhead (name, address, phone, logo, payment instructions and the default email greetings), countersigning documents, and everything a bookkeeper can do |
+| `bookkeeper` | All bookkeeping: imports and bank sync, categorizing, review, reconciling, rules, accounts and categories, clients, invoices (sending, recording payments, the reminders switch) and reports and exports. Documents: file, edit, revise, send, record responses, sync, republish the signing record and withdraw. Not countersigning, which signs for the business |
+| `read_only` | `GET` only: the dashboard, register, reports, exports, lists, bank-sync links, invoice and document detail and previews |
+
+The order is `read_only < bookkeeper < admin`. The local owner passes every
+check. The role is read from the user row on every request, so a role change
+or a disable takes effect on the user's next request without a new sign-in.
+
+- **Deny by default.** A request is judged by its method and the route
+  template it matched. A route with no entry below is `403 forbidden` with
+  `details.reason = "no_role_entry"`, for every caller, the local owner
+  included; so is a method a listed path does not serve. `HEAD` is judged as
+  `GET`. A path that matches no route reaches the `404` fallback, which needs
+  only a session.
+- **Read-only is `GET` only**, and `GET` never changes the books. The one
+  `GET` above read-only is `GET /api/users`, which lists every user's email.
+  The `POST`s any signed-in user may make are their own sign-out and the
+  `/api/account/*` routes.
+- **On a shared server**, `GET /api/status` answers `dataDir` and
+  `dataDirDisplay` as `null` to anyone below admin, and `POST
+  /api/imports/confirm` and `POST /api/sync/run` name their `snapshot`
+  relative to the data folder (`snapshots/…`) rather than as a full path.
+  An error answered to anyone below admin names a file under the data
+  folder relative to it (`templates/invoice.html`) and one under the
+  configuration folder relative to that (`settings.json`).
+
+| Method | Route | Minimum role |
+|---|---|---|
+| POST | `/api/auth/login` | pre-auth |
+| POST | `/api/auth/logout` | read-only |
+| GET | `/api/auth/me` | read-only |
+| POST | `/api/account/password` | read-only |
+| POST | `/api/account/totp/setup` | read-only |
+| POST | `/api/account/totp/confirm` | read-only |
+| POST | `/api/account/totp/remove` | read-only |
+| GET | `/api/ping` | read-only |
+| GET | `/api/status` | read-only |
+| POST | `/api/unlock` | admin |
+| POST | `/api/setup` | admin |
+| GET | `/api/users` | admin |
+| POST | `/api/users` | admin |
+| PATCH | `/api/users/{id}` | admin |
+| POST | `/api/users/{id}/disable` | admin |
+| POST | `/api/users/{id}/enable` | admin |
+| POST | `/api/users/{id}/reset-password` | admin |
+| DELETE | `/api/users/{id}/sessions` | admin |
+| DELETE | `/api/users/{id}/totp` | admin |
+| GET | `/api/settings/app` | read-only |
+| PUT | `/api/settings/app` | admin |
+| GET | `/api/settings/company` | read-only |
+| PUT | `/api/settings/company` | admin |
+| POST | `/api/settings/data-dir` | admin |
+| POST | `/api/settings/password/set` | admin |
+| POST | `/api/settings/password/change` | admin |
+| POST | `/api/settings/password/remove` | admin |
+| GET | `/api/reports/pnl` | read-only |
+| GET | `/api/reports/expenses` | read-only |
+| GET | `/api/reports/tax` | read-only |
+| GET | `/api/reports/cashflow` | read-only |
+| GET | `/api/reports/balance` | read-only |
+| GET | `/api/reports/flagged` | read-only |
+| GET | `/api/reports/register` | read-only |
+| GET | `/api/reports/k1` | read-only |
+| GET | `/api/exports/pnl` | read-only |
+| GET | `/api/exports/expenses` | read-only |
+| GET | `/api/exports/tax` | read-only |
+| GET | `/api/exports/cashflow` | read-only |
+| GET | `/api/exports/balance` | read-only |
+| GET | `/api/exports/flagged` | read-only |
+| GET | `/api/exports/register` | read-only |
+| GET | `/api/exports/k1` | read-only |
+| GET | `/api/accounts` | read-only |
+| POST | `/api/accounts` | bookkeeper |
+| PATCH | `/api/accounts/{id}` | bookkeeper |
+| DELETE | `/api/accounts/{id}` | bookkeeper |
+| GET | `/api/categories` | read-only |
+| POST | `/api/categories` | bookkeeper |
+| PATCH | `/api/categories/{id}` | bookkeeper |
+| DELETE | `/api/categories/{id}` | bookkeeper |
+| GET | `/api/rules` | read-only |
+| POST | `/api/rules` | bookkeeper |
+| POST | `/api/rules/test` | bookkeeper |
+| PATCH | `/api/rules/{id}` | bookkeeper |
+| DELETE | `/api/rules/{id}` | bookkeeper |
+| GET | `/api/imports` | read-only |
+| GET | `/api/imports/formats` | read-only |
+| GET | `/api/imports/{id}/rejects` | read-only |
+| GET | `/api/csv-profiles` | read-only |
+| POST | `/api/imports/upload` | bookkeeper |
+| POST | `/api/imports/preview` | bookkeeper |
+| POST | `/api/imports/confirm` | bookkeeper |
+| DELETE | `/api/imports/{id}` | bookkeeper |
+| GET | `/api/sync` | read-only |
+| POST | `/api/sync/setup` | admin |
+| POST | `/api/sync/accounts/refresh` | bookkeeper |
+| PUT | `/api/sync/accounts/map` | bookkeeper |
+| POST | `/api/sync/run` | bookkeeper |
+| PATCH | `/api/transactions/{id}` | bookkeeper |
+| POST | `/api/categorize` | bookkeeper |
+| GET | `/api/review/queue` | read-only |
+| GET | `/api/review/{id}` | read-only |
+| POST | `/api/review/{id}/apply` | bookkeeper |
+| POST | `/api/review/{id}/undo` | bookkeeper |
+| POST | `/api/reconcile` | bookkeeper |
+| GET | `/api/reconciliations` | read-only |
+| GET | `/api/clients` | read-only |
+| GET | `/api/clients/{id}` | read-only |
+| POST | `/api/clients` | bookkeeper |
+| PATCH | `/api/clients/{id}` | bookkeeper |
+| DELETE | `/api/clients/{id}` | bookkeeper |
+| POST | `/api/clients/{id}/archive` | bookkeeper |
+| POST | `/api/clients/{id}/unarchive` | bookkeeper |
+| GET | `/api/invoices` | read-only |
+| GET | `/api/invoices/aging` | read-only |
+| GET | `/api/invoices/next-number` | read-only |
+| GET | `/api/invoices/{number}` | read-only |
+| GET | `/api/invoices/{number}/preview` | read-only |
+| GET | `/api/invoices/{number}/preview.pdf` | read-only |
+| POST | `/api/invoices` | bookkeeper |
+| PATCH | `/api/invoices/{number}` | bookkeeper |
+| DELETE | `/api/invoices/{number}` | bookkeeper |
+| POST | `/api/invoices/{number}/send` | bookkeeper |
+| POST | `/api/invoices/{number}/email-preview` | bookkeeper |
+| POST | `/api/invoices/{number}/duplicate` | bookkeeper |
+| POST | `/api/invoices/{number}/void` | bookkeeper |
+| POST | `/api/invoices/{number}/pay` | bookkeeper |
+| PUT | `/api/invoices/{number}/reminders` | bookkeeper |
+| POST | `/api/invoices/sync` | bookkeeper |
+| GET | `/api/documents` | read-only |
+| GET | `/api/documents/{id}` | read-only |
+| GET | `/api/documents/{id}/preview` | read-only |
+| GET | `/api/documents/{id}/preview.pdf` | read-only |
+| GET | `/api/documents/{id}/signing-record.pdf` | read-only |
+| GET | `/api/documents/{id}/executed.pdf` | read-only |
+| GET | `/api/document-kinds` | read-only |
+| POST | `/api/documents` | bookkeeper |
+| PATCH | `/api/documents/{id}` | bookkeeper |
+| POST | `/api/documents/sync` | bookkeeper |
+| POST | `/api/documents/{id}/send` | bookkeeper |
+| POST | `/api/documents/{id}/email-preview` | bookkeeper |
+| POST | `/api/documents/{id}/accept` | bookkeeper |
+| POST | `/api/documents/{id}/request-changes` | bookkeeper |
+| POST | `/api/documents/{id}/decline` | bookkeeper |
+| POST | `/api/documents/{id}/countersign` | admin |
+| POST | `/api/documents/{id}/withdraw` | bookkeeper |
+| POST | `/api/documents/{id}/revise` | bookkeeper |
+| POST | `/api/documents/{id}/signing-record` | bookkeeper |
+| POST | `/api/document-kinds/{id}/reactivate` | bookkeeper |
+
+### Shared-mode refusals
+
+A shared server refuses the operations that would swap or re-key its books
+under it, for every role, before reading the body:
+
+| Route | In shared mode |
+|---|---|
+| `POST /api/settings/data-dir` | `409 conflict`, `details.reason = "shared_mode"`. Change the folder on the server with `nigel load`, then restart `nigel serve` |
+| `POST /api/settings/password/{set,change,remove}` | `409 conflict`, `details.reason = "shared_mode"`. Use `nigel password` on the server, then update the credential `nigel serve` unlocks with |
+| `POST /api/unlock` | Not reachable: a shared server is unlocked. Admin-only for the desktop and a local server |
+
+So no shared-mode screen ever asks for or changes the books password.
 
 ### Sessions
 
@@ -149,9 +314,7 @@ SameSite=Strict; Path=/; Max-Age=<seconds>`, with `; Secure` when the request's
 - While the user's `mustChangePassword` is set, the session may call only
   `GET /api/auth/me`, `GET /api/status`, `GET /api/ping`,
   `POST /api/account/password` and `POST /api/auth/logout`; everything else is
-  `403 password_change_required`. [Who may call what](#security-model) narrows
-  this further: until roles land, a non-admin gets `403` with `details.reason =
-  "role"` on `GET /api/status`.
+  `403 password_change_required`.
 - Changing a password ends the user's other sessions and keeps the current one.
 
 ### CSRF
@@ -225,10 +388,12 @@ every client shares the proxy's bucket.
 Sign-in events go to stderr, one line each, for the journal:
 
 ```
-auth event=login_failed email="nobody@example.com" user=- ip=203.0.113.9 session=- reason=credentials
+auth event=login_failed email="nobody@example.com" user=- ip=203.0.113.9 session=- reason=credentials by=-
 ```
 
-Absent fields are `-`. The email is cut to 254 characters and quoted with
+Absent fields are `-`. On a line about an admin's action, `email` and `user`
+name the user acted on, `session` is the admin's session, and `by` is the
+admin's user id, or `local` for the local owner. The email is cut to 254 characters and quoted with
 escapes, so a typed email cannot start a second line, and no line can hold a
 password, code or token. `ip` is the full address for a resolved client, or
 `invalid-forwarded`. `event` is one of:
@@ -246,6 +411,13 @@ password, code or token. `ip` is the full address for a resolved client, or
 | `totp_unavailable` | The secret could not be opened with this machine's `server.key` | |
 | `shared_mode_began` | The server entered shared mode | |
 | `limiter_full` | A limiter table is full of lockouts | `account`, `ip` |
+| `user_added` | `POST /api/users` | |
+| `user_role_changed` | `PATCH /api/users/{id}` changed the role | |
+| `user_renamed` | `PATCH /api/users/{id}` changed the name | |
+| `user_disabled`, `user_enabled` | `POST /api/users/{id}/disable`, `/enable` | |
+| `user_password_reset` | `POST /api/users/{id}/reset-password` | |
+| `user_sessions_ended` | `DELETE /api/users/{id}/sessions` | |
+| `user_totp_removed` | `DELETE /api/users/{id}/totp` | |
 
 ## Locked state
 
@@ -294,9 +466,9 @@ structured context to give:
 | `password_change_required` | 403 | This session's user must change a temporary password first |
 | `too_many_attempts` | 429 | Login rate limit; `details.retryAfterMs` says how long |
 | `busy` | 503 | No password-verification slot came free within 2 seconds; retry after `details.retryAfterMs` |
-| `forbidden` | 403 | Host/Origin check failed, a cookie write without `Origin` (`details.reason = "origin_required"`), or the role check (`details.reason = "role"`, `details.required`) |
+| `forbidden` | 403 | Host/Origin check failed, a cookie write without `Origin` (`details.reason = "origin_required"`), the role check (`details.reason = "role"`, `details.required`), or a route with no role (`details.reason = "no_role_entry"`) |
 | `not_found` | 404 | No such route or record |
-| `conflict` | 409 | A guardrail blocked the change; `details` carries a reason code, including `local_mode` |
+| `conflict` | 409 | A guardrail blocked the change; `details` carries a reason code, including `local_mode`, `shared_mode`, `last_admin`, `self` and `duplicate_email` |
 | `payload_too_large` | 413 | An upload exceeded the size limit |
 | `locked` | 423 | The database is encrypted and not yet unlocked |
 | `internal` | 500 | Unexpected server-side failure |
@@ -368,6 +540,7 @@ a key, and `locked` whether this process still lacks that key. `companyName` is
 `dataDir` names the directory of the database the server actually opened;
 `dataDirDisplay` is the same path with the home directory written as `~`, for
 showing to a person, and is the full path when the directory is outside home.
+On a shared server both are `null` for anyone below admin.
 `mode` is `local` or `shared` (see [Modes](#modes)); a desktop shell always
 reports `local`. `profile` is `business` or `personal` — which chart of accounts the database
 was created with (`nigel init --profile`). The SPA hides the K-1 worksheet
@@ -604,6 +777,62 @@ again later." Like sign-in, a route that checks the current password answers
 `503 busy` when no password-verification slot comes free within 2 seconds. The
 `setup` response holds the secret, so the server clears its own copies as soon
 as it can; the response body itself cannot be erased from memory by the server.
+
+### Users
+
+Admin-only. They work only on books that already have users; on books with
+none every route is `409 local_mode`, because the first user is added on the
+server with `nigel user add`. Bodies are capped at 8 KiB and unknown fields are
+refused.
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/users` | — | `[UserRow]`, oldest first |
+| `POST /api/users` | `email`, `displayName`, `role` | `201 { "user": UserRow, "temporaryPassword" }` |
+| `PATCH /api/users/{id}` | `role?`, `displayName?` | `{ "user": UserRow }` |
+| `POST /api/users/{id}/disable` | — | `{ "user": UserRow }`; ends all their sessions |
+| `POST /api/users/{id}/enable` | — | `{ "user": UserRow }` |
+| `POST /api/users/{id}/reset-password` | — | `{ "temporaryPassword" }`; sets `mustChangePassword` and ends all their sessions |
+| `DELETE /api/users/{id}/sessions` | — | `{ "ended": n }`: sign out everywhere |
+| `DELETE /api/users/{id}/totp` | — | `{ "user": UserRow }`; removes their two-step verification |
+
+```json
+{
+  "id": 2,
+  "email": "sam@example.com",
+  "displayName": "Sam Example",
+  "role": "bookkeeper",
+  "totpEnabled": false,
+  "mustChangePassword": true,
+  "disabled": false,
+  "createdAt": "2026-12-09T17:00:00Z",
+  "lastSeenAt": null,
+  "activeSessions": 0
+}
+```
+
+`role` is `admin`, `bookkeeper` or `read_only`. A new user and a reset user
+sign in with the temporary password and must choose their own before anything
+else. The temporary password appears in that one answer and in no log line.
+Disabling a disabled user and enabling an enabled one succeed unchanged.
+
+An admin cannot act on themselves here, except to end their own sessions:
+changing their own role (the same role is a no-op), disabling themselves,
+resetting their own password and removing their own two-step are `409 self`.
+The last two would let a session alone replace a password or second factor
+without the current one `/api/account/*` asks for. Ending their own sessions
+ends the current one too; for a cookie session the answer clears the cookie.
+
+`details.reason` on a refusal:
+
+| Status | `reason` | When |
+|---|---|---|
+| 400 | `empty_patch` | `PATCH` with neither field |
+| 404 | `user` | No user has that id |
+| 409 | `duplicate_email` | Another user has that email |
+| 409 | `last_admin` | The change would leave no enabled admin |
+| 409 | `self` | The admin named themselves (above) |
+| 409 | `local_mode` | The books have no users |
 
 ## Reading data
 
@@ -2176,6 +2405,9 @@ cause is fixed.
 }
 ```
 
+On a shared server, a caller below admin gets `snapshot` relative to the data
+folder (`snapshots/pre-import-….db`).
+
 `importId` addresses the new batch — it is what `DELETE /api/imports/:id` undoes
 and what the review screen filters by. `stillFlagged` counts the whole ledger,
 not just this import.
@@ -2480,7 +2712,9 @@ The other five could:
 
 The web side of `nigel sync`: connect a [SimpleFIN Bridge](importers.md#simplefin-bridge),
 link its accounts to Nigel accounts, and pull their transactions. Every route is
-behind the locked guard and needs an admin.
+behind the locked guard. Linking accounts, refreshing and running a sync need
+a bookkeeper; connecting the bridge (`setup`), which stores a credential, needs
+an admin; `GET /api/sync` is open to every role.
 
 | Route | Method | Body | Response |
 |---|---|---|---|
@@ -2594,7 +2828,8 @@ transaction.
 `DELETE /api/imports/:id` undoes — and `null` for a dry run or an account with
 nothing new. `balance` is what the bank reported, or `null`. `categorized` and
 `stillFlagged` are `null` unless the sync imported something; `stillFlagged`
-counts the whole ledger. `snapshot` is `null` when none was taken.
+counts the whole ledger. `snapshot` is `null` when none was taken, and on a
+shared server is relative to the data folder for a caller below admin.
 
 Not set up is `400`; no linked account is `400` with
 `details.reason = "nothing_linked"`; a `since` that is not `YYYY-MM-DD` is `400`.

@@ -44,6 +44,12 @@ describe('what the palette lists', () => {
     );
   });
 
+  it('names no folder when the server does not say where the books live', () => {
+    const [book] = paletteBooks({ ...UNLOCKED_STATUS, dataDir: null, dataDirDisplay: null }, 'Acme');
+    expect(book.path).toBe('');
+    expect(book.id).toBe('Acme');
+  });
+
   it('has no book before status arrives', () => {
     expect(paletteBooks(null, 'Nigel')).toEqual([]);
   });
