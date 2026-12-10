@@ -4,8 +4,8 @@ Nigel's code is MIT licensed. You may build it, change it, redistribute it, host
 it. This policy is not about the code. It is about the name and the icon, which the MIT
 license does not cover.
 
-"Nigel", "Nigel Cloud" and the Nigel icon are trademarks of Raygun Design, LLC ("Raygun").
-They identify the software published from this repository and the services Raygun runs. The
+"Nigel", "Nigel Cloud" and the Nigel icon are trademarks of Raygun Design, LLC ("Raygun")
+for bookkeeping and invoicing software and related services. They identify the software published from this repository and the services Raygun runs. The
 aim of this policy is simple: when someone sees the name, they should know who made the
 thing in front of them and who is running it.
 
