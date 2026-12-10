@@ -601,7 +601,8 @@ POST   /api/document-kinds/{id}/reactivate             bookkeeper
 
     /// `role_guard` is a `route_layer`, which reaches only the routes added
     /// before it: nothing may be routed, merged or nested onto `api_router`
-    /// after it, nor onto `/api` from outside it.
+    /// after it, nor onto `/api` from outside it: `server/mod.rs` merges no
+    /// router at all, since a merged router's `/api` routes would skip it.
     #[test]
     fn nothing_is_routed_after_the_role_guard() {
         let (_, mod_rs) = route_sources()
@@ -629,6 +630,7 @@ POST   /api/document-kinds/{id}/reactivate             bookkeeper
         let server = include_str!("mod.rs");
         for call in [
             ".route(\"/api",
+            ".merge(",
             ".nest_service(\"/api",
             ".route_service(\"/api",
         ] {

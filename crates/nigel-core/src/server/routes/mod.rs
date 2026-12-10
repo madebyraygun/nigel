@@ -59,15 +59,16 @@ pub fn api_router(state: &AppState) -> Router<AppState> {
         ))
 }
 
-/// The most of an error body [`hide_paths_in_errors`] reads; a larger one
-/// passes through untouched.
+/// The most of an error body [`hide_paths_in_errors`] reads; a larger one is
+/// answered as a generic error with the same status, since it cannot be
+/// checked for paths.
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
 
 /// On a shared server, an error answered to anyone below admin names no
 /// absolute path: a path under the data folder is given relative to it, as
 /// [`shown_path`] does, and one under the configuration folder relative to
 /// that, so a template or settings.json error still says which file.
-async fn hide_paths_in_errors(
+pub(in crate::server) async fn hide_paths_in_errors(
     axum::extract::State(state): axum::extract::State<AppState>,
     request: axum::extract::Request,
     next: middleware::Next,
@@ -85,9 +86,7 @@ async fn hide_paths_in_errors(
     }
     let (mut parts, body) = response.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, ERROR_BODY_LIMIT).await else {
-        return axum::response::IntoResponse::into_response(ApiError::internal(
-            "The error could not be read.",
-        ));
+        return generic_error(parts.status);
     };
     let Ok(mut json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return axum::response::Response::from_parts(parts, axum::body::Body::from(bytes));
@@ -100,6 +99,32 @@ async fn hide_paths_in_errors(
     relative_paths_in(&mut json, &dirs);
     parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     axum::response::Response::from_parts(parts, axum::body::Body::from(json.to_string()))
+}
+
+/// An error envelope with `status` and the code that goes with it, saying
+/// nothing more.
+fn generic_error(status: axum::http::StatusCode) -> axum::response::Response {
+    use super::error::ApiErrorCode as Code;
+    use axum::http::StatusCode as S;
+    let code = match status {
+        S::BAD_REQUEST => Code::BadRequest,
+        S::UNAUTHORIZED => Code::Unauthorized,
+        S::FORBIDDEN => Code::Forbidden,
+        S::NOT_FOUND => Code::NotFound,
+        S::CONFLICT => Code::Conflict,
+        S::PAYLOAD_TOO_LARGE => Code::PayloadTooLarge,
+        S::LOCKED => Code::Locked,
+        S::NOT_IMPLEMENTED => Code::FeatureDisabled,
+        S::BAD_GATEWAY => Code::UpstreamFailed,
+        s if s.is_client_error() => Code::BadRequest,
+        _ => Code::Internal,
+    };
+    let mut response = axum::response::IntoResponse::into_response(ApiError::new(
+        code,
+        "The request could not be completed.",
+    ));
+    *response.status_mut() = status;
+    response
 }
 
 /// Every string in `value` with each of `dirs` dropped from the front of the

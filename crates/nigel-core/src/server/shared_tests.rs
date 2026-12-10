@@ -2744,3 +2744,34 @@ async fn an_unreadable_settings_file_is_named_without_its_folder_below_admin() {
     }
     crate::settings::assert_settings_untouched(&bytes);
 }
+
+/// An error body too large to check for paths is not passed on: below admin
+/// it becomes a generic error with the same status.
+#[tokio::test]
+async fn an_error_too_large_to_check_is_answered_generically_with_its_status() {
+    let (_dir, db_path, _ids) = matrix_books();
+    let (_app, state) = served_app(&db_path, public_config());
+    let leaked = db_path.parent().unwrap().display().to_string();
+    let big = format!("{leaked} {}", "x".repeat(100 * 1024));
+    let app = axum::Router::new()
+        .route(
+            "/big",
+            axum::routing::get(move || {
+                let big = big.clone();
+                async move { (StatusCode::CONFLICT, big) }
+            }),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            super::routes::hide_paths_in_errors,
+        ))
+        .with_state(state);
+    let response = app
+        .oneshot(Request::builder().uri("/big").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let json = json_body(response).await;
+    assert_eq!(json["error"]["code"], "conflict", "{json}");
+    assert!(!json.to_string().contains(&leaked), "{json}");
+}
