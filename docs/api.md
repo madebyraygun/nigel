@@ -134,7 +134,7 @@ guard.
 | Role | Can |
 |---|---|
 | `admin` | Everything: users, the books password, the bank-sync connection, the data folder, app settings, the letterhead (name, address, phone, logo, payment instructions, the default email greetings and the email sign-off), countersigning documents, and everything a bookkeeper can do |
-| `bookkeeper` | All bookkeeping: imports and bank sync, categorizing, review, reconciling, rules, accounts and categories, clients, invoices (sending, recording payments, the reminders switch) and reports and exports. Documents: file, edit, revise, send, record responses, sync, republish the signing record and withdraw. Not countersigning, which signs for the business |
+| `bookkeeper` | All bookkeeping: imports and bank sync, categorizing, review, reconciling, rules, accounts and categories, clients, invoices (sending, recording payments, the reminders switch) and reports and exports. Documents: file, edit, replace a draft's PDF, revise, send, record responses, sync, republish the signing record and withdraw. Not countersigning, which signs for the business |
 | `read_only` | `GET` only: the dashboard, register, reports, exports, lists, bank-sync links, invoice and document detail and previews |
 
 The order is `read_only < bookkeeper < admin`. The local owner passes every
@@ -279,6 +279,7 @@ or a disable takes effect on the user's next request without a new sign-in.
 | POST | `/api/documents/{id}/countersign` | admin |
 | POST | `/api/documents/{id}/withdraw` | bookkeeper |
 | POST | `/api/documents/{id}/revise` | bookkeeper |
+| POST | `/api/documents/{id}/replace` | bookkeeper |
 | POST | `/api/documents/{id}/signing-record` | bookkeeper |
 | POST | `/api/document-kinds/{id}/reactivate` | bookkeeper |
 
@@ -1268,7 +1269,7 @@ client's name, every version, and what may be done to it next:
       "changeRequests": [],
       "fileMissing": false }
   ],
-  "canEdit": false, "canSend": false, "canRevise": true, "canAccept": true,
+  "canEdit": false, "canReplace": false, "canSend": false, "canRevise": true, "canAccept": true,
   "canRequestChanges": true, "canDecline": true, "canCountersign": false,
   "canWithdraw": true, "canRepublishSigningRecord": false
 }
@@ -1306,13 +1307,13 @@ metadata. `checksum` always carries the `sha256:` prefix.
   like every other route.
 - **The `can*` flags are the guards, called.** Each is `guards::can(status,
   action)`, the table the data layer enforces, so a flag cannot disagree with
-  the `409` it predicts. `canSend` and `canRevise` also require the client not
+  the `409` it predicts. `canReplace`, `canSend` and `canRevise` also require the client not
   to be archived, because the data-layer functions behind them refuse an
   archived client. A client must not re-derive any of them from `status`.
 
 | Flag | From status |
 |---|---|
-| `canEdit`, `canSend` | `draft` |
+| `canEdit`, `canReplace`, `canSend` | `draft` |
 | `canRevise`, `canAccept`, `canDecline` | `sent`, `changes_requested` |
 | `canRequestChanges` | `sent` |
 | `canCountersign` | `accepted` |
@@ -1412,6 +1413,7 @@ refused with `423 locked` until an encrypted database is unlocked. Three are
 | `/api/invoices/sync` | `POST` | — | `SyncResult` |
 | `/api/documents` | `POST` | multipart: `clientId`, `kind`, `title`, `file` | `DocumentDetail` (`201`) |
 | `/api/documents/:id` | `PATCH` | `title?`, `kind?` | `DocumentDetail` |
+| `/api/documents/:id/replace` | `POST` | multipart: `file` | `DocumentDetail` |
 | `/api/documents/:id/revise` | `POST` | multipart: `file` | `DocumentActionResult` |
 | `/api/documents/:id/send` | `POST` | `confirm` (must be `true`), `signer?`, `collaborators?`, `cc?`, `greeting?` | `DocumentSendResult` |
 | `/api/documents/:id/email-preview` | `POST` | `signer?`, `collaborators?`, `cc?`, `greeting?` | `EmailPreview` |
@@ -2062,11 +2064,12 @@ Every route here is guarded by the status table the `can*` flags report (see
 action is `409` with the reason in [Conflict reasons](#conflict-reasons) and
 changes nothing. An unknown document id is `404` `document_not_found`.
 
-#### Filing and revising
+#### Filing, replacing and revising
 
-`POST /api/documents` and `POST /api/documents/{id}/revise` take
-`multipart/form-data`. Filing needs the text fields `clientId`, `kind` and
-`title` and a file field named `file`; revising needs the file alone. The file
+`POST /api/documents`, `POST /api/documents/{id}/replace` and
+`POST /api/documents/{id}/revise` take `multipart/form-data`. Filing needs the
+text fields `clientId`, `kind` and `title` and a file field named `file`;
+replacing and revising need the file alone. The file
 goes through the same uploads spool a statement does — its name is reduced to
 safe characters, it is parked owner-only on disk, read back, handed to the data
 layer and removed whatever the outcome — with these differences:
@@ -2083,6 +2086,20 @@ version's `checksum`. The same PDF filed twice for one client is `409`
 withdrawn or declined; an archived client is
 `409` `client_archived`, and a `kind` that is not an active kind is `409`
 `kind_inactive`. A `title` is 1 to 200 characters.
+
+Replacing swaps the PDF of a `draft`'s latest version — a newly filed document
+or an unsent revision — and answers its `DocumentDetail`. The version keeps its
+number; its `checksum` becomes the new file's, and the client, kind and title
+are untouched. It makes the same checks as filing: an archived client is `409`
+`client_archived`, and a PDF already filed for the client on another live
+document is `409` `duplicate_document`. It is refused with `409`
+`unchanged_pdf` when the PDF is identical to the current file or an earlier
+version, `409` `version_sent` naming the sent version and pointing to revise
+when the latest version has been sent, and `409` `send_in_progress` while a send
+of the version is under way. A refused replace leaves the old file and its
+checksum as they were. Nothing else holds an unsent version's file — responses,
+published pages and executed copies belong to sent versions — so the old file is
+not kept.
 
 Revising adds the next version as a draft, refused with `409`
 `unchanged_revision` when the PDF is identical to an earlier version of the same
@@ -2485,16 +2502,19 @@ its own words instead of parsing ours:
 | `document_wrong_state` | `step` (on send) | A document action the status table does not allow from the current status |
 | `document_terminal` | `step` (on send) | Any action on a `withdrawn`, `executed` or `declined` document |
 | `document_accepted` | `step` (on send) | Any action but countersigning on an `accepted` document |
-| `client_archived` | `step` (on send) | Filing, revising or sending a document for an archived client |
-| `duplicate_document` | — | Filing a PDF already filed for that client on a document that is not withdrawn or declined |
+| `client_archived` | `step` (on send) | Filing, replacing, revising or sending a document for an archived client |
+| `duplicate_document` | — | Filing, or replacing a draft's PDF with, a PDF already filed for that client on a document that is not withdrawn or declined |
 | `file_changed` | `step` (on send) | A stored PDF whose bytes no longer match its recorded checksum |
 | `document_not_executed` | — | Asking for, or republishing, the signing record of a document that is not executed |
 | `kind_inactive` | — | Filing or changing a draft to a kind that is no longer in use |
 | `already_active` | — | Reactivating a document kind that is already active |
 | `unchanged_revision` | — | Revising with a PDF identical to an earlier version |
+| `unchanged_pdf` | — | Replacing a draft's PDF with the file it already has or one identical to an earlier version |
+| `send_in_progress` | — | Replacing a draft's PDF while a send of that version is under way |
+| `document_changed` | — | Replacing a draft's PDF when its version changed during the replace |
 | `signer_count` | `step` | Sending to anything but exactly one signer |
 | `signer_name_required` | `step` | Sending to a signer with no name to type when accepting |
-| `version_sent` | `step` (on send) | Freezing recipients on, or unfreezing, a version that is already sent or superseded |
+| `version_sent` | `step` (on send) | Freezing recipients on, or unfreezing, a version that is already sent or superseded; replacing the PDF of a document whose latest version is sent |
 | `invalid_public_base_url` | `step` | Sending an invoice or a document when the public or documents base URL cannot produce a working link |
 | `not_deletable` | — | Deleting an invoice that has been sent, paid or voided |
 | `from_schedule` | — | Deleting an invoice a recurring schedule generated |

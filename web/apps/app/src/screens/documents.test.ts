@@ -545,6 +545,7 @@ describe('nigel-documents-screen', () => {
         documentDetail({
           status: 'sent',
           canEdit: false,
+          canReplace: false,
           canSend: false,
           canRevise: false,
           canAccept: false,
@@ -562,7 +563,7 @@ describe('nigel-documents-screen', () => {
     resetAppStore();
 
     const draft = await mount('id=12', withDetail(documentDetail()));
-    expect(actions(draft.el)).toEqual(['send', 'edit', 'withdraw']);
+    expect(actions(draft.el)).toEqual(['send', 'edit', 'replace', 'withdraw']);
 
     document.body.innerHTML = '';
     resetAppStore();
@@ -998,6 +999,57 @@ describe('nigel-documents-screen', () => {
     expect(actions(el)).toEqual([]);
   });
 
+  it('replace PDF asks for a file, confirms, and keeps the version', async () => {
+    const fake = withDetail(documentDetail({ status: 'draft', ...documentFlags('draft') }));
+    const { el } = await mount('id=12', fake);
+    const before = find<WcDocumentTimeline>(el, 'wc-document-timeline').versions;
+
+    find(el, '[data-action="replace"]').click();
+    await settle(el);
+    find(el, 'wc-manager-dialog').dispatchEvent(new CustomEvent('nc-manager-save'));
+    await settle(el);
+    expect(find<HTMLElement & { error: string }>(el, 'wc-manager-dialog').error).toBe(
+      'Choose the new PDF.',
+    );
+
+    find(el, 'wc-manager-dialog wc-dropzone').dispatchEvent(
+      new CustomEvent('nc-file-select', {
+        detail: { file: new File(['%PDF-1.7'], 'corrected.pdf', { type: 'application/pdf' }) },
+      }),
+    );
+    await settle(el);
+    await answerConfirm(true);
+    find(el, 'wc-manager-dialog').dispatchEvent(new CustomEvent('nc-manager-save'));
+    await settle(el);
+
+    expect(fake.calls).toContain('replaceDocumentPdf:12:corrected.pdf');
+    const after = find<WcDocumentTimeline>(el, 'wc-document-timeline').versions;
+    expect(after.map((v) => v.number)).toEqual(before.map((v) => v.number));
+    expect(after[after.length - 1].checksum).not.toBe(before[before.length - 1].checksum);
+  });
+
+  it('a replace refused because the version was sent says to revise', async () => {
+    const fake = withDetail(documentDetail({ status: 'draft', ...documentFlags('draft') }));
+    const { el } = await mount('id=12', fake);
+    fake.replaceDocumentPdfError = conflictError('version_sent');
+
+    find(el, '[data-action="replace"]').click();
+    await settle(el);
+    find(el, 'wc-manager-dialog wc-dropzone').dispatchEvent(
+      new CustomEvent('nc-file-select', {
+        detail: { file: new File(['%PDF-1.7'], 'late.pdf', { type: 'application/pdf' }) },
+      }),
+    );
+    await settle(el);
+    await answerConfirm(true);
+    find(el, 'wc-manager-dialog').dispatchEvent(new CustomEvent('nc-manager-save'));
+    await settle(el);
+
+    expect(find(el, '[data-action-error]').getAttribute('message')).toContain(
+      'Revise the document to change it.',
+    );
+  });
+
   it('accept collects the name and date, then confirms', async () => {
     const fake = withDetail(documentDetail({ status: 'sent', ...documentFlags('sent') }));
     const { el } = await mount('id=12', fake);
@@ -1212,7 +1264,7 @@ describe('nigel-documents-screen', () => {
       await open(el, 'id=700');
       expect(state(el)).toEqual({
         status: 'draft',
-        actions: ['edit', 'send', 'withdraw'],
+        actions: ['edit', 'replace', 'send', 'withdraw'],
         versions: 1,
       });
 
@@ -1281,7 +1333,23 @@ describe('nigel-documents-screen', () => {
       expect(fake.calls).toContain('reviseDocument:700:proposal-v2.pdf');
       expect(state(el)).toEqual({
         status: 'draft',
-        actions: ['edit', 'send', 'withdraw'],
+        actions: ['edit', 'replace', 'send', 'withdraw'],
+        versions: 2,
+      });
+
+      find(el, '[data-action="replace"]').click();
+      await settle(el);
+      find(el, 'wc-manager-dialog wc-dropzone').dispatchEvent(
+        new CustomEvent('nc-file-select', {
+          detail: { file: new File(['%PDF-1.7'], 'proposal-v2b.pdf', { type: 'application/pdf' }) },
+        }),
+      );
+      await settle(el);
+      await confirmDialogAction(el);
+      expect(fake.calls).toContain('replaceDocumentPdf:700:proposal-v2b.pdf');
+      expect(state(el)).toEqual({
+        status: 'draft',
+        actions: ['edit', 'replace', 'send', 'withdraw'],
         versions: 2,
       });
 

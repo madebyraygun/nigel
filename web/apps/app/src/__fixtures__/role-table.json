@@ -192,6 +192,11 @@
   {
     "method": "POST",
     "min": "bookkeeper",
+    "path": "/api/documents/{id}/replace"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
     "path": "/api/documents/{id}/request-changes"
   },
   {

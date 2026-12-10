@@ -68,10 +68,16 @@ function conflictSentence(details: ConflictDetails): string | null {
       return 'This PDF is already filed for this client.';
     case 'unchanged_revision':
       return 'This PDF is identical to the current version. A revision needs different content.';
+    case 'unchanged_pdf':
+      return 'This PDF is the one the draft already has, or matches an earlier version. Choose a different file.';
+    case 'send_in_progress':
+      return 'This draft is being sent right now. Try again once the send finishes.';
+    case 'document_changed':
+      return 'This document changed while its PDF was being replaced. The view has been refreshed.';
     case 'signer_count':
       return 'A document is sent to exactly one signer.';
     case 'version_sent':
-      return 'That version has already been sent, so its recipients are fixed.';
+      return 'That version has already been sent, so its PDF and recipients are fixed. Revise the document to change it.';
     case 'signer_name_required':
       return 'The signer needs a name, because accepting means typing it.';
     case 'kind_inactive':

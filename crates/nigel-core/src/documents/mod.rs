@@ -12,6 +12,7 @@ pub mod lifecycle;
 pub mod model;
 pub mod record;
 pub mod render;
+pub mod replace;
 pub mod send;
 pub mod signing_record;
 pub mod status;

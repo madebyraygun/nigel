@@ -59,6 +59,7 @@ function detail(versions: DocumentVersionDetail[]): DocumentDetail {
     clientName: 'Cedar Systems',
     versions,
     canEdit: false,
+    canReplace: false,
     canSend: false,
     canRevise: true,
     canAccept: true,

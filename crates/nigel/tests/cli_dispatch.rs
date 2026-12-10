@@ -4899,6 +4899,85 @@ fn document_revise_files_version_two() {
 }
 
 #[test]
+fn document_replace_swaps_a_drafts_pdf() {
+    let env = TestEnv::new();
+    filed_document(&env);
+    let before: String = env
+        .db()
+        .query_row(
+            "SELECT checksum FROM document_versions WHERE document_id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let pdf = write_pdf(&env, "corrected.pdf", "corrected");
+    env.cmd()
+        .args(["document", "replace", "1", "--file", pdf.to_str().unwrap()])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("Replaced the PDF of document #1")
+                .and(predicate::str::contains("version 1, draft")),
+        )
+        .stderr(predicate::str::is_empty());
+    let (count, after): (i64, String) = env
+        .db()
+        .query_row(
+            "SELECT COUNT(*), MAX(checksum) FROM document_versions WHERE document_id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+    assert_ne!(after, before);
+}
+
+#[test]
+fn document_replace_of_a_sent_document_points_to_revise_and_changes_nothing() {
+    let env = TestEnv::new();
+    filed_document(&env);
+    env.db()
+        .execute(
+            "UPDATE document_versions SET sent_at = '2026-10-05', client_name = 'Globex' WHERE document_id = 1",
+            [],
+        )
+        .unwrap();
+    let checksum = |env: &TestEnv| -> String {
+        env.db()
+            .query_row(
+                "SELECT checksum FROM document_versions WHERE document_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let before = checksum(&env);
+    let pdf = write_pdf(&env, "late.pdf", "late");
+    env.cmd()
+        .args(["document", "replace", "1", "--file", pdf.to_str().unwrap()])
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("Version 1 of document #1 was sent on 2026-10-05")
+                .and(predicate::str::contains("document revise")),
+        );
+    assert_eq!(checksum(&env), before);
+}
+
+#[test]
+fn document_replace_with_a_file_that_is_not_a_pdf_changes_nothing() {
+    let env = TestEnv::new();
+    filed_document(&env);
+    let bad = env.home.path().join("notes.pdf");
+    std::fs::write(&bad, b"<html>%PDF-1.7</html>").unwrap();
+    env.cmd()
+        .args(["document", "replace", "1", "--file", bad.to_str().unwrap()])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not a valid PDF"));
+}
+
+#[test]
 fn manual_accept_and_countersign_carry_a_document_to_executed() {
     let env = TestEnv::new();
     filed_document(&env);

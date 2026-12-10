@@ -830,6 +830,13 @@ pub enum DocumentCommands {
         #[arg(long = "no-message", conflicts_with = "message")]
         no_message: bool,
     },
+    /// Replace the PDF of a draft, keeping its client, kind and title. Once sent, use `revise`.
+    Replace {
+        id: i64,
+        /// Path to the new PDF
+        #[arg(long)]
+        file: std::path::PathBuf,
+    },
     /// Add a new version of the PDF as a draft: live pages show "being revised" until it is sent, then "superseded".
     Revise {
         id: i64,

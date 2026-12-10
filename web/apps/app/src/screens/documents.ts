@@ -60,7 +60,7 @@ import { EmailDraftController, reasonOf } from './email-draft.js';
 type View = 'list' | 'detail';
 
 /** The detail's dialogs that collect something before the confirmation. */
-type ActionDialog = 'edit' | 'revise' | 'accept' | 'requestChanges' | 'decline' | 'countersign';
+type ActionDialog = 'edit' | 'replace' | 'revise' | 'accept' | 'requestChanges' | 'decline' | 'countersign';
 
 const RECORDED_ASSENT =
   'A simple electronic signature with an audit trail: Nigel records the name, the date and the checksum of the version it binds to. It does not verify the signer’s identity and is not a qualified (eIDAS) signature.';
@@ -725,6 +725,8 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
     switch (dialog) {
       case 'edit':
         return this.fieldTitle.trim() === '' ? 'A document needs a title.' : null;
+      case 'replace':
+        return this.revision ? null : 'Choose the new PDF.';
       case 'revise':
         return this.revision ? null : 'Choose the revised PDF.';
       case 'accept':
@@ -752,8 +754,15 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
     const sent = latestSentVersion(detail)?.number;
     const version = sent === undefined ? 'the sent version' : `version ${sent}`;
     const on = this.fieldDate ? ` on ${this.fieldDate}` : '';
-    const next = Math.max(0, ...detail.versions.map((v) => v.number)) + 1;
+    const latest = Math.max(0, ...detail.versions.map((v) => v.number));
+    const next = latest + 1;
     switch (dialog) {
+      case 'replace':
+        return {
+          heading: `Replace the PDF of “${detail.title}”?`,
+          message: `${this.revision?.name ?? 'The new PDF'} replaces the PDF of version ${latest}. The client, kind and title stay as they are, and the old PDF is not kept.`,
+          confirmLabel: 'Replace PDF',
+        };
       case 'revise':
         return {
           heading: `Revise “${detail.title}”?`,
@@ -790,7 +799,7 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
 
   private actionCall(
     dialog: Exclude<ActionDialog, 'edit'>,
-  ): (id: number) => Promise<DocumentActionResult> {
+  ): (id: number) => Promise<DocumentDetail | DocumentActionResult> {
     const name = this.fieldName.trim();
     const note = this.fieldNote.trim();
     const date = this.fieldDate ? { date: this.fieldDate } : {};
@@ -798,6 +807,8 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
     const title = signerTitle ? { title: signerTitle } : {};
     const revision = this.revision;
     switch (dialog) {
+      case 'replace':
+        return (id) => this.client.replaceDocumentPdf(id, revision as File);
       case 'revise':
         return (id) => this.client.reviseDocument(id, revision as File);
       case 'accept':
@@ -1270,6 +1281,13 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
     if (detail.canEdit) {
       available.push({ action: 'edit', label: 'Edit…', run: () => this.openDialog('edit') });
     }
+    if (detail.canReplace) {
+      available.push({
+        action: 'replace',
+        label: 'Replace PDF…',
+        run: () => this.openDialog('replace'),
+      });
+    }
     if (detail.canRepublishSigningRecord) {
       available.push({
         action: 'republishSigningRecord',
@@ -1439,6 +1457,7 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
             ${kinds.map((kind) => html`<wa-option value=${kind}>${kind}</wa-option>`)}
           </wa-select>`;
       }
+      case 'replace':
       case 'revise':
         return html`<wc-dropzone
           accept=".pdf"
@@ -1469,6 +1488,7 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
 
     const labels: Record<ActionDialog, { heading: string; confirm: string }> = {
       edit: { heading: 'Edit the document', confirm: 'Save' },
+      replace: { heading: 'Replace the PDF', confirm: 'Replace…' },
       revise: { heading: 'Revise with a new PDF', confirm: 'Revise…' },
       accept: { heading: 'Record an acceptance', confirm: 'Record…' },
       requestChanges: { heading: 'Record a change request', confirm: 'Record…' },

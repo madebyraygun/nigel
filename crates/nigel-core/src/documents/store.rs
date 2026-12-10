@@ -97,8 +97,14 @@ fn clean_title(title: &str) -> Result<String> {
 }
 
 /// A withdrawn or declined document no longer holds its PDF, so a send to the
-/// wrong address can be withdrawn and the same file filed again.
-fn ensure_not_filed(conn: &Connection, client_id: i64, checksum: &str) -> Result<()> {
+/// wrong address can be withdrawn and the same file filed again. `except` is a
+/// document whose own versions do not count, the one taking the file.
+pub(crate) fn ensure_not_filed(
+    conn: &Connection,
+    client_id: i64,
+    checksum: &str,
+    except: Option<i64>,
+) -> Result<()> {
     let existing: Option<(i64, String, String)> = conn
         .query_row(
             "SELECT d.id, d.title, c.name
@@ -107,8 +113,9 @@ fn ensure_not_filed(conn: &Connection, client_id: i64, checksum: &str) -> Result
                JOIN clients c ON c.id = d.client_id
               WHERE d.client_id = ?1 AND v.checksum = ?2
                 AND d.withdrawn_at IS NULL AND d.declined_at IS NULL
+                AND (?3 IS NULL OR d.id <> ?3)
               ORDER BY d.id LIMIT 1",
-            params![client_id, checksum],
+            params![client_id, checksum, except],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
@@ -138,7 +145,7 @@ pub fn file_document(
     let checksum = checksum_of(pdf);
 
     let tx = conn.unchecked_transaction()?;
-    ensure_not_filed(&tx, new.client_id, &checksum)?;
+    ensure_not_filed(&tx, new.client_id, &checksum, None)?;
     tx.execute(
         "INSERT INTO documents (client_id, kind_id, title, token, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?5)",

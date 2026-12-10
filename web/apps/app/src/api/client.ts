@@ -679,6 +679,8 @@ export interface ApiClient {
   sendDocument(id: number, input: DocumentSendRequest): Promise<DocumentSendResult>;
   /** The emails a send to these recipients would deliver. Publishes and emails nothing. */
   documentEmailPreview(id: number, input: DocumentEmailPreviewRequest): Promise<EmailPreview>;
+  /** Swap the PDF of a draft's latest, unsent version. Sent as multipart. */
+  replaceDocumentPdf(id: number, file: File): Promise<DocumentDetail>;
   /** Add a new draft version from a PDF. Sent as multipart. */
   reviseDocument(id: number, file: File): Promise<DocumentActionResult>;
   acceptDocument(id: number, input: ManualAcceptRequest): Promise<DocumentActionResult>;
@@ -1225,6 +1227,12 @@ export class FetchApiClient implements ApiClient {
       ...recipients,
       ...greetingField({ greeting }),
     });
+  }
+
+  replaceDocumentPdf(id: number, file: File): Promise<DocumentDetail> {
+    const form = new FormData();
+    form.append('file', file);
+    return this.request<DocumentDetail>('POST', `/documents/${id}/replace`, form);
   }
 
   reviseDocument(id: number, file: File): Promise<DocumentActionResult> {
