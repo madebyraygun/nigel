@@ -2336,6 +2336,41 @@ async fn a_sign_in_with_no_verification_free_is_refused_busy_and_not_charged() {
     );
 }
 
+/// A login dropped while it waits for a verification slot (the client went
+/// away) was charged when it was admitted, and the charge stands: five
+/// dropped logins lock the account like five wrong passwords.
+#[tokio::test]
+async fn a_login_dropped_while_waiting_keeps_its_charge() {
+    let (_dir, db_path) = temp_db();
+    add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let (app, state) = served_app_waiting(&db_path, std::time::Duration::from_secs(30));
+
+    let held = hold_every_password_check(&state);
+    for _ in 0..super::ratelimit::ACCOUNT_FAILURES {
+        let login = app.clone().oneshot(login_request(
+            &login_body("pat@example.com", READY_PASSWORD),
+            Some(PUBLIC_URL),
+            PEER,
+        ));
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(300), login).await;
+        assert!(
+            waited.is_err(),
+            "the login answered while every slot was held"
+        );
+    }
+    drop(held);
+
+    let right = app
+        .oneshot(login_request(
+            &login_body("pat@example.com", READY_PASSWORD),
+            Some(PUBLIC_URL),
+            PEER,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(right.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
 #[tokio::test]
 async fn account_routes_with_no_verification_free_are_refused_busy_and_not_charged() {
     let (_dir, db_path) = temp_db();
