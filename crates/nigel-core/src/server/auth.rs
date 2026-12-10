@@ -445,10 +445,11 @@ async fn shared_session(state: AppState, mut req: Request, next: Next) -> Respon
     response
 }
 
-/// Renew a session whose request was accepted, when an hour has passed since
-/// it was last seen; a refused request never moves `last_seen_at`. A failed
-/// renewal is logged and the request goes on unrenewed: it was already
-/// authorized.
+/// Renew a session whose request the session layer accepted, when an hour has
+/// passed since it was last seen; a request this layer refuses never moves
+/// `last_seen_at`. The locked and role guards run after it, so a request they
+/// refuse may still renew. A failed renewal is logged and the request goes on
+/// unrenewed: the session was already authenticated.
 async fn renew_accepted(
     state: &AppState,
     session: &ActiveSession,

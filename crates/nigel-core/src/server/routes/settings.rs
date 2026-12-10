@@ -364,7 +364,6 @@ fn password_body<T>(body: Result<Json<T>, JsonRejection>, shape: &str) -> ApiRes
         .map_err(|_| ApiError::bad_request(format!("Expected a JSON body of the form {shape}.")))
 }
 
-/// Encrypt a plaintext database.
 /// A shared server's books password is the credential `nigel serve` unlocks
 /// with, so it changes only on the server.
 fn refuse_shared(state: &AppState) -> ApiResult<()> {
@@ -377,6 +376,7 @@ fn refuse_shared(state: &AppState) -> ApiResult<()> {
     Ok(())
 }
 
+/// Encrypt a plaintext database.
 async fn post_password_set(
     State(state): State<AppState>,
     body: Result<Json<SetPasswordRequest>, JsonRejection>,
