@@ -2354,3 +2354,237 @@ async fn a_sign_in_waits_for_a_verification_freed_within_the_bound() {
     let response = waiting.await.unwrap().unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 }
+
+// -- session-layer carry-overs ----------------------------------------------
+
+fn last_seen(db_path: &std::path::Path, token: &str) -> String {
+    let conn = crate::db::get_connection(db_path).unwrap();
+    let hash = crate::identity::sessions::token_hash(token).unwrap();
+    conn.query_row(
+        "SELECT last_seen_at FROM sessions WHERE token_hash = ?1",
+        [hash.to_vec()],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_refused_request_does_not_renew_its_session() {
+    let (_dir, db_path) = temp_db();
+    let pat = add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let cookie = session_for(&db_path, pat.id, SessionKind::Cookie, t0());
+    let conn = crate::db::get_connection(&db_path).unwrap();
+    let created = crate::identity::users::create_user(
+        &conn,
+        &crate::identity::users::NewUser {
+            email: "sam@example.com",
+            display_name: "Sam Example",
+            role: Role::Admin,
+        },
+        t0(),
+    )
+    .unwrap();
+    let must_change = session_for(&db_path, created.user.id, SessionKind::Bearer, t0());
+    let clock = Arc::new(Mutex::new(t0() + Duration::hours(2)));
+    let (app, _state) = served_at(&db_path, clock);
+    let before = (
+        last_seen(&db_path, &cookie),
+        last_seen(&db_path, &must_change),
+    );
+
+    let no_origin = public_request("POST", "/api/status")
+        .header(header::COOKIE, format!("nigel_session={cookie}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(no_origin).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let response = app
+        .clone()
+        .oneshot(bearer_get("/api/accounts", &must_change))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let response = app.oneshot(bearer_get("/api/ping", &cookie)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    assert_eq!(
+        (
+            last_seen(&db_path, &cookie),
+            last_seen(&db_path, &must_change)
+        ),
+        before
+    );
+}
+
+#[tokio::test]
+async fn an_accepted_request_renews_and_the_cookie_keeps_path_root() {
+    let (_dir, db_path) = temp_db();
+    let pat = add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let cookie = session_for(&db_path, pat.id, SessionKind::Cookie, t0());
+    let clock = Arc::new(Mutex::new(t0() + Duration::hours(2)));
+    let (app, _state) = served_at(&db_path, clock);
+    let response = app.oneshot(cookie_get("/api/ping", &cookie)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let set = header_str(&response, header::SET_COOKIE);
+    assert!(
+        set.contains("; Path=/;") && set.contains("Max-Age="),
+        "{set}"
+    );
+    assert_eq!(last_seen(&db_path, &cookie), "2026-01-01T02:00:00Z");
+}
+
+#[tokio::test]
+async fn must_change_allows_its_own_password_post_and_refuses_a_post_to_status() {
+    let (_dir, db_path) = temp_db();
+    let conn = crate::db::get_connection(&db_path).unwrap();
+    let created = crate::identity::users::create_user(
+        &conn,
+        &crate::identity::users::NewUser {
+            email: "pat@example.com",
+            display_name: "Pat Example",
+            role: Role::Admin,
+        },
+        crate::clock::now_utc(),
+    )
+    .unwrap();
+    let token = bearer_for(&db_path, created.user.id);
+    let (app, _state) = served_app(&db_path, public_config());
+    let (status, json) = send(
+        &app,
+        bearer(
+            "POST",
+            "/api/account/password",
+            &token,
+            Some(r#"{"currentPassword":"wrong","newPassword":"a long passphrase for tests"}"#),
+        ),
+    )
+    .await;
+    assert_ne!(
+        json["error"]["code"], "password_change_required",
+        "{status} {json}"
+    );
+    let (status, json) = send(&app, bearer("POST", "/api/status", &token, None)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+    assert_eq!(json["error"]["code"], "password_change_required");
+}
+
+#[tokio::test]
+async fn an_empty_bearer_is_unauthorized_and_never_falls_back_to_the_cookie() {
+    let (_dir, db_path) = temp_db();
+    let pat = add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let cookie = session_for(
+        &db_path,
+        pat.id,
+        SessionKind::Cookie,
+        crate::clock::now_utc(),
+    );
+    let (app, _state) = served_app(&db_path, public_config());
+    for value in ["Bearer", "Bearer ", "Bearer    "] {
+        let request = public_request("GET", "/api/ping")
+            .header(header::AUTHORIZATION, value)
+            .header(header::COOKIE, format!("nigel_session={cookie}"))
+            .body(Body::empty())
+            .unwrap();
+        let (status, json) = send(&app, request).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{value:?}");
+        assert_eq!(json["error"]["details"]["mode"], "shared", "{value:?}");
+    }
+}
+
+#[tokio::test]
+async fn logout_ends_this_session_and_keeps_the_others() {
+    let (_dir, db_path) = temp_db();
+    let pat = add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let (a, b) = (bearer_for(&db_path, pat.id), bearer_for(&db_path, pat.id));
+    let (app, _state) = served_app(&db_path, public_config());
+    let response = app
+        .clone()
+        .oneshot(bearer("POST", "/api/auth/logout", &a, None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&response, header::SET_COOKIE),
+        "",
+        "a bearer logout sets no cookie"
+    );
+    assert_eq!(
+        json_body(response).await,
+        serde_json::json!({ "loggedOut": true })
+    );
+    let (status, _) = send(&app, bearer("GET", "/api/ping", &a, None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = send(&app, bearer("GET", "/api/ping", &b, None)).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn two_origin_headers_are_refused() {
+    let (_dir, db_path) = temp_db();
+    add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let (app, _state) = served_app(&db_path, public_config());
+    let public = public_request("GET", "/api/ping")
+        .header(header::ORIGIN, PUBLIC_URL)
+        .header(header::ORIGIN, PUBLIC_URL)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(public).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let loopback = get_request("/api/ping")
+        .header(header::ORIGIN, "http://127.0.0.1:5731")
+        .header(header::ORIGIN, "http://127.0.0.1:5731")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(loopback).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_request_with_two_hosts_is_never_public() {
+    let (_dir, db_path) = temp_db();
+    add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    let (app, _state) = served_app(&db_path, public_config());
+    let request = Request::builder()
+        .uri("/api/ping")
+        .header(header::HOST, PUBLIC_HOST)
+        .header(header::HOST, PUBLIC_HOST)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(header_str(&response, header::STRICT_TRANSPORT_SECURITY), "");
+}
+
+#[tokio::test]
+async fn a_login_sweeps_expired_sessions_before_it_issues_one() {
+    let (_dir, db_path) = temp_db();
+    let pat = add_ready_user(&db_path, "pat@example.com", Role::Admin);
+    session_for(
+        &db_path,
+        pat.id,
+        SessionKind::Bearer,
+        crate::clock::now_utc() - Duration::days(100),
+    );
+    let (app, _state) = served_app(&db_path, public_config());
+    let login = public_request("POST", "/api/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({
+                "email": "pat@example.com",
+                "password": READY_PASSWORD,
+                "client": "native"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let (status, json) = send(&app, login).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let conn = crate::db::get_connection(&db_path).unwrap();
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+}

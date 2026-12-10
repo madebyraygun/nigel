@@ -137,13 +137,47 @@ pub(super) fn report_full(attempt: &Attempt) {
     }
 }
 
-/// Whether a user row, enabled or not, has this address. Normalized as
+/// The id of the user row, enabled or not, with this address. Normalized as
 /// `account_key` normalizes it; anything that is not an address matches no one.
-fn is_known_user(conn: &Connection, email: &str) -> crate::error::Result<bool> {
+fn known_user_id(conn: &Connection, email: &str) -> crate::error::Result<Option<i64>> {
     if users::normalize_email(email).is_err() {
-        return Ok(false);
+        return Ok(None);
     }
-    Ok(users::find_by_email(conn, email)?.is_some())
+    Ok(users::find_by_email(conn, email)?.map(|user| user.id))
+}
+
+/// A `login_refused` line: the account key, and the user it belongs to when
+/// it is one.
+fn refused_event<'a>(account: &'a str, user_id: Option<i64>, ip: &'a ClientIp) -> AuthEvent<'a> {
+    let event = AuthEvent::new(EventKind::LoginRefused)
+        .email(account)
+        .ip(&ip.log);
+    match user_id {
+        Some(id) => event.user(id),
+        None => event,
+    }
+}
+
+/// A `login_failed` line and a `lockout` line per bucket it locked.
+fn failure_events<'a>(
+    ip: &'a ClientIp,
+    email: &'a str,
+    user_id: Option<i64>,
+    reason: &'static str,
+    locked: Vec<Bucket>,
+) -> Vec<AuthEvent<'a>> {
+    let event = |kind| {
+        let event = AuthEvent::new(kind).email(email).ip(&ip.log);
+        match user_id {
+            Some(id) => event.user(id),
+            None => event,
+        }
+    };
+    let mut events = vec![event(EventKind::LoginFailed).reason(reason)];
+    for bucket in locked {
+        events.push(event(EventKind::Lockout).reason(bucket.as_str()));
+    }
+    events
 }
 
 fn emit_failure(
@@ -153,16 +187,8 @@ fn emit_failure(
     reason: &'static str,
     locked: Vec<Bucket>,
 ) {
-    let event = |kind| {
-        let event = AuthEvent::new(kind).email(email).ip(&ip.log);
-        match user_id {
-            Some(id) => event.user(id),
-            None => event,
-        }
-    };
-    emit(&event(EventKind::LoginFailed).reason(reason));
-    for bucket in locked {
-        emit(&event(EventKind::Lockout).reason(bucket.as_str()));
+    for event in failure_events(ip, email, user_id, reason, locked) {
+        emit(&event);
     }
 }
 
@@ -186,22 +212,19 @@ async fn login(
 
     let lookup_email = request.email.clone();
     let known_user =
-        super::with_conn(&state, move |conn| is_known_user(conn, &lookup_email)).await?;
+        super::with_conn(&state, move |conn| known_user_id(conn, &lookup_email)).await?;
 
-    let attempt = match state
-        .limiter
-        .begin(&account, known_user, &ip.bucket, Instant::now())
-    {
-        Ok(attempt) => attempt,
-        Err(wait) => {
-            emit(
-                &AuthEvent::new(EventKind::LoginRefused)
-                    .email(&account)
-                    .ip(&ip.log),
-            );
-            return Err(ApiError::too_many_attempts(retry_after_ms(wait)));
-        }
-    };
+    let attempt =
+        match state
+            .limiter
+            .begin(&account, known_user.is_some(), &ip.bucket, Instant::now())
+        {
+            Ok(attempt) => attempt,
+            Err(wait) => {
+                emit(&refused_event(&account, known_user, &ip));
+                return Err(ApiError::too_many_attempts(retry_after_ms(wait)));
+            }
+        };
     report_full(&attempt);
     let Some(permit) = state.password_check().await else {
         state.limiter.not_a_failure(attempt);
@@ -237,6 +260,7 @@ async fn login(
         Ok(
             match users::complete_sign_in(&conn, proof, key.as_ref(), code, now)? {
                 SignIn::Granted(user, grant) => {
+                    sessions::sweep_expired(&conn, now)?;
                     let issued = sessions::create_session(
                         &conn,
                         grant,
@@ -245,7 +269,6 @@ async fn login(
                         Some(&row_ip),
                         now,
                     )?;
-                    sessions::sweep_expired(&conn, now)?;
                     Outcome::SignedIn(user, issued)
                 }
                 SignIn::CodeRequired(_) => Outcome::CodeRequired,
@@ -270,7 +293,7 @@ async fn login(
     match outcome {
         Outcome::BadPassword => {
             let locked = state.limiter.failed(attempt);
-            emit_failure(&ip, &account, None, "credentials", locked);
+            emit_failure(&ip, &account, known_user, "credentials", locked);
             Err(ApiError::invalid_credentials())
         }
         Outcome::CodeRequired => {
@@ -406,6 +429,30 @@ mod tests {
             LOCKOUT.as_millis()
         );
         assert_eq!(retry_after_ms(Duration::ZERO), 1);
+    }
+
+    #[test]
+    fn a_wrong_password_line_names_the_user_when_the_email_is_one() {
+        let ip = ClientIp {
+            bucket: "203.0.113.9".into(),
+            log: "203.0.113.9".into(),
+        };
+        let lines: Vec<String> =
+            failure_events(&ip, "pat@example.com", Some(2), "credentials", vec![])
+                .iter()
+                .map(AuthEvent::line)
+                .collect();
+        assert!(
+            lines[0].contains("event=login_failed") && lines[0].contains(" user=2 "),
+            "{lines:?}"
+        );
+        let refused = refused_event("pat@example.com", Some(2), &ip).line();
+        assert!(
+            refused.contains("event=login_refused") && refused.contains(" user=2 "),
+            "{refused}"
+        );
+        let unknown = refused_event("nobody@example.com", None, &ip).line();
+        assert!(unknown.contains(" user=- "), "{unknown}");
     }
 
     #[test]

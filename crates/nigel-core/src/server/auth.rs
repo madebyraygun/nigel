@@ -193,6 +193,18 @@ fn sole_host(headers: &axum::http::HeaderMap) -> Option<&str> {
     }
 }
 
+/// The request's `Origin`: `Ok(None)` when it sends none, `Ok(Some)` for
+/// exactly one UTF-8 value, and `Err` for two or more or one that is not
+/// UTF-8, which neither guard can judge.
+fn sole_origin(headers: &axum::http::HeaderMap) -> Result<Option<&str>, ()> {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    match (origins.next(), origins.next()) {
+        (None, _) => Ok(None),
+        (Some(origin), None) => origin.to_str().map(Some).map_err(|_| ()),
+        (Some(_), Some(_)) => Err(()),
+    }
+}
+
 /// Outermost layer: reject anything not addressed to a trusted host.
 pub async fn host_guard(
     State(trusted): State<TrustedOrigins>,
@@ -206,13 +218,10 @@ pub async fn host_guard(
         return ApiError::forbidden().into_response();
     }
 
-    if let Some(origin) = headers.get(header::ORIGIN) {
-        let origin_ok = origin
-            .to_str()
-            .is_ok_and(|origin| trusted.origin_is_trusted(origin));
-        if !origin_ok {
-            return ApiError::forbidden().into_response();
-        }
+    match sole_origin(headers) {
+        Ok(None) => {}
+        Ok(Some(origin)) if trusted.origin_is_trusted(origin) => {}
+        _ => return ApiError::forbidden().into_response(),
     }
 
     next.run(req).await
@@ -225,10 +234,7 @@ pub(crate) fn request_is_public(state: &AppState, headers: &axum::http::HeaderMa
     let Some(public) = state.config.public_url.as_ref() else {
         return false;
     };
-    headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|host| public.matches_host(host))
+    sole_host(headers).is_some_and(|host| public.matches_host(host))
 }
 
 /// Outermost guard of `nigel serve`. The `Host` must be loopback by any of
@@ -245,10 +251,9 @@ pub async fn served_host_guard(
 ) -> Response {
     let loopback = TrustedOrigins::loopback();
     let host = sole_host(req.headers()).map(str::to_string);
-    let origin = req
-        .headers()
-        .get(header::ORIGIN)
-        .map(|value| value.to_str().map(str::to_string));
+    let Ok(origin) = sole_origin(req.headers()).map(|origin| origin.map(str::to_string)) else {
+        return ApiError::forbidden().into_response();
+    };
     let Some(host) = host else {
         return ApiError::forbidden().into_response();
     };
@@ -269,11 +274,8 @@ pub async fn served_host_guard(
     }
 
     if let Some(origin) = origin {
-        let trusted = origin.is_ok_and(|origin| {
-            let public_origin =
-                shared && public.as_ref().is_some_and(|p| p.matches_origin(&origin));
-            public_origin || (!via_public && loopback.origin_is_trusted(&origin))
-        });
+        let public_origin = shared && public.as_ref().is_some_and(|p| p.matches_origin(&origin));
+        let trusted = public_origin || (!via_public && loopback.origin_is_trusted(&origin));
         if !trusted {
             return ApiError::forbidden().into_response();
         }
@@ -391,17 +393,13 @@ async fn shared_session(state: AppState, mut req: Request, next: Next) -> Respon
     let db_path = state.db_path();
     let found = super::routes::spawn_blocking_holding(
         gate,
-        move || -> crate::error::Result<Option<(ActiveSession, Option<String>)>> {
+        move || -> crate::error::Result<Option<ActiveSession>> {
             let conn = crate::db::get_connection(&db_path)?;
-            let Some(session) = sessions::find_session(&conn, &lookup, now)? else {
-                return Ok(None);
-            };
-            let renewed = sessions::renew_session(&conn, &session, now)?;
-            Ok(Some((session, renewed)))
+            sessions::find_session(&conn, &lookup, now)
         },
     )
     .await;
-    let (session, renewed) = match found {
+    let session = match found {
         Ok((_gate, Ok(Some(found)))) => found,
         Ok((_gate, Ok(None))) => return ApiError::unauthorized_shared().into_response(),
         Ok((_gate, Err(e))) => return ApiError::from(e).into_response(),
@@ -428,6 +426,7 @@ async fn shared_session(state: AppState, mut req: Request, next: Next) -> Respon
         }
     }
 
+    let renewed = renew_accepted(&state, &session, now).await;
     let secure = request_is_public(&state, req.headers());
     req.extensions_mut()
         .insert(Principal::User(SessionUser::from(&session)));
@@ -444,6 +443,44 @@ async fn shared_session(state: AppState, mut req: Request, next: Next) -> Respon
         }
     }
     response
+}
+
+/// Renew a session whose request was accepted, when an hour has passed since
+/// it was last seen; a refused request never moves `last_seen_at`. A failed
+/// renewal is logged and the request goes on unrenewed: it was already
+/// authorized.
+async fn renew_accepted(
+    state: &AppState,
+    session: &ActiveSession,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<String> {
+    match sessions::renewal_due(session, now) {
+        Ok(true) => {}
+        Ok(false) => return None,
+        Err(e) => {
+            eprintln!("notice: session renewal skipped: {e}");
+            return None;
+        }
+    }
+    let gate = state.db_gate.clone().read_owned().await;
+    let db_path = state.db_path();
+    let session = session.clone();
+    let renewed = super::routes::spawn_blocking_holding(gate, move || {
+        let conn = crate::db::get_connection(&db_path)?;
+        sessions::renew_session(&conn, &session, now)
+    })
+    .await;
+    match renewed {
+        Ok((_gate, Ok(renewed))) => renewed,
+        Ok((_gate, Err(e))) => {
+            eprintln!("notice: session renewal failed: {e}");
+            None
+        }
+        Err(e) => {
+            eprintln!("notice: session renewal failed: {}", e.message());
+            None
+        }
+    }
 }
 
 #[derive(Deserialize)]

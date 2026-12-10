@@ -1,6 +1,8 @@
 //! `nigel serve` — the dispatch seam for the web server.
 
+#[cfg(feature = "serve")]
 use std::ffi::OsString;
+#[cfg(feature = "serve")]
 use std::path::Path;
 
 use nigel_core::error::Result;
@@ -13,7 +15,8 @@ use nigel_core::error::Result;
 /// over loopback — and the unlock endpoint runs their migrations. An absent
 /// database is left for the setup gate, which is where a machine with no books
 /// belongs.
-pub(crate) fn preflight(db_path: &Path) -> Result<()> {
+#[cfg(feature = "serve")]
+fn preflight(db_path: &Path) -> Result<()> {
     preflight_with(
         db_path,
         std::env::var_os("NIGEL_DB_PASSWORD"),
@@ -21,6 +24,7 @@ pub(crate) fn preflight(db_path: &Path) -> Result<()> {
     )
 }
 
+#[cfg(feature = "serve")]
 fn preflight_with(db_path: &Path, raw: Option<OsString>, file: Option<OsString>) -> Result<()> {
     if !db_path.exists() {
         return Ok(());
@@ -35,11 +39,6 @@ fn preflight_with(db_path: &Path, raw: Option<OsString>, file: Option<OsString>)
 #[cfg(feature = "serve")]
 fn unlock(db_path: &Path, raw: Option<OsString>, file: Option<OsString>) -> Result<bool> {
     nigel_core::server::boot::unlock_with(db_path, raw, file)
-}
-
-#[cfg(not(feature = "serve"))]
-fn unlock(_db_path: &Path, _raw: Option<OsString>, _file: Option<OsString>) -> Result<bool> {
-    Ok(false)
 }
 
 #[cfg(feature = "serve")]
@@ -57,7 +56,7 @@ pub fn run(port: u16, no_open: bool) -> Result<()> {
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "serve"))]
 mod tests {
     use super::*;
 
@@ -92,7 +91,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "serve")]
     #[test]
     fn preflight_leaves_encrypted_books_locked_without_a_password_variable() {
         nigel_core::db::set_db_password_for_tests(None);

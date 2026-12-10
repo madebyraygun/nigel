@@ -1253,6 +1253,31 @@ mod tests {
 
     #[cfg(feature = "desktop")]
     #[tokio::test]
+    async fn the_desktop_host_guard_refuses_two_origin_headers() {
+        let (_dir, db_path) = temp_db();
+        let state = AppState::new(db_path, auth::generate_token());
+        let router = build_desktop_router(
+            state,
+            auth::TrustedOrigins::exactly(vec![])
+                .and_origins(vec!["nigel://localhost".to_string()]),
+        );
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ping")
+                    .header("host", "localhost")
+                    .header("origin", "nigel://localhost")
+                    .header("origin", "nigel://localhost")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
     async fn the_desktop_router_refuses_two_host_headers() {
         let (_dir, db_path) = temp_db();
         let state = AppState::new(db_path, auth::generate_token());
