@@ -427,6 +427,7 @@ export class NigelClientsScreen extends LitElement {
     return html`
       <wc-manager-dialog
         slot="overlay"
+        wide
         ?open=${this.editor !== null}
         heading=${creating ? 'Add client' : 'Edit client'}
         confirm-label=${creating ? 'Add client' : 'Save'}

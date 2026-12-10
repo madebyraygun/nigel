@@ -64,6 +64,38 @@ describe('wc-manager-dialog', () => {
     expect(alert?.textContent).toContain('already exists');
   });
 
+  it('rules off the buttons while the body scrolls, and not otherwise', async () => {
+    // jsdom lays nothing out, so the body's heights are what a short window
+    // with three contacts measures: content taller than the room it has.
+    const el = await mount({ wide: true });
+    const dialog = el.shadowRoot?.querySelector('wa-dialog');
+    await (dialog as unknown as { updateComplete: Promise<unknown> }).updateComplete;
+    const body = dialog?.shadowRoot?.querySelector<HTMLElement>('[part~="body"]');
+    expect(body).toBeTruthy();
+    const size = (scroll: number, client: number) => {
+      Object.defineProperty(body, 'scrollHeight', { configurable: true, value: scroll });
+      Object.defineProperty(body, 'clientHeight', { configurable: true, value: client });
+    };
+
+    size(899, 779);
+    el.requestUpdate();
+    await el.updateComplete;
+    await el.updateComplete;
+    expect(el.hasAttribute('overflowing')).toBe(true);
+
+    size(600, 779);
+    body!.dispatchEvent(new Event('scroll'));
+    await el.updateComplete;
+    expect(el.hasAttribute('overflowing')).toBe(false);
+  });
+
+  it('is 720px wide only when asked', async () => {
+    const narrow = await mount();
+    expect(narrow.hasAttribute('wide')).toBe(false);
+    const wide = await mount({ wide: true });
+    expect(wide.hasAttribute('wide')).toBe(true);
+  });
+
   it('will not save twice while a save is in flight', async () => {
     const el = await mount({ busy: true });
     let fired = 0;

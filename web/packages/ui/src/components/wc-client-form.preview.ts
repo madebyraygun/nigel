@@ -18,6 +18,7 @@ const several: ClientFormValue = {
     { email: 'ap@acme.test', name: 'Ada Payne', title: 'AP Manager' },
     { email: 'dana@acme.test', name: 'Dana Chen', title: 'Design Lead' },
     { email: 'sam@acme.test', name: '', title: '' },
+    { email: 'lee@acme.test', name: 'Lee Marsh', title: 'Office manager' },
   ],
 };
 
@@ -26,7 +27,7 @@ const preview: Preview = {
   title: 'Client form',
   group: 'Invoicing',
   description:
-    'Name, contacts, billing address and notes. Exactly one contact is the billing recipient — the invoice\'s To — and the rest are copied. An address is not shape-checked, because `nigel client add` does not check it either.',
+    'Name, contacts as one row each, then billing address and notes side by side. Exactly one contact is the billing recipient — tagged To, the invoice\'s To — and the rest are tagged Cc and copied; each row\'s ••• menu changes that, moves the row or removes it. An address is not shape-checked, because `nigel client add` does not check it either.',
   layout: 'stack',
   states: [
     {
@@ -62,7 +63,7 @@ const preview: Preview = {
       name: 'a refused row',
       render: () => html`
         <wc-client-form
-          .value=${{ ...one, contacts: [...one.contacts, { email: '', name: '', title: '' }] }}
+          .value=${{ ...one, contacts: [...one.contacts, { email: '', name: 'Dana Chen', title: '' }] }}
           .errors=${{ contacts: { 1: 'An email address is required' } }}
         ></wc-client-form>
       `,

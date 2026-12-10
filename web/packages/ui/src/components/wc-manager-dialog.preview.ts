@@ -16,17 +16,33 @@ const ruleCategories: CategoryOption[] = [
   { id: 12, name: 'Software / Subscriptions', categoryType: 'expense' },
 ];
 
-/** A client with three contacts: the widest form any manager dialog holds. */
+/** A client with four contacts: the widest form any manager dialog holds. */
 const severalContacts: ClientFormValue = {
   name: 'Juniper Labs',
   contacts: [
     { email: 'accounts-payable@juniperlabs.test', name: 'Avery Juniper', title: 'Controller' },
     { email: 'ops@juniperlabs.test', name: 'Rowan Field', title: 'Operations lead' },
     { email: 'cfo@juniperlabs.test', name: 'Sam Okafor', title: 'Chief financial officer' },
+    { email: 'office@juniperlabs.test', name: 'Lee Marsh', title: 'Office manager' },
   ],
   billingIndex: 0,
-  billingAddress: '45 Juniper Rd, Eugene OR 97401',
+  billingAddress: '45 Juniper Rd\nEugene, OR 97401',
   notes: '',
+};
+
+/** Three contacts: enough to push Notes under the buttons in a short window. */
+const threeContacts: ClientFormValue = {
+  ...severalContacts,
+  contacts: severalContacts.contacts.slice(0, 3),
+  notes: 'Net 30, PO required',
+};
+
+const oneContact: ClientFormValue = {
+  name: 'Acme Co',
+  contacts: [{ email: 'ap@acme.test', name: 'Ada Payne', title: 'AP Manager' }],
+  billingIndex: 0,
+  billingAddress: '1 Main St\nSuite 200\nSpringfield',
+  notes: 'Net 30, PO required',
 };
 
 const value = {
@@ -162,13 +178,54 @@ const preview: Preview = {
       `,
     },
     {
-      // The widest form a manager dialog holds. Each contact's fields sit side
-      // by side while they fit and stack when they do not; nothing scrolls
-      // sideways.
+      name: 'client-with-one-contact',
+      render: () => html`
+        <wc-manager-dialog open wide heading="Edit client">
+          <wc-client-form .value=${oneContact}></wc-client-form>
+        </wc-manager-dialog>
+      `,
+    },
+    {
+      // The widest form a manager dialog holds: one row per contact, in the
+      // 720px frame. Nothing scrolls sideways.
       name: 'client-with-several-contacts',
       render: () => html`
-        <wc-manager-dialog open heading="Edit client">
+        <wc-manager-dialog open wide heading="Edit client">
           <wc-client-form .value=${severalContacts}></wc-client-form>
+        </wc-manager-dialog>
+      `,
+    },
+    {
+      // In a window too short for it, the body scrolls under a rule while the
+      // buttons stay put; Notes is reached by scrolling, never covered.
+      name: 'client-with-three-contacts',
+      render: () => html`
+        <wc-manager-dialog open wide heading="Edit client">
+          <wc-client-form .value=${threeContacts}></wc-client-form>
+        </wc-manager-dialog>
+      `,
+    },
+    {
+      name: 'client-add-no-contacts',
+      render: () => html`
+        <wc-manager-dialog open wide heading="Add client" confirm-label="Add client">
+          <wc-client-form
+            .value=${{ name: '', contacts: [], billingIndex: 0, billingAddress: '', notes: '' }}
+          ></wc-client-form>
+        </wc-manager-dialog>
+      `,
+    },
+    {
+      name: 'client-with-a-refused-row',
+      render: () => html`
+        <wc-manager-dialog open wide heading="Edit client">
+          <wc-client-form
+            .value=${{
+              ...oneContact,
+              contacts: [...oneContact.contacts, { email: '', name: 'Dana Chen', title: '' }],
+            }}
+            .errors=${{ contacts: { 1: 'An email address is required' } }}
+          ></wc-client-form>
         </wc-manager-dialog>
       `,
     },
@@ -182,13 +239,13 @@ const preview: Preview = {
           .rows=${clientRows}
           .actions=${editDelete}
         ></wc-manager-table>
-        <wc-manager-dialog open heading="Edit client">
+        <wc-manager-dialog open wide heading="Edit client">
           <wc-client-form
             .value=${{
               name: 'Acme Co',
               contacts: [{ email: 'ap@acme.test', name: 'Ada Payne', title: 'AP Manager' }],
               billingIndex: 0,
-              billingAddress: '1 Main St, Springfield',
+              billingAddress: '1 Main St\nSpringfield',
               notes: 'Net 30, PO required',
             } satisfies ClientFormValue}
           ></wc-client-form>

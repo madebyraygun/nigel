@@ -1,7 +1,10 @@
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import '@awesome.me/webawesome/dist/components/input/input.js';
 import '@awesome.me/webawesome/dist/components/button/button.js';
+import '@awesome.me/webawesome/dist/components/divider/divider.js';
+import '@awesome.me/webawesome/dist/components/dropdown/dropdown.js';
+import '@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js';
 import { controlsCss } from '@nigel/theme';
 
 /** One row of the contacts repeater. */
@@ -39,7 +42,11 @@ export interface NcClientFormChangeDetail {
   value: ClientFormValue;
 }
 
-export const EMPTY_CONTACT: ClientFormContact = { email: '', name: '', title: '' };
+export const EMPTY_CONTACT: ClientFormContact = {
+  email: '',
+  name: '',
+  title: '',
+};
 
 export const EMPTY_CLIENT_FORM: ClientFormValue = {
   name: '',
@@ -84,8 +91,19 @@ export function validateClientForm(value: ClientFormValue): ClientFormErrors {
   return errors;
 }
 
+/** What a row menu item does, as its `value`. */
+type RowAction = 'billing' | 'up' | 'down' | 'remove';
+
 /**
- * The client add/edit field group — the four columns the table has.
+ * The client add/edit field group: the name, the contacts as one small table,
+ * then the billing address and notes side by side.
+ *
+ * Each contact is one row: a To or Cc tag, its name, title and email in
+ * inputs that read as text until touched, and a menu that sends invoices to
+ * the row, moves it or removes it. The menu holds what used to be a radio,
+ * two arrows and a Remove button, and as a `wa-dropdown` it is reached from
+ * the keyboard — the reason the row is reordered with buttons rather than a
+ * drag, which `wc-line-items` records too.
  *
  * The email carries inline helper text because `client_missing_email` is the
  * send failure most likely to be hit and the cheapest one to prevent: an
@@ -99,6 +117,7 @@ export class WcClientForm extends LitElement {
     css`
       :host {
         display: block;
+        container-type: inline-size;
         font-family: var(--wa-font-family-sans);
         color: var(--wa-color-text);
       }
@@ -118,101 +137,190 @@ export class WcClientForm extends LitElement {
       .hint {
         margin: var(--wa-space-2xs) 0 0;
         color: var(--wa-color-muted);
-        font-size: var(--wa-font-size-s);
+        font-size: var(--wa-font-size-xs);
+        line-height: 17px;
       }
 
-      /*
-       * A plain textarea rather than wa-textarea: Web Awesome's auto-sizing one
-       * needs a ResizeObserver, which jsdom has not got, and the component-first
-       * workflow means every state of this form is mounted in a jsdom axe run.
-       */
-      .stacked {
-        display: grid;
-        gap: var(--wa-space-2xs);
-      }
-
-      /* Set as a wa-input's label is, so the contacts group reads as one
-         more field in the column. */
+      /* Set as a wa-input's label is, so every group reads as one more field. */
       .label {
+        display: block;
+        margin: 0 0 6px;
         font-size: var(--wa-font-size-base);
         font-weight: var(--wa-form-control-label-font-weight);
         color: var(--wa-form-control-label-color);
       }
 
-      textarea {
-        font: inherit;
-        font-size: max(1em, var(--nc-font-size-field-floor));
-        width: 100%;
-        box-sizing: border-box;
-        padding: var(--wa-space-xs) var(--wa-space-s);
-        border: 1px solid var(--wa-color-border);
-        border-radius: var(--wa-radius-m);
-        background: var(--wa-color-surface);
-        color: inherit;
-        resize: vertical;
-      }
-
-      /* A fieldset's minimum width is its content's by default, which is
-         what let a contact row push the dialog wider than itself. */
-      fieldset.contacts {
-        min-inline-size: 0;
+      /*
+       * Plain textareas rather than wa-textarea: Web Awesome's auto-sizing one
+       * needs a ResizeObserver, which jsdom has not got, and the component-first
+       * workflow means every state of this form is mounted in a jsdom axe run.
+       */
+      .stacked {
         display: grid;
-        gap: var(--wa-space-s);
-        margin: 0;
-        padding: 10px 12px 12px;
-        border: 1px solid var(--wa-color-border);
-        border-radius: var(--nc-radius-tile);
-        background: var(--wa-color-surface-alt);
-        justify-items: start;
-      }
-
-      /* One contact: the billing choice and the row's buttons on a line,
-         then its email across the card, then name and title side by side
-         while each keeps 9rem and stacked below that. */
-      .contact {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        grid-template-areas:
-          'billing actions'
-          'fields fields';
-        gap: var(--wa-space-2xs) var(--wa-space-xs);
-        align-items: center;
-        width: 100%;
-        box-sizing: border-box;
-        padding: 8px 10px 10px;
-        border: 1px solid var(--wa-color-border-soft);
-        border-radius: var(--wa-radius-md);
-        background: var(--wa-color-surface);
-      }
-
-      .contact .billing {
-        grid-area: billing;
-        display: flex;
-        align-items: center;
-        gap: var(--wa-space-2xs);
-        font-size: var(--nc-font-size-control);
-        color: var(--wa-color-muted);
-      }
-
-      .contact .row-actions {
-        grid-area: actions;
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: flex-end;
-        gap: var(--wa-space-2xs);
-      }
-
-      .contact .contact-fields {
-        grid-area: fields;
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
-        gap: var(--wa-space-xs);
         min-width: 0;
       }
 
-      .contact .contact-fields [data-contact-email] {
-        grid-column: 1 / -1;
+      .stacked .label {
+        margin: 0 0 6px;
       }
+
+      textarea {
+        font: inherit;
+        width: 100%;
+        min-height: 76px;
+        box-sizing: border-box;
+        padding: 7px 10px;
+        border: 1px solid var(--wa-color-border);
+        border-radius: var(--wa-radius-m);
+        background: var(--wa-form-control-background-color);
+        color: inherit;
+        line-height: 20px;
+        resize: vertical;
+      }
+
+      /* Billing address and notes side by side, stacked once the dialog is
+         narrower than 560px. */
+      .pair {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: var(--wa-space-m);
+      }
+
+      @container (max-width: 559px) {
+        .pair {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+
+      /* One list with one border; rows are split by a hairline. It does not
+         clip, so a row menu can hang below the last row. */
+      .list {
+        overflow: visible;
+        border: 1px solid var(--wa-color-border);
+        border-radius: 8px;
+        background: var(--wa-form-control-background-color);
+      }
+
+      .row {
+        display: grid;
+        grid-template-columns: 34px minmax(0, 1fr) 28px;
+        align-items: center;
+        gap: 0 6px;
+        padding: 6px 6px 6px 10px;
+      }
+
+      .row + .row {
+        border-top: 1px solid var(--wa-color-border-soft);
+      }
+
+      .row:last-child {
+        border-radius: 0 0 7px 7px;
+      }
+
+      .row.head {
+        padding-block: 7px 5px;
+        border-radius: 7px 7px 0 0;
+        background: var(--wa-color-surface-alt);
+        color: var(--wa-color-muted);
+        font-size: var(--wa-font-size-xs);
+      }
+
+      .row.head .cells span {
+        padding: 0 7px;
+      }
+
+      /* Every other row tinted, so the eye can follow a line across. */
+      .row.alt {
+        background: color-mix(
+          in srgb,
+          var(--wa-color-surface-alt) 55%,
+          var(--wa-form-control-background-color)
+        );
+      }
+
+      .cells {
+        display: grid;
+        grid-template-columns: minmax(0, 8fr) minmax(0, 9fr) minmax(0, 13fr);
+        gap: 0 4px;
+        min-width: 0;
+      }
+
+      .tag {
+        height: 18px;
+        border-radius: 4px;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 18px;
+        text-align: center;
+        color: var(--wa-color-muted);
+      }
+
+      .tag.to {
+        background: var(--nc-color-selected-bg);
+        color: var(--wa-color-brand);
+      }
+
+      /* A field that reads as text until it is pointed at or focused. */
+      .cell {
+        box-sizing: border-box;
+        min-width: 0;
+        width: 100%;
+        height: 28px;
+        margin: 0;
+        padding: 0 6px;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--wa-color-text);
+        font: inherit;
+        font-size: var(--wa-font-size-s);
+        text-overflow: ellipsis;
+      }
+
+      .cell.name {
+        font-weight: 500;
+      }
+
+      .cell.title {
+        color: var(--wa-color-muted);
+      }
+
+      .cell::placeholder {
+        color: var(--wa-color-muted);
+        opacity: 0.75;
+        font-weight: 400;
+      }
+
+      .cell:hover:not(:disabled):not(:focus) {
+        background: var(--wa-color-surface-alt);
+        border-color: var(--wa-color-border-soft);
+      }
+
+      .cell:focus {
+        outline: none;
+        background: var(--wa-form-control-background-color);
+        border-color: var(--wa-color-brand);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--wa-color-brand) 25%, transparent);
+        text-overflow: clip;
+      }
+
+      .cell[aria-invalid='true'] {
+        border-color: var(--wa-color-danger);
+      }
+
+      /* Under the row's fields, lined up with the Email column. */
+      .row .error {
+        grid-column: 2;
+        margin: 0;
+        padding: 3px 0 0 calc((100% - 8px) * 17 / 30 + 8px);
+        font-size: var(--wa-font-size-xs);
+      }
+
+
+      .add {
+        margin-top: var(--wa-space-xs);
+      }
+
     `,
   ];
 
@@ -224,6 +332,19 @@ export class WcClientForm extends LitElement {
 
   @property({ type: Boolean })
   disabled = false;
+
+  /** The row Add contact asked for, whose Name takes focus once it renders. */
+  private focusRow: number | null = null;
+
+  protected updated(): void {
+    if (this.focusRow === null) return;
+    const field = this.renderRoot.querySelector<HTMLInputElement>(
+      `[data-contact-name][data-row="${this.focusRow}"]`,
+    );
+    if (!field) return;
+    this.focusRow = null;
+    field.focus();
+  }
 
   private emit(next: Partial<ClientFormValue>): void {
     this.dispatchEvent(
@@ -253,126 +374,164 @@ export class WcClientForm extends LitElement {
   }
 
   private addContact = (): void => {
+    this.focusRow = this.value.contacts.length;
     this.emit({ contacts: [...this.value.contacts, { ...EMPTY_CONTACT }] });
   };
 
-  private removeContact(index: number) {
-    return (): void => {
-      const contacts = this.value.contacts.filter((_, i) => i !== index);
-      // The billing row follows what is left rather than pointing past the end.
-      const billingIndex =
-        index < this.value.billingIndex
-          ? this.value.billingIndex - 1
-          : Math.min(this.value.billingIndex, Math.max(contacts.length - 1, 0));
-      this.emit({ contacts, billingIndex });
+  private removeContact(index: number): void {
+    const contacts = this.value.contacts.filter((_, i) => i !== index);
+    // The billing row follows what is left rather than pointing past the end.
+    const billingIndex =
+      index < this.value.billingIndex
+        ? this.value.billingIndex - 1
+        : Math.min(this.value.billingIndex, Math.max(contacts.length - 1, 0));
+    this.emit({ contacts, billingIndex });
+  }
+
+  private moveContact(index: number, delta: number): void {
+    const target = index + delta;
+    if (target < 0 || target >= this.value.contacts.length) return;
+    const contacts = [...this.value.contacts];
+    [contacts[index], contacts[target]] = [contacts[target], contacts[index]];
+    let billingIndex = this.value.billingIndex;
+    if (billingIndex === index) billingIndex = target;
+    else if (billingIndex === target) billingIndex = index;
+    this.emit({ contacts, billingIndex });
+  }
+
+  private handleRowAction(index: number) {
+    return (event: CustomEvent<{ item: { value?: string } }>): void => {
+      switch (event.detail.item.value as RowAction | undefined) {
+        case 'billing':
+          this.emit({ billingIndex: index });
+          return;
+        case 'up':
+          this.moveContact(index, -1);
+          return;
+        case 'down':
+          this.moveContact(index, 1);
+          return;
+        case 'remove':
+          this.removeContact(index);
+          return;
+      }
     };
   }
 
-  private moveContact(index: number, delta: number) {
-    return (): void => {
-      const target = index + delta;
-      if (target < 0 || target >= this.value.contacts.length) return;
-      const contacts = [...this.value.contacts];
-      [contacts[index], contacts[target]] = [contacts[target], contacts[index]];
-      // Up/down buttons rather than a drag handle: a drag has no keyboard
-      // equivalent that passes axe without building these anyway, which is the
-      // reasoning `wc-line-items` already records.
-      let billingIndex = this.value.billingIndex;
-      if (billingIndex === index) billingIndex = target;
-      else if (billingIndex === target) billingIndex = index;
-      this.emit({ contacts, billingIndex });
-    };
-  }
-
-  private chooseBilling(index: number) {
-    return (): void => this.emit({ billingIndex: index });
+  /** Only what does something for this row, with a separator between groups. */
+  private renderMenuItems(index: number): TemplateResult[] {
+    const last = this.value.contacts.length - 1;
+    const groups: TemplateResult[][] = [
+      this.value.billingIndex === index
+        ? []
+        : [
+            html`<wa-dropdown-item value="billing" data-billing=${index}
+              >Send invoices here</wa-dropdown-item
+            >`,
+          ],
+      [
+        ...(index > 0
+          ? [html`<wa-dropdown-item value="up" data-move-up=${index}>Move up</wa-dropdown-item>`]
+          : []),
+        ...(index < last
+          ? [
+              html`<wa-dropdown-item value="down" data-move-down=${index}
+                >Move down</wa-dropdown-item
+              >`,
+            ]
+          : []),
+      ],
+      [
+        html`<wa-dropdown-item value="remove" variant="danger" data-remove-contact=${index}
+          >Remove contact</wa-dropdown-item
+        >`,
+      ],
+    ];
+    return groups
+      .filter((group) => group.length > 0)
+      .flatMap((group, i) => (i === 0 ? group : [html`<wa-divider></wa-divider>`, ...group]));
   }
 
   private renderContact(contact: ClientFormContact, index: number) {
     const error = this.errors.contacts?.[index];
-    const last = this.value.contacts.length - 1;
-    const contactName = contact.email || `contact ${index + 1}`;
-
+    const billing = this.value.billingIndex === index;
+    const n = index + 1;
+    const who = contact.name.trim() || contact.email.trim() || `contact ${n}`;
+    const label = (what: string) => `${what} for contact ${n}`;
     return html`
-      <div class="contact" data-contact=${index}>
-        <label class="billing">
+      <div class="row ${index % 2 === 1 ? 'alt' : ''}" data-contact=${index}>
+        <span class="tag ${billing ? 'to' : ''}" data-tag>${billing ? 'To' : 'Cc'}</span>
+        <div class="cells">
           <input
-            type="radio"
-            name="billing-contact"
-            data-billing=${index}
-            aria-label=${`Bill ${contactName}`}
-            .checked=${this.value.billingIndex === index}
+            class="cell name"
+            data-contact-name
+            data-row=${index}
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Name"
+            aria-label=${label('Name')}
+            title=${contact.name || nothing}
+            .value=${contact.name}
             ?disabled=${this.disabled}
-            @change=${this.chooseBilling(index)}
+            @input=${this.handleContactField(index, 'name')}
           />
-          <span aria-hidden="true">Billing</span>
-        </label>
-        <div class="contact-fields">
-          <wa-input
+          <input
+            class="cell title"
+            data-contact-title
+            data-row=${index}
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Title"
+            aria-label=${label('Title')}
+            title=${contact.title || nothing}
+            .value=${contact.title}
+            ?disabled=${this.disabled}
+            @input=${this.handleContactField(index, 'title')}
+          />
+          <input
+            class="cell email"
             data-contact-email
-            label="Email"
+            data-row=${index}
             type="email"
             autocomplete="off"
             spellcheck="false"
-            value=${contact.email}
+            placeholder="Email"
+            aria-label=${label('Email')}
+            aria-invalid=${error ? 'true' : nothing}
+            title=${contact.email || nothing}
+            .value=${contact.email}
             ?disabled=${this.disabled}
             @input=${this.handleContactField(index, 'email')}
-          ></wa-input>
-          <wa-input
-            data-contact-name
-            label="Name"
-            autocomplete="off"
-            spellcheck="false"
-            value=${contact.name}
-            ?disabled=${this.disabled}
-            @input=${this.handleContactField(index, 'name')}
-          ></wa-input>
-          <wa-input
-            data-contact-title
-            label="Title"
-            autocomplete="off"
-            spellcheck="false"
-            value=${contact.title}
-            ?disabled=${this.disabled}
-            @input=${this.handleContactField(index, 'title')}
-          ></wa-input>
+          />
         </div>
-        <span class="row-actions">
+        <wa-dropdown
+          placement="bottom-end"
+          data-row-menu=${index}
+          @wa-select=${this.handleRowAction(index)}
+        >
           <wa-button
-            data-move-up
-            size="s"
+            slot="trigger"
             appearance="plain"
-            ?disabled=${this.disabled || index === 0}
-            @click=${this.moveContact(index, -1)}
-            ><span aria-hidden="true">↑</span
-            ><span class="sr-only">Move ${contactName} up</span></wa-button
-          >
-          <wa-button
-            data-move-down
             size="s"
-            appearance="plain"
-            ?disabled=${this.disabled || index === last}
-            @click=${this.moveContact(index, 1)}
-            ><span aria-hidden="true">↓</span
-            ><span class="sr-only">Move ${contactName} down</span></wa-button
-          >
-          <wa-button
-            data-remove-contact
-            size="s"
-            appearance="plain"
-            variant="danger"
+            data-row-actions=${index}
             ?disabled=${this.disabled}
-            @click=${this.removeContact(index)}
-            >Remove<span class="sr-only"> ${contactName}</span></wa-button
+            ><span aria-hidden="true">•••</span
+            ><span class="sr-only">Actions for ${who}</span></wa-button
           >
-        </span>
+          ${this.renderMenuItems(index)}
+        </wa-dropdown>
+        ${
+          error
+            ? html`<p class="error" role="alert" data-contact-error=${index}>${error}</p>`
+            : nothing
+        }
       </div>
-      ${error ? html`<p class="error" role="alert">${error}</p>` : nothing}
     `;
   }
 
   render() {
-    const noAddress = this.value.contacts.every((c) => c.email.trim() === '');
+    const contacts = this.value.contacts;
+    const noAddress = contacts.every((c) => c.email.trim() === '');
 
     return html`
       <div class="fields">
@@ -386,51 +545,75 @@ export class WcClientForm extends LitElement {
             ?disabled=${this.disabled}
             @input=${this.handleField('name')}
           ></wa-input>
-          ${this.errors.name
-            ? html`<p class="error" role="alert">${this.errors.name}</p>`
-            : nothing}
+          ${
+            this.errors.name ? html`<p class="error" role="alert">${this.errors.name}</p>` : nothing
+          }
         </div>
 
-        <fieldset class="contacts">
-          <legend class="label">Contacts</legend>
-          ${noAddress
-            ? html`<p class="hint" data-email-hint>
-                An invoice cannot be sent to a client with no email address.
-              </p>`
-            : nothing}
-          ${this.value.contacts.map((contact, index) => this.renderContact(contact, index))}
+        <div role="group" aria-labelledby="contacts-label">
+          <span class="label" id="contacts-label">Contacts</span>
+          ${
+            contacts.length > 0
+              ? html`<div class="list" data-contact-list>
+                  <div class="row head" aria-hidden="true">
+                    <span></span>
+                    <div class="cells"><span>Name</span><span>Title</span><span>Email</span></div>
+                    <span></span>
+                  </div>
+                  ${contacts.map((contact, index) => this.renderContact(contact, index))}
+                </div>`
+              : nothing
+          }
+          ${
+            noAddress
+              ? html`<p class="hint" data-email-hint>
+                  An invoice cannot be sent to a client with no email address.
+                </p>`
+              : nothing
+          }
           <wa-button
+            class="add"
             data-add-contact
+            variant="brand"
+            appearance="plain"
             size="s"
-            appearance="outlined"
             ?disabled=${this.disabled}
             @click=${this.addContact}
-            >Add contact</wa-button
+            ><span aria-hidden="true">+ </span>Add contact</wa-button
           >
-        </fieldset>
+          ${
+            contacts.length >= 2 && !noAddress
+              ? html`<p class="hint" data-to-hint>
+                  Invoices go to the To contact. The others are copied.
+                </p>`
+              : nothing
+          }
+        </div>
 
-        <label class="stacked">
-          <span class="label">Billing address</span>
-          <textarea
-            data-address
-            rows="3"
-            autocomplete="off"
-            .value=${this.value.billingAddress}
-            ?disabled=${this.disabled}
-            @input=${this.handleField('billingAddress')}
-          ></textarea>
-        </label>
+        <div class="pair">
+          <label class="stacked">
+            <span class="label">Billing address</span>
+            <textarea
+              data-address
+              rows="3"
+              autocomplete="off"
+              .value=${this.value.billingAddress}
+              ?disabled=${this.disabled}
+              @input=${this.handleField('billingAddress')}
+            ></textarea>
+          </label>
 
-        <label class="stacked">
-          <span class="label">Notes</span>
-          <textarea
-            data-notes
-            rows="2"
-            .value=${this.value.notes}
-            ?disabled=${this.disabled}
-            @input=${this.handleField('notes')}
-          ></textarea>
-        </label>
+          <label class="stacked">
+            <span class="label">Notes</span>
+            <textarea
+              data-notes
+              rows="3"
+              .value=${this.value.notes}
+              ?disabled=${this.disabled}
+              @input=${this.handleField('notes')}
+            ></textarea>
+          </label>
+        </div>
       </div>
     `;
   }

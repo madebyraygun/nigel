@@ -27,6 +27,12 @@ import { controlsCss } from '@nigel/theme';
  * update later. A screen that wants the close animated too keeps the dialog
  * mounted with `open` false and clears its contents on `nc-manager-closed`,
  * which fires once the hide has finished.
+ *
+ * A form taller than the window scrolls inside the body while the heading and
+ * the buttons stay put. While it overflows, a rule above the buttons shows
+ * where the scrolled content ends; without it the last field reads as covered
+ * by the buttons rather than scrolled under them. `wide` is the 720px frame a
+ * form laid out in columns needs, such as the client form's contacts table.
  */
 @customElement('wc-manager-dialog')
 export class WcManagerDialog extends LitElement {
@@ -50,6 +56,16 @@ export class WcManagerDialog extends LitElement {
       /* The fields wrap to the dialog's width; nothing inside may widen it. */
       wa-dialog::part(body) {
         min-width: 0;
+      }
+
+      :host([wide]) wa-dialog {
+        --width: min(720px, calc(100vw - 32px));
+        --spacing: 20px;
+      }
+
+      :host([overflowing]) wa-dialog::part(footer) {
+        border-top: 1px solid var(--wa-color-border-soft);
+        padding-block-start: var(--wa-space-s);
       }
 
       .footer {
@@ -76,6 +92,14 @@ export class WcManagerDialog extends LitElement {
   @property({ type: Boolean, reflect: true })
   busy = false;
 
+  /** The 720px frame, for a form laid out in columns. */
+  @property({ type: Boolean, reflect: true })
+  wide = false;
+
+  /** The body is taller than the room it has, so it scrolls. */
+  @property({ type: Boolean, reflect: true })
+  overflowing = false;
+
   /** The server's answer to the last save, rendered beside the fields. */
   @property({ type: String })
   error: string | null = null;
@@ -84,9 +108,49 @@ export class WcManagerDialog extends LitElement {
   @state()
   private shown = false;
 
+  private body: HTMLElement | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+
   protected firstUpdated(): void {
     if (this.open) this.shown = true;
   }
+
+  protected updated(): void {
+    this.watchBody();
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.body?.removeEventListener('scroll', this.measure);
+    this.body = null;
+  }
+
+  /** The body part lives in wa-dialog's shadow root, which renders after ours. */
+  private watchBody(): void {
+    const dialog = this.renderRoot.querySelector('wa-dialog');
+    const body = dialog?.shadowRoot?.querySelector<HTMLElement>('[part~="body"]') ?? null;
+    if (!body || body === this.body) {
+      this.measure();
+      return;
+    }
+    this.body?.removeEventListener('scroll', this.measure);
+    this.resizeObserver?.disconnect();
+    this.body = body;
+    body.addEventListener('scroll', this.measure, { passive: true });
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(this.measure);
+      this.resizeObserver.observe(body);
+      for (const child of this.children) this.resizeObserver.observe(child);
+    }
+    this.measure();
+  }
+
+  private measure = (): void => {
+    const body = this.body;
+    this.overflowing = body !== null && body.scrollHeight > body.clientHeight + 1;
+  };
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     if (changed.has('open') && this.hasUpdated) this.shown = this.open;
@@ -110,6 +174,11 @@ export class WcManagerDialog extends LitElement {
     if (this.open) this.emit('nc-manager-cancel');
   };
 
+  private handleAfterShow = (event: Event) => {
+    if (event.target !== event.currentTarget) return;
+    this.watchBody();
+  };
+
   private handleAfterHide = (event: Event) => {
     if (event.target !== event.currentTarget) return;
     this.emit('nc-manager-closed');
@@ -122,6 +191,7 @@ export class WcManagerDialog extends LitElement {
         ?open=${this.shown}
         @wa-hide=${this.handleHide}
         @wa-after-hide=${this.handleAfterHide}
+        @wa-after-show=${this.handleAfterShow}
       >
         ${this.error
           ? html`<p class="error" role="alert">${this.error}</p>`

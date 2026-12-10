@@ -53,6 +53,15 @@ function rows(el: WcClientForm): Element[] {
   return [...(el.shadowRoot?.querySelectorAll('[data-contact]') ?? [])];
 }
 
+/** Pick an item from a row's ••• menu, as wa-dropdown reports it. */
+function choose(el: WcClientForm, index: number, value: string): void {
+  const item = el.shadowRoot?.querySelector(`[data-row-menu="${index}"] wa-dropdown-item[value="${value}"]`);
+  if (!item) throw new Error(`no ${value} in row ${index}'s menu`);
+  el.shadowRoot
+    ?.querySelector(`[data-row-menu="${index}"]`)
+    ?.dispatchEvent(new CustomEvent('wa-select', { detail: { item } }));
+}
+
 function button(el: WcClientForm, hook: string, index = 0): HTMLElement {
   const found = el.shadowRoot?.querySelectorAll<HTMLElement>(hook)[index];
   if (!found) throw new Error(`no ${hook} at ${index}`);
@@ -107,20 +116,57 @@ describe('wc-client-form', () => {
     document.body.innerHTML = '';
   });
 
-  it('names each contact in its row buttons, in the content the inner button reads', async () => {
+  it('names each row menu after its contact, in the content the inner button reads', async () => {
     // wa-button does not forward a host aria-label, so the name is content.
-    const el = await mount({ value: two });
-    const name = (selector: string, index: number): string | undefined =>
-      [...(el.shadowRoot?.querySelectorAll(selector) ?? [])]
-        .at(index)
-        ?.textContent?.replace(/\s+/g, ' ')
-        .trim();
-    expect(name('[data-remove-contact]', 1)).toBe('Remove dana@acme.test');
-    expect(name('[data-move-up]', 1)).toBe('↑Move dana@acme.test up');
-    expect(name('[data-move-down]', 0)).toBe('↓Move ap@acme.test down');
-    for (const button of el.shadowRoot?.querySelectorAll('.row-actions wa-button') ?? []) {
-      expect(button.hasAttribute('aria-label')).toBe(false);
+    const el = await mount({
+      value: { ...two, contacts: [two.contacts[0], { ...two.contacts[1], name: '' }] },
+    });
+    const label = (index: number) =>
+      button(el, '[data-row-actions]', index).querySelector('.sr-only')?.textContent?.trim();
+    expect(label(0)).toBe('Actions for Ada Payne');
+    expect(label(1)).toBe('Actions for dana@acme.test');
+    for (const trigger of el.shadowRoot?.querySelectorAll('[data-row-actions]') ?? []) {
+      expect(trigger.hasAttribute('aria-label')).toBe(false);
     }
+  });
+
+  it('gives each row field a name of its own, since the visible labels are gone', async () => {
+    const el = await mount({ value: two });
+    const names = [...(el.shadowRoot?.querySelectorAll('[data-contact="1"] input') ?? [])].map(
+      (input) => input.getAttribute('aria-label'),
+    );
+    expect(names).toEqual(['Name for contact 2', 'Title for contact 2', 'Email for contact 2']);
+  });
+
+  it('tags the billing contact To and the rest Cc', async () => {
+    const el = await mount({ value: { ...two, billingIndex: 1 } });
+    const tags = [...(el.shadowRoot?.querySelectorAll('[data-tag]') ?? [])].map((tag) =>
+      tag.textContent?.trim(),
+    );
+    expect(tags).toEqual(['Cc', 'To']);
+  });
+
+  it('offers in each row menu only what does something for that row', async () => {
+    const three: ClientFormValue = {
+      ...two,
+      contacts: [...two.contacts, { email: 'sam@acme.test', name: 'Sam', title: '' }],
+    };
+    const el = await mount({ value: three });
+    const items = (index: number) =>
+      [
+        ...(el.shadowRoot?.querySelectorAll(`[data-row-menu="${index}"] wa-dropdown-item`) ??
+          []),
+      ].map((item) => item.getAttribute('value'));
+    expect(items(0)).toEqual(['down', 'remove']);
+    expect(items(1)).toEqual(['billing', 'up', 'down', 'remove']);
+    expect(items(2)).toEqual(['billing', 'up', 'remove']);
+
+    const alone = await mount({ value: filled });
+    expect(
+      [...(alone.shadowRoot?.querySelectorAll('[data-row-menu] > *:not([slot])') ?? [])].map(
+        (item) => item.tagName.toLowerCase(),
+      ),
+    ).toEqual(['wa-dropdown-item']);
   });
 
   it('collects the client fields and a row per contact', async () => {
@@ -174,9 +220,7 @@ describe('wc-client-form', () => {
     expect(added?.contacts[1]).toEqual({ email: '', name: '', title: '' });
 
     const shrunk = await mount({ value: two });
-    const removed = await emitted(shrunk, () =>
-      button(shrunk, '[data-remove-contact]', 1).click(),
-    );
+    const removed = await emitted(shrunk, () => choose(shrunk, 1, 'remove'));
     expect(removed?.contacts).toHaveLength(1);
     expect(removed?.contacts[0].email).toBe('ap@acme.test');
   });
@@ -185,27 +229,41 @@ describe('wc-client-form', () => {
     const el = await mount({ value: { ...two, billingIndex: 1 } });
 
     // Removing the row above it: the flag follows the contact, not the index.
-    const removed = await emitted(el, () => button(el, '[data-remove-contact]', 0).click());
+    const removed = await emitted(el, () => choose(el, 0, 'remove'));
     expect(removed?.billingIndex).toBe(0);
     expect(removed?.contacts[0].email).toBe('dana@acme.test');
 
     const moved = await mount({ value: { ...two, billingIndex: 1 } });
-    const reordered = await emitted(moved, () => button(moved, '[data-move-up]', 1).click());
+    const reordered = await emitted(moved, () => choose(moved, 1, 'up'));
     expect(reordered?.contacts[0].email).toBe('dana@acme.test');
     expect(reordered?.billingIndex).toBe(0);
   });
 
-  it('chooses the billing recipient with a radio, never a drag', async () => {
+  it('chooses the billing recipient from the row menu, never a drag', async () => {
     const el = await mount({ value: two });
-    const radios = el.shadowRoot?.querySelectorAll<HTMLInputElement>('[data-billing]');
-    expect(radios).toHaveLength(2);
-    expect(radios?.[0].checked).toBe(true);
-
-    const next = await emitted(el, () => {
-      radios![1].checked = true;
-      radios![1].dispatchEvent(new Event('change'));
-    });
+    const next = await emitted(el, () => choose(el, 1, 'billing'));
     expect(next?.billingIndex).toBe(1);
+    expect(next?.contacts).toEqual(two.contacts);
+  });
+
+  it('focuses the new row\'s Name once Add contact has added it', async () => {
+    const el = await mount({ value: filled });
+    el.addEventListener('nc-client-form-change', (event) => {
+      el.value = (event as CustomEvent<NcClientFormChangeDetail>).detail.value;
+    });
+    button(el, '[data-add-contact]').click();
+    await el.updateComplete;
+    const name = el.shadowRoot?.querySelector('[data-contact-name][data-row="1"]');
+    expect(el.shadowRoot?.activeElement).toBe(name);
+  });
+
+  it('explains To and Cc once there are two contacts', async () => {
+    const one = await mount({ value: filled });
+    expect(one.shadowRoot?.querySelector('[data-to-hint]')).toBeNull();
+    const pair = await mount({ value: two });
+    expect(pair.shadowRoot?.querySelector('[data-to-hint]')?.textContent?.trim()).toBe(
+      'Invoices go to the To contact. The others are copied.',
+    );
   });
 
   it('says what a missing email costs, and stops saying it once one is typed', async () => {
@@ -225,21 +283,24 @@ describe('wc-client-form', () => {
     );
   });
 
-  it('renders a contact error beside its row', async () => {
+  it('renders a contact error under its row and marks its Email', async () => {
     const el = await mount({
       value: two,
       errors: { contacts: { 1: 'This address is already on the list' } },
     });
-    expect(el.shadowRoot?.querySelector('.error')?.textContent?.trim()).toBe(
-      'This address is already on the list',
-    );
+    const error = el.shadowRoot?.querySelector('[data-contact="1"] [data-contact-error]');
+    expect(error?.textContent?.trim()).toBe('This address is already on the list');
+    expect(error?.getAttribute('role')).toBe('alert');
+    const emails = el.shadowRoot?.querySelectorAll('[data-contact-email]');
+    expect(emails?.[1].getAttribute('aria-invalid')).toBe('true');
+    expect(emails?.[0].hasAttribute('aria-invalid')).toBe(false);
   });
 
   it('disables every control while a save is in flight', async () => {
     const el = await mount({ value: two, disabled: true });
     const controls = [
       ...(el.shadowRoot?.querySelectorAll(
-        '[data-name],[data-address],[data-notes],[data-contact-email],[data-contact-name],[data-contact-title],[data-add-contact],[data-remove-contact],[data-billing]',
+        '[data-name],[data-address],[data-notes],[data-contact-email],[data-contact-name],[data-contact-title],[data-add-contact],[data-row-actions]',
       ) ?? []),
     ];
     expect(controls.length).toBeGreaterThan(8);
