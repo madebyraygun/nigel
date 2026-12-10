@@ -18,6 +18,14 @@ pub enum EventKind {
     TotpUnavailable,
     SharedModeBegan,
     LimiterFull,
+    UserAdded,
+    UserRoleChanged,
+    UserRenamed,
+    UserDisabled,
+    UserEnabled,
+    UserPasswordReset,
+    UserSessionsEnded,
+    UserTotpRemoved,
 }
 
 impl EventKind {
@@ -34,6 +42,14 @@ impl EventKind {
             Self::TotpUnavailable => "totp_unavailable",
             Self::SharedModeBegan => "shared_mode_began",
             Self::LimiterFull => "limiter_full",
+            Self::UserAdded => "user_added",
+            Self::UserRoleChanged => "user_role_changed",
+            Self::UserRenamed => "user_renamed",
+            Self::UserDisabled => "user_disabled",
+            Self::UserEnabled => "user_enabled",
+            Self::UserPasswordReset => "user_password_reset",
+            Self::UserSessionsEnded => "user_sessions_ended",
+            Self::UserTotpRemoved => "user_totp_removed",
         }
     }
 }
@@ -46,6 +62,14 @@ pub struct AuthEvent<'a> {
     ip: Option<&'a str>,
     session_id: Option<i64>,
     reason: Option<&'static str>,
+    by: Option<Actor>,
+}
+
+/// Who performed an admin action: a user by id, or the local owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Actor {
+    User(i64),
+    LocalOwner,
 }
 
 impl<'a> AuthEvent<'a> {
@@ -57,6 +81,7 @@ impl<'a> AuthEvent<'a> {
             ip: None,
             session_id: None,
             reason: None,
+            by: None,
         }
     }
 
@@ -85,7 +110,13 @@ impl<'a> AuthEvent<'a> {
         self
     }
 
-    /// `auth event=… email="…" user=… ip=… session=… reason=…`. The email is
+    /// The admin who acted, for a line about another user.
+    pub fn by(mut self, actor: Actor) -> Self {
+        self.by = Some(actor);
+        self
+    }
+
+    /// `auth event=… email="…" user=… ip=… session=… reason=… by=…`. The email is
     /// whatever was typed at a login, so it is cut short and `{:?}`-escaped:
     /// a newline in it cannot start a second line.
     pub fn line(&self) -> String {
@@ -102,13 +133,18 @@ impl<'a> AuthEvent<'a> {
                 .to_string()
         });
         format!(
-            "auth event={} email={} user={} ip={} session={} reason={}",
+            "auth event={} email={} user={} ip={} session={} reason={} by={}",
             self.kind.as_str(),
             dash(email),
             dash(self.user_id.map(|id| id.to_string())),
             dash(ip),
             dash(self.session_id.map(|id| id.to_string())),
             self.reason.unwrap_or("-"),
+            match self.by {
+                None => "-".to_string(),
+                Some(Actor::LocalOwner) => "local".to_string(),
+                Some(Actor::User(id)) => id.to_string(),
+            },
         )
     }
 }
@@ -132,7 +168,7 @@ mod tests {
             .line();
         assert_eq!(
             line,
-            "auth event=login_succeeded email=\"pat@example.com\" user=2 ip=203.0.113.9 session=14 reason=-"
+            "auth event=login_succeeded email=\"pat@example.com\" user=2 ip=203.0.113.9 session=14 reason=- by=-"
         );
         let line = AuthEvent::new(EventKind::LoginFailed)
             .email("nobody@example.com")
@@ -141,8 +177,27 @@ mod tests {
             .line();
         assert_eq!(
             line,
-            "auth event=login_failed email=\"nobody@example.com\" user=- ip=203.0.113.9 session=- reason=credentials"
+            "auth event=login_failed email=\"nobody@example.com\" user=- ip=203.0.113.9 session=- reason=credentials by=-"
         );
+    }
+
+    #[test]
+    fn an_admin_action_line_names_the_target_and_the_actor() {
+        let line = AuthEvent::new(EventKind::UserDisabled)
+            .email("sam@example.com")
+            .user(3)
+            .ip("203.0.113.9")
+            .session(14)
+            .by(Actor::User(2))
+            .line();
+        assert_eq!(
+            line,
+            "auth event=user_disabled email=\"sam@example.com\" user=3 ip=203.0.113.9 session=14 reason=- by=2"
+        );
+        let line = AuthEvent::new(EventKind::UserAdded)
+            .by(Actor::LocalOwner)
+            .line();
+        assert!(line.ends_with(" by=local"), "{line}");
     }
 
     #[test]

@@ -178,6 +178,41 @@ impl Server {
         ))
     }
 
+    /// Any method, with an optional bearer token and an optional JSON body.
+    pub fn request(
+        &self,
+        method: &str,
+        path: &str,
+        host: &str,
+        bearer: Option<&str>,
+        body: Option<&str>,
+    ) -> Reply {
+        let auth = bearer
+            .map(|token| format!("Authorization: Bearer {token}\r\n"))
+            .unwrap_or_default();
+        let body = body.unwrap_or("");
+        let typed = if body.is_empty() {
+            String::new()
+        } else {
+            "Content-Type: application/json\r\n".to_string()
+        };
+        self.send(&format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{auth}{typed}\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+    }
+
+    /// A `native` sign-in; answers the bearer token.
+    pub fn native_login(&self, host: &str, email: &str, password: &str) -> String {
+        let body = serde_json::json!({ "email": email, "password": password, "client": "native" })
+            .to_string();
+        let reply = self.request("POST", "/api/auth/login", host, None, Some(&body));
+        assert_eq!(reply.status, 200, "{reply:?}");
+        let json: serde_json::Value = serde_json::from_str(&reply.body).expect("login json");
+        json["token"].as_str().expect("a token").to_string()
+    }
+
     /// A browser-style `POST /api/auth/login`.
     pub fn login(&self, host: &str, origin: &str, email: &str, password: &str) -> Reply {
         let body = serde_json::json!({ "email": email, "password": password }).to_string();

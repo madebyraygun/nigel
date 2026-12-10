@@ -5155,7 +5155,8 @@ fn user_add_prints_a_temporary_password_once_and_warns_on_unencrypted_books() {
             ),
         )
         .stdout(predicate::str::contains(
-            "Nigel will now require sign-in. Run `nigel serve` and sign in as pat@example.com.",
+            "Nigel will now require sign-in. Sign in to `nigel serve` as pat@example.com — a server \
+             that is already running switches on its next request.",
         ))
         .stderr(predicate::str::contains("These books are not encrypted."))
         .get_output()

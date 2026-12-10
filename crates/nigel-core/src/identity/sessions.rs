@@ -207,6 +207,12 @@ pub fn find_session(
     }))
 }
 
+/// Whether a session last seen when `session` says is over an hour old at
+/// `now`, so that [`renew_session`] would write. Reads nothing.
+pub fn renewal_due(session: &ActiveSession, now: DateTime<Utc>) -> Result<bool> {
+    Ok(now - parse_stamp(&session.last_seen_at)? > Duration::seconds(RENEW_AFTER_SECONDS))
+}
+
 /// Slide a session's expiry forward once its last use is over an hour old:
 /// `expires_at = min(now + 30 days, created_at + 90 days)`. Answers the new
 /// expiry when it wrote one, `None` when the session was used within the hour
@@ -216,8 +222,7 @@ pub fn renew_session(
     session: &ActiveSession,
     now: DateTime<Utc>,
 ) -> Result<Option<String>> {
-    let last_seen = parse_stamp(&session.last_seen_at)?;
-    if now - last_seen <= Duration::seconds(RENEW_AFTER_SECONDS) {
+    if !renewal_due(session, now)? {
         return Ok(None);
     }
     let absolute = parse_stamp(&session.created_at)? + Duration::days(ABSOLUTE_DAYS);
@@ -253,6 +258,25 @@ mod tests {
 
     fn admin(conn: &Connection) -> i64 {
         insert_user(conn, "pat@example.com", "admin")
+    }
+
+    #[test]
+    fn renewal_is_due_only_after_an_hour() {
+        let (_dir, conn) = db();
+        let user = admin(&conn);
+        let start = at("2026-01-01T00:00:00Z");
+        let issued = create_session(
+            &conn,
+            SessionGrant::assume_verified(user),
+            SessionKind::Cookie,
+            None,
+            None,
+            start,
+        )
+        .unwrap();
+        let found = find_session(&conn, &issued.token, start).unwrap().unwrap();
+        assert!(!renewal_due(&found, at("2026-01-01T01:00:00Z")).unwrap());
+        assert!(renewal_due(&found, at("2026-01-01T01:00:01Z")).unwrap());
     }
 
     #[test]

@@ -81,8 +81,11 @@ recorded. See [Operator notices](docs/invoicing.md#operator-notices).
 opens for you. Add a user with `nigel user add` and the books switch to shared mode,
 where each person signs in with their own email, password and optional two-step code, and
 chooses their own password the first time. A shared server can be reached through a proxy
-or tunnel at the address set in `server_public_url`. Roles (admin, bookkeeper, read-only)
-are coming soon. See [Modes](docs/api.md#modes) and [Users](docs/commands.md#users).
+or tunnel at the address set in `server_public_url`. Each user has a role the server
+checks on every request: read-only users can view the books, reports and exports;
+bookkeepers can also import, categorize, reconcile, invoice and send documents; admins can
+also manage users and settings. See the [role matrix](docs/api.md#roles),
+[Modes](docs/api.md#modes) and [Users](docs/commands.md#users).
 
 ![Signing in](docs/screenshots/sign-in.png)
 

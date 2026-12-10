@@ -1,0 +1,602 @@
+[
+  {
+    "method": "POST",
+    "min": "read_only",
+    "path": "/api/account/password"
+  },
+  {
+    "method": "POST",
+    "min": "read_only",
+    "path": "/api/account/totp/confirm"
+  },
+  {
+    "method": "POST",
+    "min": "read_only",
+    "path": "/api/account/totp/remove"
+  },
+  {
+    "method": "POST",
+    "min": "read_only",
+    "path": "/api/account/totp/setup"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/accounts"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/accounts"
+  },
+  {
+    "method": "DELETE",
+    "min": "bookkeeper",
+    "path": "/api/accounts/{id}"
+  },
+  {
+    "method": "PATCH",
+    "min": "bookkeeper",
+    "path": "/api/accounts/{id}"
+  },
+  {
+    "method": "POST",
+    "min": "pre_auth",
+    "path": "/api/auth/login"
+  },
+  {
+    "method": "POST",
+    "min": "read_only",
+    "path": "/api/auth/logout"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/auth/me"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/categories"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/categories"
+  },
+  {
+    "method": "DELETE",
+    "min": "bookkeeper",
+    "path": "/api/categories/{id}"
+  },
+  {
+    "method": "PATCH",
+    "min": "bookkeeper",
+    "path": "/api/categories/{id}"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/categorize"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/clients"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/clients"
+  },
+  {
+    "method": "DELETE",
+    "min": "bookkeeper",
+    "path": "/api/clients/{id}"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/clients/{id}"
+  },
+  {
+    "method": "PATCH",
+    "min": "bookkeeper",
+    "path": "/api/clients/{id}"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/clients/{id}/archive"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/clients/{id}/unarchive"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/csv-profiles"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/document-kinds"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/document-kinds/{id}/reactivate"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/documents"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/documents"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/documents/sync"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/documents/{id}"
+  },
+  {
+    "method": "PATCH",
+    "min": "bookkeeper",
+    "path": "/api/documents/{id}"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/documents/{id}/accept"
+  },
+  {
+    "method": "POST",
+    "min": "admin",
+    "path": "/api/documents/{id}/countersign"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/documents/{id}/decline"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/documents/{id}/email-preview"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/documents/{id}/executed.pdf"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/documents/{id}/preview"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/documents/{id}/preview.pdf"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/documents/{id}/request-changes"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/documents/{id}/revise"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/documents/{id}/send"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/documents/{id}/signing-record"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/documents/{id}/signing-record.pdf"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/documents/{id}/withdraw"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/exports/balance"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/exports/cashflow"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/exports/expenses"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/exports/flagged"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/exports/k1"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/exports/pnl"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/exports/register"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/exports/tax"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/imports"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/imports/confirm"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/imports/formats"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/imports/preview"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/imports/upload"
+  },
+  {
+    "method": "DELETE",
+    "min": "bookkeeper",
+    "path": "/api/imports/{id}"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/imports/{id}/rejects"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/invoices"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/invoices"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/invoices/aging"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/invoices/next-number"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/invoices/sync"
+  },
+  {
+    "method": "DELETE",
+    "min": "bookkeeper",
+    "path": "/api/invoices/{number}"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/invoices/{number}"
+  },
+  {
+    "method": "PATCH",
+    "min": "bookkeeper",
+    "path": "/api/invoices/{number}"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/invoices/{number}/duplicate"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/invoices/{number}/email-preview"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/invoices/{number}/pay"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/invoices/{number}/preview"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/invoices/{number}/preview.pdf"
+  },
+  {
+    "method": "PUT",
+    "min": "bookkeeper",
+    "path": "/api/invoices/{number}/reminders"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/invoices/{number}/send"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/invoices/{number}/void"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/ping"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/reconcile"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/reconciliations"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/reports/balance"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/reports/cashflow"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/reports/expenses"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/reports/flagged"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/reports/k1"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/reports/pnl"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/reports/register"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/reports/tax"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/review/queue"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/review/{id}"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/review/{id}/apply"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/review/{id}/undo"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/rules"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/rules"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/rules/test"
+  },
+  {
+    "method": "DELETE",
+    "min": "bookkeeper",
+    "path": "/api/rules/{id}"
+  },
+  {
+    "method": "PATCH",
+    "min": "bookkeeper",
+    "path": "/api/rules/{id}"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/settings/app"
+  },
+  {
+    "method": "PUT",
+    "min": "admin",
+    "path": "/api/settings/app"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/settings/company"
+  },
+  {
+    "method": "PUT",
+    "min": "admin",
+    "path": "/api/settings/company"
+  },
+  {
+    "method": "POST",
+    "min": "admin",
+    "path": "/api/settings/data-dir"
+  },
+  {
+    "method": "POST",
+    "min": "admin",
+    "path": "/api/settings/password/change"
+  },
+  {
+    "method": "POST",
+    "min": "admin",
+    "path": "/api/settings/password/remove"
+  },
+  {
+    "method": "POST",
+    "min": "admin",
+    "path": "/api/settings/password/set"
+  },
+  {
+    "method": "POST",
+    "min": "admin",
+    "path": "/api/setup"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/status"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/sync"
+  },
+  {
+    "method": "PUT",
+    "min": "bookkeeper",
+    "path": "/api/sync/accounts/map"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/sync/accounts/refresh"
+  },
+  {
+    "method": "POST",
+    "min": "bookkeeper",
+    "path": "/api/sync/run"
+  },
+  {
+    "method": "POST",
+    "min": "admin",
+    "path": "/api/sync/setup"
+  },
+  {
+    "method": "PATCH",
+    "min": "bookkeeper",
+    "path": "/api/transactions/{id}"
+  },
+  {
+    "method": "POST",
+    "min": "admin",
+    "path": "/api/unlock"
+  },
+  {
+    "method": "GET",
+    "min": "admin",
+    "path": "/api/users"
+  },
+  {
+    "method": "POST",
+    "min": "admin",
+    "path": "/api/users"
+  },
+  {
+    "method": "PATCH",
+    "min": "admin",
+    "path": "/api/users/{id}"
+  },
+  {
+    "method": "POST",
+    "min": "admin",
+    "path": "/api/users/{id}/disable"
+  },
+  {
+    "method": "POST",
+    "min": "admin",
+    "path": "/api/users/{id}/enable"
+  },
+  {
+    "method": "POST",
+    "min": "admin",
+    "path": "/api/users/{id}/reset-password"
+  },
+  {
+    "method": "DELETE",
+    "min": "admin",
+    "path": "/api/users/{id}/sessions"
+  },
+  {
+    "method": "DELETE",
+    "min": "admin",
+    "path": "/api/users/{id}/totp"
+  }
+]

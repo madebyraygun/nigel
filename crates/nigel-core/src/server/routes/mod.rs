@@ -6,6 +6,10 @@
 //! The locked guard is layered over the whole `/api` router and exempts that
 //! short list by path, so a new endpoint is guarded by default — forgetting to
 //! mount it in the right place cannot expose a locked database.
+//!
+//! The role guard is a `route_layer` over every route here, so each is
+//! admitted by its entry in `authz::ROUTE_ROLES` on every router built from
+//! this one, and the 404 fallback needs only a session.
 
 pub mod account;
 pub mod accounts;
@@ -25,6 +29,7 @@ pub mod setup;
 pub mod status;
 pub mod sync;
 pub mod transactions;
+pub mod users;
 
 use axum::http::Uri;
 use axum::routing::get;
@@ -42,11 +47,108 @@ pub fn api_router(state: &AppState) -> Router<AppState> {
         .merge(sessions::routes())
         .merge(account::routes())
         .merge(data_router())
+        .route_layer(middleware::from_fn(super::authz::role_guard))
         .fallback(api_not_found)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             status::locked_guard,
         ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            hide_paths_in_errors,
+        ))
+}
+
+/// The most of an error body [`hide_paths_in_errors`] reads; a larger one is
+/// answered as a generic error with the same status, since it cannot be
+/// checked for paths.
+const ERROR_BODY_LIMIT: usize = 64 * 1024;
+
+/// On a shared server, an error answered to anyone below admin names no
+/// absolute path: a path under the data folder is given relative to it, as
+/// [`shown_path`] does, and one under the configuration folder relative to
+/// that, so a template or settings.json error still says which file.
+pub(in crate::server) async fn hide_paths_in_errors(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    request: axum::extract::Request,
+    next: middleware::Next,
+) -> axum::response::Response {
+    let admin = request
+        .extensions()
+        .get::<super::principal::Principal>()
+        .is_some_and(|p| p.satisfies(crate::identity::Role::Admin));
+    let response = next.run(request).await;
+    if admin
+        || state.mode() == super::mode::Mode::Local
+        || !(response.status().is_client_error() || response.status().is_server_error())
+    {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, ERROR_BODY_LIMIT).await else {
+        return generic_error(parts.status);
+    };
+    let Ok(mut json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return axum::response::Response::from_parts(parts, axum::body::Body::from(bytes));
+    };
+    let mut dirs = [
+        (state.data_dir(), "the data folder"),
+        (crate::settings::config_dir(), "the configuration folder"),
+    ];
+    dirs.sort_by_key(|(dir, _)| std::cmp::Reverse(dir.as_os_str().len()));
+    relative_paths_in(&mut json, &dirs);
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    axum::response::Response::from_parts(parts, axum::body::Body::from(json.to_string()))
+}
+
+/// An error envelope with `status` and the code that goes with it, saying
+/// nothing more.
+fn generic_error(status: axum::http::StatusCode) -> axum::response::Response {
+    use super::error::ApiErrorCode as Code;
+    use axum::http::StatusCode as S;
+    let code = match status {
+        S::BAD_REQUEST => Code::BadRequest,
+        S::UNAUTHORIZED => Code::Unauthorized,
+        S::FORBIDDEN => Code::Forbidden,
+        S::NOT_FOUND => Code::NotFound,
+        S::CONFLICT => Code::Conflict,
+        S::PAYLOAD_TOO_LARGE => Code::PayloadTooLarge,
+        S::LOCKED => Code::Locked,
+        S::NOT_IMPLEMENTED => Code::FeatureDisabled,
+        S::BAD_GATEWAY => Code::UpstreamFailed,
+        s if s.is_client_error() => Code::BadRequest,
+        _ => Code::Internal,
+    };
+    let mut response = axum::response::IntoResponse::into_response(ApiError::new(
+        code,
+        "The request could not be completed.",
+    ));
+    *response.status_mut() = status;
+    response
+}
+
+/// Every string in `value` with each of `dirs` dropped from the front of the
+/// paths under it, and named by its label where it stands alone.
+fn relative_paths_in(value: &mut serde_json::Value, dirs: &[(std::path::PathBuf, &str)]) {
+    match value {
+        serde_json::Value::String(text) => {
+            for (dir, label) in dirs {
+                let dir = dir.display().to_string();
+                if dir.len() < 2 {
+                    continue;
+                }
+                let under = format!("{dir}{}", std::path::MAIN_SEPARATOR);
+                *text = text.replace(&under, "").replace(&dir, label);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            items.iter_mut().for_each(|v| relative_paths_in(v, dirs));
+        }
+        serde_json::Value::Object(map) => {
+            map.values_mut().for_each(|v| relative_paths_in(v, dirs));
+        }
+        _ => {}
+    }
 }
 
 /// Every route that touches the database — one merge per domain as they land.
@@ -66,16 +168,22 @@ fn data_router() -> Router<AppState> {
         .merge(clients::routes())
         .merge(invoices::routes())
         .merge(documents::routes())
-        .merge(sync::routes());
+        .merge(sync::routes())
+        .merge(users::routes());
 
     // A route that exists only to prove `api_router` — the assembly every
     // endpoint is mounted into — actually applies the guard, without pinning
     // that proof to whichever real endpoint happens to exist.
     #[cfg(test)]
-    let router = router.route(
-        "/_guarded_probe",
-        get(|| async { Json(GuardProbe { ok: true }) }),
-    );
+    let router = router
+        .route(
+            "/_guarded_probe",
+            get(|| async { Json(GuardProbe { ok: true }) }),
+        )
+        .route(
+            "/_unlisted_probe",
+            get(|| async { Json(GuardProbe { ok: true }) }),
+        );
 
     router
 }
@@ -186,6 +294,24 @@ pub(super) fn deliver_notices(conn: &Connection) -> Vec<String> {
     match result {
         Ok(report) => report.failure_lines(),
         Err(e) => vec![format!("operator notices skipped: {e}")],
+    }
+}
+
+/// Whether an answer to `principal` may name a full path: yes for an admin or
+/// a local server, no for anyone else on a shared server, who is not told
+/// where the books live. Decided before the database gate is taken, so the
+/// path itself can be joined under the gate with [`shown_path`].
+pub(super) fn shows_full_paths(state: &AppState, principal: &super::principal::Principal) -> bool {
+    state.mode() == super::mode::Mode::Local || principal.satisfies(crate::identity::Role::Admin)
+}
+
+/// A file under `data_dir` as an answer names it: the full path when `full`,
+/// else relative to the data folder.
+pub(super) fn shown_path(full: bool, data_dir: &std::path::Path, relative: &str) -> String {
+    if full {
+        data_dir.join(relative).display().to_string()
+    } else {
+        relative.to_string()
     }
 }
 

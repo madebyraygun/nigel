@@ -220,6 +220,25 @@ impl ApiError {
             .with_details(serde_json::json!({ "reason": "role", "required": required.as_str() }))
     }
 
+    /// A route with no entry in the role table: refused for everyone.
+    pub fn no_role_entry() -> Self {
+        Self::new(
+            ApiErrorCode::Forbidden,
+            "This route has no role assigned, so no one may call it.",
+        )
+        .with_details(serde_json::json!({ "reason": "no_role_entry" }))
+    }
+
+    /// An operation that would move or re-key the books under a shared server.
+    pub fn shared_mode(message: impl Into<String>) -> Self {
+        Self::conflict(message, serde_json::json!({ "reason": "shared_mode" }))
+    }
+
+    /// An admin route aimed at the admin calling it.
+    pub fn self_action(message: impl Into<String>) -> Self {
+        Self::conflict(message, serde_json::json!({ "reason": "self" }))
+    }
+
     /// An account or user operation on a server with no users.
     pub fn local_mode() -> Self {
         Self::conflict(

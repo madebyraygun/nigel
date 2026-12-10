@@ -27,6 +27,8 @@ const HOUSEHOLD: PaletteBook[] = [
   },
 ];
 
+const NO_FOLDER: PaletteBook[] = [{ ...BOOKS[0], path: '' }];
+
 const SCREENS: PaletteScreen[] = NAV_ITEMS.map((item) => ({
   id: item.id,
   label: item.id === 'undo' ? 'Undo last import' : item.label,
@@ -65,6 +67,7 @@ const preview: Preview = {
     { name: 'empty', render: () => frame(true, 'zebra') },
     { name: 'books scope', render: () => frame(true, '', 'books') },
     { name: 'unencrypted book', render: () => frame(true, '', 'books', HOUSEHOLD) },
+    { name: 'book without a folder', render: () => frame(true, '', 'books', NO_FOLDER) },
   ],
 };
 

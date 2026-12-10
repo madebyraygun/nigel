@@ -19,16 +19,17 @@ export function paletteScreens(): PaletteScreen[] {
 /**
  * The open book, the only one there is until books can be switched. Its id is
  * the data directory, which is also what seeds the breadcrumb's monogram, so
- * the two tiles share a colour.
+ * the two tiles share a colour. A server that does not name the directory (a
+ * user below admin on a shared server) gets the book's name as both.
  */
 export function paletteBooks(status: StatusResponse | null, name: string): PaletteBook[] {
   if (!status) return [];
   return [
     {
-      id: status.dataDir,
+      id: status.dataDir ?? name,
       name,
       kind: status.profile === 'personal' ? 'Personal' : 'Business',
-      path: status.dataDir,
+      path: status.dataDir ?? '',
       encrypted: status.encrypted,
       open: true,
     },

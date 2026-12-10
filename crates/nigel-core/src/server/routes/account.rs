@@ -26,10 +26,10 @@ use super::super::error::{ApiError, ApiResult};
 use super::super::events::{emit, AuthEvent, EventKind};
 use super::super::extract::{PeerAddr, SecretJson};
 use super::super::principal::{Principal, SessionUser};
-use super::super::ratelimit::{account_key, client_ip, Attempt, ClientIp};
+use super::super::ratelimit::{account_key, client_ip, ClientIp};
 use super::super::secret::Secret;
 use super::super::state::AppState;
-use super::sessions::{report_full, retry_after_ms};
+use super::sessions::{retry_after_ms, Unsettled};
 
 /// The most an account-route body may be.
 pub const ACCOUNT_BODY_LIMIT: usize = 8 * 1024;
@@ -60,34 +60,41 @@ fn event<'a>(kind: EventKind, user: &'a SessionUser, ip: &'a ClientIp) -> AuthEv
 
 /// Admit an attempt for the signed-in user under the sign-in limits, or
 /// refuse it while their account or IP is locked.
-fn admit(state: &AppState, user: &SessionUser, ip: &ClientIp) -> ApiResult<Attempt> {
+fn admit<'a>(
+    state: &'a AppState,
+    user: &'a SessionUser,
+    ip: &'a ClientIp,
+) -> ApiResult<Unsettled<'a>> {
     let attempt = state
         .limiter
         .begin(&account_key(&user.email), true, &ip.bucket, Instant::now())
         .map_err(|wait| ApiError::too_many_wrong_passwords(retry_after_ms(wait)))?;
-    report_full(&attempt);
-    Ok(attempt)
+    Ok(Unsettled::new(
+        state,
+        attempt,
+        event(EventKind::Lockout, user, ip),
+    ))
 }
 
 /// Let the attempt's charge stand, and log any lockout it started.
-fn charge(state: &AppState, user: &SessionUser, ip: &ClientIp, attempt: Attempt) {
-    for bucket in state.limiter.failed(attempt) {
-        emit(&event(EventKind::Lockout, user, ip).reason(bucket.as_str()));
+fn charge(attempt: Unsettled<'_>) {
+    for event in attempt.fail() {
+        emit(&event);
     }
 }
 
 /// Admit an attempt and check the signed-in user's current password. On a
 /// right password the attempt comes back unsettled, for the caller to settle
 /// once it knows how the request ends; otherwise it is settled here.
-async fn admit_with_password(
-    state: &AppState,
-    user: &SessionUser,
-    ip: &ClientIp,
+async fn admit_with_password<'a>(
+    state: &'a AppState,
+    user: &'a SessionUser,
+    ip: &'a ClientIp,
     password: Secret,
-) -> ApiResult<Attempt> {
+) -> ApiResult<Unsettled<'a>> {
     let attempt = admit(state, user, ip)?;
     let Some(permit) = state.password_check().await else {
-        state.limiter.not_a_failure(attempt);
+        state.limiter.not_a_failure(attempt.take());
         return Err(ApiError::busy());
     };
     let id = user.id;
@@ -99,11 +106,11 @@ async fn admit_with_password(
     match verified {
         Ok(true) => Ok(attempt),
         Ok(false) => {
-            charge(state, user, ip, attempt);
+            charge(attempt);
             Err(ApiError::wrong_password())
         }
         Err(e) => {
-            state.limiter.not_a_failure(attempt);
+            state.limiter.not_a_failure(attempt.take());
             Err(e)
         }
     }
@@ -142,7 +149,7 @@ async fn change_password(
     let ip = client_ip(peer, &headers, state.config.client_ip_header);
     let attempt = admit(&state, &user, &ip)?;
     let Some(permit) = state.password_check().await else {
-        state.limiter.not_a_failure(attempt);
+        state.limiter.not_a_failure(attempt.take());
         return Err(ApiError::busy());
     };
 
@@ -165,28 +172,28 @@ async fn change_password(
     let result = match ran {
         Ok((_gate, result)) => result,
         Err(e) => {
-            state.limiter.not_a_failure(attempt);
+            state.limiter.not_a_failure(attempt.take());
             return Err(e);
         }
     };
 
     match result {
         Ok(()) => {
-            state.limiter.not_a_failure(attempt);
+            state.limiter.not_a_failure(attempt.take());
             emit(&event(EventKind::PasswordChanged, &user, &ip));
             Ok(Json(PasswordChanged { changed: true }))
         }
         Err(PasswordChangeError::WrongCurrentPassword) => {
-            charge(&state, &user, &ip, attempt);
+            charge(attempt);
             Err(ApiError::wrong_password())
         }
         Err(PasswordChangeError::Rule(rule)) => {
-            state.limiter.not_a_failure(attempt);
+            state.limiter.not_a_failure(attempt.take());
             Err(ApiError::bad_request(rule.to_string())
                 .with_details(serde_json::json!({ "reason": rule.reason_code() })))
         }
         Err(PasswordChangeError::Failed(e)) => {
-            state.limiter.not_a_failure(attempt);
+            state.limiter.not_a_failure(attempt.take());
             Err(e.into())
         }
     }
@@ -240,7 +247,7 @@ async fn totp_setup(
     let SecretJson(request) = body?;
     let ip = client_ip(peer, &headers, state.config.client_ip_header);
     let attempt = admit_with_password(&state, &user, &ip, request.current_password).await?;
-    state.limiter.not_a_failure(attempt);
+    state.limiter.not_a_failure(attempt.take());
 
     let id = user.id;
     let current = super::with_conn(&state, move |conn| users::get_user(conn, id))
@@ -369,32 +376,32 @@ async fn totp_remove(
     let check = match checked {
         Ok(check) => check,
         Err(e) => {
-            state.limiter.not_a_failure(attempt);
+            state.limiter.not_a_failure(attempt.take());
             return Err(e);
         }
     };
 
     match check {
         TotpCheck::Accepted => {
-            state.limiter.succeeded(attempt);
+            state.limiter.succeeded(attempt.take());
             emit(&event(EventKind::TotpRemoved, &user, &ip));
             Ok(Json(TotpChanged {
                 totp_enabled: false,
             }))
         }
         TotpCheck::Rejected => {
-            charge(&state, &user, &ip, attempt);
+            charge(attempt);
             Err(ApiError::code_mismatch())
         }
         TotpCheck::NotEnrolled => {
-            state.limiter.not_a_failure(attempt);
+            state.limiter.not_a_failure(attempt.take());
             Err(ApiError::conflict(
                 "Two-step verification is not on.",
                 serde_json::json!({ "reason": "totp_not_enabled" }),
             ))
         }
         TotpCheck::Unopenable => {
-            state.limiter.not_a_failure(attempt);
+            state.limiter.not_a_failure(attempt.take());
             emit(&event(EventKind::TotpUnavailable, &user, &ip));
             Err(ApiError::totp_unavailable())
         }

@@ -207,3 +207,99 @@ fn locked_books_are_local_until_the_server_unlocks_them_at_boot() {
     assert_eq!(ping.status, 401, "{ping:?}");
     assert!(ping.body.contains(r#""mode":"shared""#), "{ping:?}");
 }
+
+/// Sign in with a temporary password, choose a real one, and sign in again:
+/// answers a bearer token for a session that may do what the role allows.
+fn ready_session(server: &Server, host: &str, email: &str, temporary: &str) -> String {
+    let first = server.native_login(host, email, temporary);
+    let body = serde_json::json!({
+        "currentPassword": temporary,
+        "newPassword": "a long passphrase for tests"
+    })
+    .to_string();
+    let changed = server.request(
+        "POST",
+        "/api/account/password",
+        host,
+        Some(&first),
+        Some(&body),
+    );
+    assert_eq!(changed.status, 200, "{changed:?}");
+    server.native_login(host, email, "a long passphrase for tests")
+}
+
+#[test]
+fn an_admin_adds_a_read_only_user_who_can_read_and_not_write() {
+    let env = TestEnv::new();
+    init(&env);
+    let temporary = add_admin(&env, &[]);
+    let mut server = Server::start(&env, &[("NIGEL_SERVER_PUBLIC_URL", PUBLIC_URL)]);
+    let admin = ready_session(&server, PUBLIC_HOST, "pat@example.com", &temporary);
+
+    let add = r#"{"email":"sam@example.com","displayName":"Sam Example","role":"read_only"}"#;
+    let added = server.request("POST", "/api/users", PUBLIC_HOST, Some(&admin), Some(add));
+    assert_eq!(added.status, 201, "{added:?}");
+    let added: serde_json::Value = serde_json::from_str(&added.body).unwrap();
+    let sam_temporary = added["temporaryPassword"].as_str().unwrap().to_string();
+    let sam_id = added["user"]["id"].as_i64().unwrap();
+    let reader = ready_session(&server, PUBLIC_HOST, "sam@example.com", &sam_temporary);
+
+    let accounts = server.request("GET", "/api/accounts", PUBLIC_HOST, Some(&reader), None);
+    assert_eq!(accounts.status, 200, "{accounts:?}");
+    let write = r#"{"name":"Acme Checking","accountType":"checking"}"#;
+    let refused = server.request(
+        "POST",
+        "/api/accounts",
+        PUBLIC_HOST,
+        Some(&reader),
+        Some(write),
+    );
+    assert_eq!(refused.status, 403, "{refused:?}");
+    assert!(refused.body.contains(r#""reason":"role""#), "{refused:?}");
+    let status = server.request("GET", "/api/status", PUBLIC_HOST, Some(&reader), None);
+    assert!(status.body.contains(r#""dataDir":null"#), "{status:?}");
+
+    let moved = server.request(
+        "POST",
+        "/api/settings/data-dir",
+        PUBLIC_HOST,
+        Some(&admin),
+        Some(r#"{"path":"/tmp"}"#),
+    );
+    assert_eq!(moved.status, 409, "{moved:?}");
+    assert!(
+        moved.body.contains(r#""reason":"shared_mode""#),
+        "{moved:?}"
+    );
+
+    // A role changed with the CLI holds on the server's next request.
+    env.cmd()
+        .args(["user", "role", "sam@example.com", "bookkeeper"])
+        .timeout(common::TEST_TIMEOUT)
+        .assert()
+        .success();
+    let created = server.request(
+        "POST",
+        "/api/accounts",
+        PUBLIC_HOST,
+        Some(&reader),
+        Some(write),
+    );
+    assert_eq!(created.status, 201, "{created:?}");
+
+    let disabled = server.request(
+        "POST",
+        &format!("/api/users/{sam_id}/disable"),
+        PUBLIC_HOST,
+        Some(&admin),
+        None,
+    );
+    assert_eq!(disabled.status, 200, "{disabled:?}");
+    let gone = server.request("GET", "/api/accounts", PUBLIC_HOST, Some(&reader), None);
+    assert_eq!(gone.status, 401, "{gone:?}");
+
+    let stderr = server.stop();
+    assert!(stderr.contains("event=user_added"), "{stderr}");
+    assert!(stderr.contains("event=user_disabled"), "{stderr}");
+    assert!(!stderr.contains(&sam_temporary), "{stderr}");
+}

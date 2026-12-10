@@ -561,6 +561,16 @@ mod tests {
     const PAT: &str = "pat@example.com";
     const IP: &str = "203.0.113.9";
 
+    #[test]
+    fn a_dropped_attempt_keeps_its_charge() {
+        let limiter = LoginLimiter::default();
+        let now = Instant::now();
+        for _ in 0..ACCOUNT_FAILURES {
+            drop(limiter.begin(PAT, true, IP, now).unwrap());
+        }
+        assert!(limiter.begin(PAT, true, IP, now).is_err());
+    }
+
     const NOBODY: &str = "nobody@example.com";
 
     /// PAT is the one real user in these tests; every other address is

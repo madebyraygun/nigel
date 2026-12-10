@@ -255,9 +255,11 @@ Users are the people who sign in to a shared `nigel serve`, identified by email.
 commands open the books in the configured data directory like every other command, so an
 encrypted database is unlocked by the prompt, `NIGEL_DB_PASSWORD`, or
 `NIGEL_DB_PASSWORD_FILE`. Whoever can open the file has full authority over its users;
-this is also how a locked-out admin recovers. Once this table has a user, `nigel serve` admits only signed-in users;
-with none it stays in local mode with its token link. See "Modes" in
-[api.md](api.md#modes).
+this is also how a locked-out admin recovers: the CLI is not role-gated. Once this table
+has a user, `nigel serve` admits only signed-in users, each limited to what their role
+allows (see "Roles" in [api.md](api.md#roles)); with none it stays in local mode with its
+token link. A role change or a disable made here holds on a running server's next request.
+Admins can do the same over the API (`/api/users`). See "Modes" in [api.md](api.md#modes).
 
 ```bash
 nigel user add pat@example.com --name "Pat Example" --admin            # The first user must be --admin
@@ -281,6 +283,8 @@ nigel user reset-password pat@example.com --clear-totp                 # Also tu
 - Emails are trimmed, lower-cased and NFC-normalized, and refused if they contain
   whitespace or control characters; display names are trimmed and NFC-normalized. Emails are therefore matched
   without regard to case or surrounding spaces. An unknown email is an error naming it.
+- The first `add` says sign-in is now required, and that a server already running
+  switches on its next request.
 - The first `add` on unencrypted books warns that anyone who can read the file can read the books,
   and recommends `nigel password set` first.
 - Users are never deleted. The last enabled admin cannot be disabled or demoted.

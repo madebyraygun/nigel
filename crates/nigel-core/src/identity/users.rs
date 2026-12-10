@@ -354,6 +354,46 @@ pub fn set_role(conn: &Connection, id: i64, role: Role, now: DateTime<Utc>) -> R
     Ok(user)
 }
 
+/// Change a user's role, name or both in one transaction, keeping the
+/// last-admin rule `set_role` keeps. Neither given is an error.
+pub fn update_user(
+    conn: &Connection,
+    id: i64,
+    role: Option<Role>,
+    display_name: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<User> {
+    if role.is_none() && display_name.is_none() {
+        return Err(NigelError::Invalid(
+            "Give a role, a name or both to change.".into(),
+        ));
+    }
+    let display_name = display_name.map(clean_display_name).transpose()?;
+    let tx = immediate(conn)?;
+    let user = get_user(&tx, id)?.ok_or_else(|| not_found(id))?;
+    if let Some(role) = role {
+        if user.role == Role::Admin
+            && role != Role::Admin
+            && user.is_enabled()
+            && enabled_admins_other_than(&tx, id)? == 0
+        {
+            return Err(last_admin(&format!(
+                "{} is the only enabled admin. Make someone else an admin first.",
+                user.email
+            )));
+        }
+    }
+    tx.execute(
+        "UPDATE users SET role = COALESCE(?1, role), display_name = COALESCE(?2, display_name),
+                          updated_at = ?3
+          WHERE id = ?4",
+        params![role.map(Role::as_str), display_name, stamp(now), id],
+    )?;
+    let user = get_user(&tx, id)?.ok_or_else(|| not_found(id))?;
+    tx.commit()?;
+    Ok(user)
+}
+
 /// Disable a user and end every session they hold. Disabling a disabled user
 /// changes nothing and keeps the original `disabled_at`.
 pub fn disable_user(conn: &Connection, id: i64, now: DateTime<Utc>) -> Result<User> {
@@ -738,6 +778,49 @@ mod tests {
             NigelError::Conflict { code, .. } => code,
             other => panic!("expected a conflict, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn update_user_changes_role_and_name_together_and_keeps_the_last_admin() {
+        let (_dir, conn) = db();
+        let pat = add(&conn, "pat@example.com", Role::Admin).user;
+        let refused = update_user(
+            &conn,
+            pat.id,
+            Some(Role::Bookkeeper),
+            Some("Pat E."),
+            at(T0),
+        );
+        assert_eq!(conflict_code(refused.unwrap_err()), "last_admin");
+        assert_eq!(
+            get_user(&conn, pat.id).unwrap().unwrap().display_name,
+            "Pat Example"
+        );
+
+        let sam = add(&conn, "sam@example.com", Role::Admin).user;
+        let pat = update_user(
+            &conn,
+            pat.id,
+            Some(Role::Bookkeeper),
+            Some("Pat E."),
+            at(T0),
+        )
+        .unwrap();
+        assert_eq!(pat.role, Role::Bookkeeper);
+        assert_eq!(pat.display_name, "Pat E.");
+
+        assert!(matches!(
+            update_user(&conn, sam.id, None, Some("   "), at(T0)),
+            Err(NigelError::Invalid(_))
+        ));
+        assert!(matches!(
+            update_user(&conn, sam.id, None, None, at(T0)),
+            Err(NigelError::Invalid(_))
+        ));
+        assert!(matches!(
+            update_user(&conn, 999, Some(Role::ReadOnly), None, at(T0)),
+            Err(NigelError::NotFound(_))
+        ));
     }
 
     #[test]
