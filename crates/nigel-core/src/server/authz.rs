@@ -301,6 +301,174 @@ mod tests {
         }
     }
 
+    /// The matrix as decided, written out by hand rather than derived from
+    /// `ROUTE_ROLES`. The role matrix test, `docs/api.md` and
+    /// `role-table.json` all follow the table, so a wrong entry would pass
+    /// them; this fails instead. Change both together, deliberately.
+    const DECIDED: &str = "
+POST   /api/auth/login                                 pre-auth
+POST   /api/auth/logout                                read-only
+GET    /api/auth/me                                    read-only
+POST   /api/account/password                           read-only
+POST   /api/account/totp/setup                         read-only
+POST   /api/account/totp/confirm                       read-only
+POST   /api/account/totp/remove                        read-only
+GET    /api/ping                                       read-only
+GET    /api/status                                     read-only
+POST   /api/unlock                                     admin
+POST   /api/setup                                      admin
+GET    /api/users                                      admin
+POST   /api/users                                      admin
+PATCH  /api/users/{id}                                 admin
+POST   /api/users/{id}/disable                         admin
+POST   /api/users/{id}/enable                          admin
+POST   /api/users/{id}/reset-password                  admin
+DELETE /api/users/{id}/sessions                        admin
+DELETE /api/users/{id}/totp                            admin
+GET    /api/settings/app                               read-only
+PUT    /api/settings/app                               admin
+GET    /api/settings/company                           read-only
+PUT    /api/settings/company                           admin
+POST   /api/settings/data-dir                          admin
+POST   /api/settings/password/set                      admin
+POST   /api/settings/password/change                   admin
+POST   /api/settings/password/remove                   admin
+GET    /api/reports/pnl                                read-only
+GET    /api/reports/expenses                           read-only
+GET    /api/reports/tax                                read-only
+GET    /api/reports/cashflow                           read-only
+GET    /api/reports/balance                            read-only
+GET    /api/reports/flagged                            read-only
+GET    /api/reports/register                           read-only
+GET    /api/reports/k1                                 read-only
+GET    /api/exports/pnl                                read-only
+GET    /api/exports/expenses                           read-only
+GET    /api/exports/tax                                read-only
+GET    /api/exports/cashflow                           read-only
+GET    /api/exports/balance                            read-only
+GET    /api/exports/flagged                            read-only
+GET    /api/exports/register                           read-only
+GET    /api/exports/k1                                 read-only
+GET    /api/accounts                                   read-only
+POST   /api/accounts                                   bookkeeper
+PATCH  /api/accounts/{id}                              bookkeeper
+DELETE /api/accounts/{id}                              bookkeeper
+GET    /api/categories                                 read-only
+POST   /api/categories                                 bookkeeper
+PATCH  /api/categories/{id}                            bookkeeper
+DELETE /api/categories/{id}                            bookkeeper
+GET    /api/rules                                      read-only
+POST   /api/rules                                      bookkeeper
+POST   /api/rules/test                                 bookkeeper
+PATCH  /api/rules/{id}                                 bookkeeper
+DELETE /api/rules/{id}                                 bookkeeper
+GET    /api/imports                                    read-only
+GET    /api/imports/formats                            read-only
+GET    /api/imports/{id}/rejects                       read-only
+GET    /api/csv-profiles                               read-only
+POST   /api/imports/upload                             bookkeeper
+POST   /api/imports/preview                            bookkeeper
+POST   /api/imports/confirm                            bookkeeper
+DELETE /api/imports/{id}                               bookkeeper
+GET    /api/sync                                       read-only
+POST   /api/sync/setup                                 admin
+POST   /api/sync/accounts/refresh                      bookkeeper
+PUT    /api/sync/accounts/map                          bookkeeper
+POST   /api/sync/run                                   bookkeeper
+PATCH  /api/transactions/{id}                          bookkeeper
+POST   /api/categorize                                 bookkeeper
+GET    /api/review/queue                               read-only
+GET    /api/review/{id}                                read-only
+POST   /api/review/{id}/apply                          bookkeeper
+POST   /api/review/{id}/undo                           bookkeeper
+POST   /api/reconcile                                  bookkeeper
+GET    /api/reconciliations                            read-only
+GET    /api/clients                                    read-only
+GET    /api/clients/{id}                               read-only
+POST   /api/clients                                    bookkeeper
+PATCH  /api/clients/{id}                               bookkeeper
+DELETE /api/clients/{id}                               bookkeeper
+POST   /api/clients/{id}/archive                       bookkeeper
+POST   /api/clients/{id}/unarchive                     bookkeeper
+GET    /api/invoices                                   read-only
+GET    /api/invoices/aging                             read-only
+GET    /api/invoices/next-number                       read-only
+GET    /api/invoices/{number}                          read-only
+GET    /api/invoices/{number}/preview                  read-only
+GET    /api/invoices/{number}/preview.pdf              read-only
+POST   /api/invoices                                   bookkeeper
+PATCH  /api/invoices/{number}                          bookkeeper
+DELETE /api/invoices/{number}                          bookkeeper
+POST   /api/invoices/{number}/send                     bookkeeper
+POST   /api/invoices/{number}/email-preview            bookkeeper
+POST   /api/invoices/{number}/duplicate                bookkeeper
+POST   /api/invoices/{number}/void                     bookkeeper
+POST   /api/invoices/{number}/pay                      bookkeeper
+PUT    /api/invoices/{number}/reminders                bookkeeper
+POST   /api/invoices/sync                              bookkeeper
+GET    /api/documents                                  read-only
+GET    /api/documents/{id}                             read-only
+GET    /api/documents/{id}/preview                     read-only
+GET    /api/documents/{id}/preview.pdf                 read-only
+GET    /api/documents/{id}/signing-record.pdf          read-only
+GET    /api/documents/{id}/executed.pdf                read-only
+GET    /api/document-kinds                             read-only
+POST   /api/documents                                  bookkeeper
+PATCH  /api/documents/{id}                             bookkeeper
+POST   /api/documents/sync                             bookkeeper
+POST   /api/documents/{id}/send                        bookkeeper
+POST   /api/documents/{id}/email-preview               bookkeeper
+POST   /api/documents/{id}/accept                      bookkeeper
+POST   /api/documents/{id}/request-changes             bookkeeper
+POST   /api/documents/{id}/decline                     bookkeeper
+POST   /api/documents/{id}/countersign                 admin
+POST   /api/documents/{id}/withdraw                    bookkeeper
+POST   /api/documents/{id}/revise                      bookkeeper
+POST   /api/documents/{id}/signing-record              bookkeeper
+POST   /api/document-kinds/{id}/reactivate             bookkeeper
+";
+
+    #[test]
+    fn the_table_is_the_decided_matrix() {
+        let word = |access: &Access| match access {
+            Access::PreAuth => "pre-auth",
+            Access::Min(Role::ReadOnly) => "read-only",
+            Access::Min(Role::Bookkeeper) => "bookkeeper",
+            Access::Min(Role::Admin) => "admin",
+        };
+        let decided: BTreeSet<(String, String, String)> = DECIDED
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let cells: Vec<&str> = line.split_whitespace().collect();
+                assert_eq!(cells.len(), 3, "{line}");
+                (cells[0].into(), cells[1].into(), cells[2].into())
+            })
+            .collect();
+        let table: BTreeSet<(String, String, String)> = ROUTE_ROLES
+            .iter()
+            .map(|(m, p, a)| (m.to_string(), p.to_string(), word(a).to_string()))
+            .collect();
+        let missing: Vec<_> = decided.difference(&table).collect();
+        let extra: Vec<_> = table.difference(&decided).collect();
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "decided but not in the table: {missing:?}\nin the table but not decided: {extra:?}"
+        );
+    }
+
+    #[test]
+    fn every_user_route_is_admin_only() {
+        let users: Vec<_> = ROUTE_ROLES
+            .iter()
+            .filter(|(_, path, _)| path.starts_with("/api/users"))
+            .collect();
+        assert_eq!(users.len(), 8);
+        for (method, path, access) in users {
+            assert_eq!(*access, A, "{method} {path}");
+        }
+    }
+
     #[test]
     fn the_letterhead_countersigning_users_and_settings_writes_are_admin_only() {
         for (method, path) in [
