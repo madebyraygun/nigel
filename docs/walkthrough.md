@@ -2,11 +2,11 @@
 
 This walks through a complete tour of Nigel using the built-in demo data — exploring accounts, reviewing flagged transactions, adding rules, and running reports.
 
+The tour uses the terminal. The web app (`nigel serve`) has the same screens; the [README](../README.md) shows them.
+
 ## 1. Set up and load demo data
 
-On first launch, Nigel shows an onboarding screen to collect your name and business name:
-
-![Onboarding](screenshots/onboarding.png)
+On first launch, Nigel shows an onboarding screen to collect your name and business name.
 
 The onboarding offers three choices: view the demo, start fresh, or load an existing data directory. Choose "View the demo" to get started right away.
 
@@ -34,9 +34,7 @@ Try these next:
 
 Nigel created a checking account with 18 months of sample transactions (dynamically generated from the current date backwards), added 10 categorization rules, and auto-categorized everything it could. The remaining transactions are flagged for review. It also added three invoicing clients and four invoices — one paid, one partly paid, one sent and awaiting payment, and one still a draft — so the invoice and client screens have something in them.
 
-Running `nigel` with no arguments launches the interactive dashboard — your main hub for everything:
-
-![Dashboard](screenshots/dashboard.png)
+Running `nigel` with no arguments launches the interactive dashboard — your main hub for everything.
 
 The dashboard shows YTD financials, account balances, a monthly cash flow chart, and a menu to browse, review, import, reconcile, manage accounts and rules, view and export reports, and switch data files.
 
@@ -115,9 +113,7 @@ Four new rules knocked out 35 transactions across 18 months. Now 49 remain for m
 
 ## 5. Review flagged transactions
 
-Run `nigel review` to step through the remaining flagged items. Nigel shows a full-screen TUI with the category list pinned at the top, a progress bar, and the transaction details:
-
-![Review](screenshots/review.png)
+Run `nigel review` to step through the remaining flagged items. Nigel shows a full-screen TUI with the category list pinned at the top, a progress bar, and the transaction details.
 
 Type to filter categories — as you type, matching categories appear below the input. Use Up/Down to select, Enter to confirm. After picking a category, you can optionally set a vendor name and create a rule for future matches.
 
@@ -142,23 +138,17 @@ Reconciled! Calculated: $XX,XXX.XX
 $ nigel report pnl
 ```
 
-![Profit & Loss](screenshots/pnl-report.png)
-
 This shows an interactive P&L for the current year. Since demo data spans 18 months, there will always be income and expenses in the current year.
 
 ```
 $ nigel report expenses
 ```
 
-![Expense Breakdown](screenshots/expense-report.png)
-
 You can also browse the full transaction register interactively:
 
 ```
 $ nigel browse register
 ```
-
-![Register](screenshots/register.png)
 
 The register starts at today and scrolls backwards through all transactions. Use arrow keys to navigate, `e` to edit a transaction's category or vendor inline, `f` to toggle flags, `d` to jump to a date, `g` to jump to a page, `i` to find a transaction by ID, and `/` to search.
 
