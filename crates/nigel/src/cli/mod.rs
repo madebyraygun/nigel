@@ -713,6 +713,10 @@ pub enum InvoiceRemindCommands {
         /// reminders off, as a preview of the first run
         #[arg(long)]
         dry_run: bool,
+        /// With --dry-run, print each email in full as it would go: headers,
+        /// greeting, body and sign-off
+        #[arg(long, requires = "dry_run")]
+        show_email: bool,
     },
     /// Put one invoice back in the reminder cadence.
     On {

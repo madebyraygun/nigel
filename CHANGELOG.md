@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+- **A greeting on payment reminders** — Settings → Letterhead has a **Reminder email greeting** that opens every reminder. It takes the invoice greeting's placeholders plus `${daysOverdue}`; a contact with no name is greeted by the client's name, so `Hi ${firstName},` never reads `Hi ,`. Empty, the reminder reads as before. See "The email" under "Payment reminders" in `docs/invoicing.md`
+- **One email sign-off** — Settings → Letterhead has an **Email sign-off**, such as `Thanks,` and your name, that closes every invoice, document (request and signed copy) and reminder email after a blank line, and shows in the send previews. Its one placeholder is `${companyName}`. Empty, the default, leaves every email as it was. See "The email sign-off" in `docs/invoicing.md`
+- **`nigel invoice remind run --dry-run --show-email`** prints each reminder the run would send in full, greeting and sign-off included
+
 ## [1.2.0] - 2026-12-10
 
 ### Added

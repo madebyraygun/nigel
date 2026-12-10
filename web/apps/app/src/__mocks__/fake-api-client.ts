@@ -1071,6 +1071,8 @@ export class FakeApiClient implements ApiClient {
     paymentInstructions: "",
     invoiceEmailGreeting: "",
     documentEmailGreeting: "",
+    reminderEmailGreeting: "",
+    emailSignOff: "",
   } satisfies Company;
   /** Only `setCompany` throws this, so a save failure can be told from a load one. */
   companyError: Error | null = null;

@@ -54,6 +54,8 @@ const COMPANY_FIELDS: readonly (keyof Company)[] = [
   'paymentInstructions',
   'invoiceEmailGreeting',
   'documentEmailGreeting',
+  'reminderEmailGreeting',
+  'emailSignOff',
   'logo',
 ];
 
@@ -380,6 +382,8 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
     paymentInstructions: this.onCompanyInput('paymentInstructions'),
     invoiceEmailGreeting: this.onCompanyInput('invoiceEmailGreeting'),
     documentEmailGreeting: this.onCompanyInput('documentEmailGreeting'),
+    reminderEmailGreeting: this.onCompanyInput('reminderEmailGreeting'),
+    emailSignOff: this.onCompanyInput('emailSignOff'),
   };
 
   private onCompanyInput(field: keyof Company): (event: Event) => void {
@@ -788,6 +792,34 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
           <p class="note">
             Opens the email that carries each document. You can change it on any send.
             Placeholders: ${greetingPlaceholderList('document')}
+          </p>
+        </div>
+        <div>
+          <wa-textarea
+            label="Reminder email greeting"
+            rows="3"
+            data-reminder-greeting
+            .value=${live(company.reminderEmailGreeting)}
+            ?disabled=${disabled}
+            @input=${this.companyInput.reminderEmailGreeting}
+          ></wa-textarea>
+          <p class="note">
+            Opens every payment reminder. A missing contact name reads as the client's name.
+            Placeholders: ${greetingPlaceholderList('reminder')}
+          </p>
+        </div>
+        <div>
+          <wa-textarea
+            label="Email sign-off"
+            rows="3"
+            data-email-sign-off
+            .value=${live(company.emailSignOff)}
+            ?disabled=${disabled}
+            @input=${this.companyInput.emailSignOff}
+          ></wa-textarea>
+          <p class="note">
+            Closes every invoice, document and reminder email. Leave it empty to add nothing.
+            Placeholders: ${greetingPlaceholderList('signOff')}
           </p>
         </div>
         <wc-logo-field

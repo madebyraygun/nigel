@@ -5,8 +5,8 @@ use crate::error::{NigelError, Result};
 use crate::invoicing::clients::get_client;
 use crate::invoicing::gateway::{AssetPublisher, Mailer, PaymentGateway, INVOICE_ATTACHMENT};
 use crate::invoicing::greeting::{
-    fill_placeholders, EmailPreview, GreetingValues, PreviewEmail, PreviewRole,
-    PREVIEW_LINK_PLACEHOLDER,
+    append_sign_off, fill_placeholders, saved_sign_off, EmailPreview, GreetingValues, PreviewEmail,
+    PreviewRole, PREVIEW_LINK_PLACEHOLDER,
 };
 use crate::invoicing::invoices::{
     ensure_not_void, get_invoice, mark_published, set_email_greeting, set_payment_link,
@@ -231,6 +231,7 @@ pub fn preview_invoice_email(
     ensure_not_void(&invoice, "sent")?;
     let recipients = require_recipients(conn, &client)?;
     ensure_payable(&invoice)?;
+    let sign_off = saved_sign_off(conn)?;
 
     let (items, money) = invoice_figures(conn, &invoice)?;
     let subject = invoice_email_subject(company, invoice.number);
@@ -242,14 +243,17 @@ pub fn preview_invoice_email(
         company,
         money.balance,
     );
-    let body = render_email_text(
-        &invoice,
-        &items,
-        &money,
-        payment_instructions,
-        &subject,
-        PREVIEW_LINK_PLACEHOLDER,
-        greeting.as_deref(),
+    let body = append_sign_off(
+        render_email_text(
+            &invoice,
+            &items,
+            &money,
+            payment_instructions,
+            &subject,
+            PREVIEW_LINK_PLACEHOLDER,
+            greeting.as_deref(),
+        ),
+        sign_off.as_deref(),
     );
     Ok(EmailPreview {
         emails: vec![PreviewEmail {
@@ -348,6 +352,7 @@ fn run<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
     ensure_not_void(&invoice, "sent").map_err(|e| (Precheck, e))?;
     let recipients = require_recipients(conn, &client).map_err(|e| (Precheck, e))?;
     ensure_payable(&invoice).map_err(|e| (Precheck, e))?;
+    let sign_off = saved_sign_off(conn).map_err(|e| (Precheck, e))?;
     trace.done(Precheck, StepOutcome::Ok);
 
     // Create the Stripe link once; reuse on resend.
@@ -431,14 +436,17 @@ fn run<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
         branding.company,
         rendered.money.balance,
     );
-    let body = render_email_text(
-        &invoice,
-        &rendered.items,
-        &rendered.money,
-        branding.payment_instructions,
-        &subject,
-        &public_url,
-        filled.as_deref(),
+    let body = append_sign_off(
+        render_email_text(
+            &invoice,
+            &rendered.items,
+            &rendered.money,
+            branding.payment_instructions,
+            &subject,
+            &public_url,
+            filled.as_deref(),
+        ),
+        sign_off.as_deref(),
     );
     mailer
         .send_invoice(&recipients.to, &recipients.cc, &subject, &body, &pdf)
@@ -748,6 +756,63 @@ mod tests {
         assert_eq!(
             crate::invoicing::invoices::email_greeting(&conn, id).unwrap(),
             Some(template.into())
+        );
+    }
+
+    /// The saved sign-off closes the email and its preview after a blank line;
+    /// with none saved, the email ends where it always has.
+    #[test]
+    fn the_saved_sign_off_closes_the_email_and_its_preview() {
+        let (_d, conn) = test_conn();
+        let send = |conn: &Connection, id: i64| {
+            let mail = FakeMail::default();
+            let gw = FakeGw {
+                create_calls: RefCell::new(0),
+            };
+            let outcome = send_invoice(
+                conn,
+                id,
+                "2026-08-04",
+                &brand("billing@example.test"),
+                None,
+                &gw,
+                &FakePub,
+                &mail,
+            )
+            .unwrap();
+            let body = mail.body.borrow().clone();
+            (body, outcome.public_url)
+        };
+        let id = seed(&conn);
+        let (bare, _) = send(&conn, id);
+        assert!(
+            bare.ends_with("\n\nThe invoice is also attached as a PDF."),
+            "unchanged with no sign-off: {bare}"
+        );
+
+        crate::db::set_metadata(&conn, "company_name", "Initech").unwrap();
+        crate::db::set_metadata(
+            &conn,
+            crate::invoicing::greeting::SIGN_OFF_KEY,
+            "Thanks,\n${companyName}",
+        )
+        .unwrap();
+        let branding = brand("billing@example.test");
+        let preview = preview_invoice_email(
+            &conn,
+            id,
+            branding.company,
+            branding.payment_instructions,
+            None,
+        )
+        .unwrap();
+        let (signed, url) = send(&conn, id);
+        assert_eq!(signed, format!("{bare}\n\nThanks,\nInitech"));
+        assert_eq!(
+            preview.emails[0]
+                .body
+                .replace(PREVIEW_LINK_PLACEHOLDER, &url),
+            signed
         );
     }
 

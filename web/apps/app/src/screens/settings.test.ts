@@ -171,6 +171,8 @@ describe('settings screen', () => {
         paymentInstructions: 'ACH to Juniper Labs',
         invoiceEmailGreeting: 'Thanks for the work this month.',
         documentEmailGreeting: 'Here is the agreement we discussed.',
+        reminderEmailGreeting: 'Hi ${firstName},',
+        emailSignOff: 'Thanks,\nInitech',
       };
       const { el } = await mount(client);
 
@@ -181,6 +183,8 @@ describe('settings screen', () => {
       expect(textarea(el, 1).value).toBe('ACH to Juniper Labs');
       expect(textarea(el, 2).value).toBe('Thanks for the work this month.');
       expect(textarea(el, 3).value).toBe('Here is the agreement we discussed.');
+      expect(textarea(el, 4).value).toBe('Hi ${firstName},');
+      expect(textarea(el, 5).value).toBe('Thanks,\nInitech');
 
       // A store refresh must not re-seed the form under someone typing.
       await type(el, input(el, 0), 'Juniper Studio');
@@ -265,6 +269,38 @@ describe('settings screen', () => {
       const again = await mount(client);
       expect(textarea(again.el, 2).value).toBe('Thanks for the work this month, Acme.');
       expect(textarea(again.el, 3).value).toBe('Here is the Globex agreement.');
+    });
+
+    it('edits the reminder greeting and the email sign-off and saves them with the letterhead', async () => {
+      const { el, client } = await mount();
+      const reminder = el.shadowRoot?.querySelector('[data-reminder-greeting]');
+      const signOff = el.shadowRoot?.querySelector('[data-email-sign-off]');
+      expect(reminder?.getAttribute('label')).toBe('Reminder email greeting');
+      expect(signOff?.getAttribute('label')).toBe('Email sign-off');
+      expect(reminder?.nextElementSibling?.textContent).toMatch(/Opens every payment reminder/);
+      expect(reminder?.nextElementSibling?.textContent).toContain('${daysOverdue}');
+      expect(signOff?.nextElementSibling?.textContent).toMatch(
+        /Closes every invoice, document and reminder email/,
+      );
+      expect(signOff?.nextElementSibling?.textContent).toContain('${companyName}');
+      expect(signOff?.nextElementSibling?.textContent).not.toContain('${firstName}');
+
+      await type(el, textarea(el, 4), 'Hi ${firstName}, a quick reminder.');
+      await type(el, textarea(el, 5), 'Thanks,\nAcme');
+      expect(saveBar(el)?.getAttribute('message')).toBe('Unsaved changes to the letterhead');
+
+      barButton(el, 'Save').click();
+      await settle(el);
+
+      expect(client.calls.filter((c) => c === 'setCompany')).toHaveLength(1);
+      expect(client.company.reminderEmailGreeting).toBe('Hi ${firstName}, a quick reminder.');
+      expect(client.company.emailSignOff).toBe('Thanks,\nAcme');
+      expect(saveBar(el)).toBeFalsy();
+
+      el.remove();
+      const again = await mount(client);
+      expect(textarea(again.el, 4).value).toBe('Hi ${firstName}, a quick reminder.');
+      expect(textarea(again.el, 5).value).toBe('Thanks,\nAcme');
     });
 
     it('says Saved beside the title for a moment after a save', async () => {

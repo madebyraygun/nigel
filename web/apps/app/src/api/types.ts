@@ -574,6 +574,10 @@ export interface Company {
   invoiceEmailGreeting: string;
   /** The default opening paragraph of a document email. Empty means none. */
   documentEmailGreeting: string;
+  /** The opening paragraph of every payment reminder. Empty means none. */
+  reminderEmailGreeting: string;
+  /** The closing lines of every invoice, document and reminder email. Empty means none. */
+  emailSignOff: string;
 }
 
 /** `POST /api/settings/data-dir` — answers with the new database's status. */

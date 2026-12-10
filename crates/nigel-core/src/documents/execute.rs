@@ -324,6 +324,14 @@ fn email_signed_copies<P: DocumentPublisher, M: Mailer>(
         ));
         return;
     }
+    // The signature is already recorded, so a sign-off that cannot be read
+    // costs the confirmation its closing line, never the confirmation itself.
+    let sign_off = crate::invoicing::greeting::saved_sign_off(conn).unwrap_or_else(|e| {
+        warnings.push(format!(
+            "Warning: the signed copies were emailed without the email sign-off ({e})."
+        ));
+        None
+    });
     let pdf_name = attachment_name(&document.title, version.number);
     let executed = record.and_then(|r| r.executed.as_ref().ok());
     let attachments_for = |role: RecipientRole| {
@@ -369,17 +377,20 @@ fn email_signed_copies<P: DocumentPublisher, M: Mailer>(
     let mut missed = Vec::new();
     for r in &frozen {
         let url = publisher.map(|p| document_page_url(p.public_base(), &document.token, &r.token));
-        let text = render_signed_email_text(
-            &r.name,
-            &document.title,
-            version.number,
-            &signed_by,
-            url.as_deref(),
-            match (executed, record) {
-                (Some(_), _) => Attached::ExecutedCopy,
-                (None, Some(_)) => Attached::SignedAndRecord,
-                (None, None) => Attached::SignedOnly,
-            },
+        let text = crate::invoicing::greeting::append_sign_off(
+            render_signed_email_text(
+                &r.name,
+                &document.title,
+                version.number,
+                &signed_by,
+                url.as_deref(),
+                match (executed, record) {
+                    (Some(_), _) => Attached::ExecutedCopy,
+                    (None, Some(_)) => Attached::SignedAndRecord,
+                    (None, None) => Attached::SignedOnly,
+                },
+            ),
+            sign_off.as_deref(),
         );
         let to = format_address(Some(&r.name), &r.email);
         let sent = mailer.send(&OutgoingMail {
@@ -901,6 +912,34 @@ mod tests {
             latest_version(&conn, id).unwrap().executed_public_checksum,
             None
         );
+    }
+
+    #[test]
+    fn the_saved_sign_off_closes_every_signed_copy_email() {
+        let (dir, conn) = test_conn();
+        let (id, p, s) = executed(&conn, dir.path());
+        crate::db::set_metadata(&conn, "company_name", "Initech").unwrap();
+        crate::db::set_metadata(
+            &conn,
+            crate::invoicing::greeting::SIGN_OFF_KEY,
+            "Thanks,\n${companyName}",
+        )
+        .unwrap();
+        let document = get_document(&conn, id).unwrap();
+        let version = latest_version(&conn, id).unwrap();
+        let m = FakeMailer::default();
+        complete_execution(&conn, dir.path(), id, "Initech", Ok(&p), Some(&s), Ok(&m));
+        let sent = m.sent.borrow();
+        let frozen = recipients(&conn, version.id).unwrap();
+        assert_eq!(sent.len(), frozen.len());
+        for (mail, r) in sent.iter().zip(&frozen) {
+            let url = document_page_url(FakeDocumentPublisher::BASE, &document.token, &r.token);
+            assert!(
+                mail.text.ends_with(&format!("{url}\n\nThanks,\nInitech\n")),
+                "{}",
+                mail.text
+            );
+        }
     }
 
     #[test]
