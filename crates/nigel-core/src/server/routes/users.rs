@@ -251,13 +251,15 @@ async fn update(
                 "You can't change your own role. Ask another admin.",
             ));
         }
-        users::update_user(
-            conn,
-            id,
-            role,
-            body.display_name.as_deref(),
-            crate::clock::now_utc(),
-        )?;
+        if role.is_some() || body.display_name.is_some() {
+            users::update_user(
+                conn,
+                id,
+                role,
+                body.display_name.as_deref(),
+                crate::clock::now_utc(),
+            )?;
+        }
         Ok((before, row(conn, id)?))
     })
     .await?;

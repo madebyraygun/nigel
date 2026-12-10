@@ -871,6 +871,12 @@ async fn an_admin_cannot_act_on_themselves_except_to_sign_out() {
     }
     let (status, json) = send(
         &app,
+        bearer("PATCH", &me, &token, Some(r#"{"role":"admin"}"#)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the same role is a no-op: {json}");
+    let (status, json) = send(
+        &app,
         bearer(
             "PATCH",
             &me,
