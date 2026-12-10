@@ -1,6 +1,6 @@
 ---
 id: decision-11
-title: 'The 2.0 plan: multiuser first, then money, phased to a February release'
+title: 'The 2.0 plan: multiuser first, then money, in four phases'
 date: '2026-10-23 17:17'
 status: accepted
 ---
@@ -28,16 +28,18 @@ Two constraints shape what runs in parallel. Database migrations land in order, 
 work that adds one (integer money, users and sessions, attribution, the books package)
 runs one at a time. Integer money (TASK-59) and write attribution (TASK-32.4) both touch
 every write path, so they do not run side by side. The pace is set less by code than by
-the operator's review time, time at a Mac for the Swift shell, and App Review.
+the operator's review time, time at a Mac for the Swift shell, and App Review. Raygun's own books come first;
+the Mac App Store app and Nigel Cloud are built when there is time.
 
 ## Decision
 
 Multiuser comes before integer money, in the smallest form that gives each person their
 own login, and the Mac app's remote mode follows it directly. The rest of 2.0 runs in four
-phases toward a release in early February 2027, with about four parallel tracks (core,
-web, invoices and contracts, specs and docs) and the operator owning the Mac track.
+phases, in order, with no release date. The Mac App Store release happens when there is
+time. About four tracks run in parallel (core, web, invoices and contracts, specs and
+docs), and the operator owns the Mac track.
 
-**Phase 1, now to mid-November — logins and a public address.**
+**Phase 1 — logins and a public address.**
 - Multiuser core: users and sessions (32.1), auth and login/logout (32.2), roles (32.3),
   the SPA login and user screens (32.8), and the deployment guide with a public
   address, TLS and a trusted host (32.9). The operator's server on bee is the first
@@ -48,27 +50,26 @@ web, invoices and contracts, specs and docs) and the operator owning the Mac tra
   154.17, 154.10, 124), small safety fixes (155, 53, 54, 55), test reliability (42, 56,
   121, 127, 156), and specs for the books package (163) and recovery codes (161).
 
-**Phase 2, mid-November to early December — money and the TUI's retirement.**
+**Phase 2 — money and the TUI's retirement.**
 - Integer money (TASK-59), alone on the data layer.
 - Retiring the TUI dashboard: 128–130 and 123, then 131 → 132 → 133 → 134, and 116.
 - Invoices: schedules on the web (140.1–140.4), 157, 146, 147, 136–138, 142, 37, and the
   merge automation (158).
 - Swift shell second phase (native sidebar, menus, settings window).
 
-**Phase 3, December — the rest of multiuser, storage, contracts, delivery.**
+**Phase 3 — the rest of multiuser, storage, contracts, delivery.**
 - Multiuser completion: attribution (32.4), audit log (32.5), import history (32.6),
   optimistic concurrency (32.7), and server packaging (151).
 - Storage and secrets in order: books package (163), recovery codes (161), service keys
   in the keychain (160); the Mac app's books location (150.2) after 163.
 - Contracts drafting (109.9, 109.10) and 109.14, 109.15, 109.8; local delivery
-  (114.1–114.5); Nigel Cloud delivery (115.3); bookkeeper access to a self-hosted server
-  (164). Nigel Cloud's role in bookkeeper sharing is 3.0 (decision-12).
+  (114.1–114.5), which 2.0 requires; bookkeeper access to a self-hosted server (164).
+  Nigel Cloud delivery (115.3) is in 2.0 only if it is ready, and follows it otherwise. Nigel Cloud's role in bookkeeper sharing is 3.0 (decision-12).
 - Swift shell third phase, and store work 150.4–150.7.
 
-**Phase 4, January 2027 — launch.** The accessibility pass (58), the first-run guide
+**Phase 4 — launch.** The accessibility pass (58), the first-run guide
 (154.18), the logo (154.13, when the art lands), nigel.works (115.1), the docs pass (152),
-the App Review kit and TestFlight (150.8–150.10) with two to three weeks allowed for review,
-and the release (153) in early February.
+the App Review kit and TestFlight (150.8–150.10), and the release (153).
 
 ## Consequences
 
@@ -82,4 +83,4 @@ and the release (153) in early February.
   server stays on loopback or a private network.
 - Remote mode on the Mac depends on 32.2 and 32.9, so the Swift shell's first phase is
   scheduled to finish when they do, and its native-chrome phases slide later.
-- The dates are estimates for planning order, not commitments; the order is the decision.
+- There are no dates. The order is the decision.

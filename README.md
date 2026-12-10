@@ -111,8 +111,9 @@ dialogs for exports and a button that shows the books folder in your file manage
 
 ## Install
 
-**The desktop app.** A signed desktop app is coming, starting with the Mac App Store. Until
-then, build it from source; the source is MIT, so it is the same app:
+**The desktop app.** The Mac app will be a free download from the Mac App Store. For now,
+build the desktop app from source on any platform; the source is MIT, so it is the same
+app:
 
 ```bash
 cd web && npm ci && npm run build
@@ -246,4 +247,4 @@ the theme and API conventions, see [web/README.md](web/README.md). The architect
 
 ## License
 
-MIT
+MIT. The name and icon are covered by the [trademark policy](TRADEMARK.md).
