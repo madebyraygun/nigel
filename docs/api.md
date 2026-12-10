@@ -155,6 +155,9 @@ or a disable takes effect on the user's next request without a new sign-in.
   `dataDirDisplay` as `null` to anyone below admin, and `POST
   /api/imports/confirm` and `POST /api/sync/run` name their `snapshot`
   relative to the data folder (`snapshots/…`) rather than as a full path.
+  An error answered to anyone below admin names a file under the data
+  folder relative to it (`templates/invoice.html`) and one under the
+  configuration folder relative to that (`settings.json`).
 
 | Method | Route | Minimum role |
 |---|---|---|

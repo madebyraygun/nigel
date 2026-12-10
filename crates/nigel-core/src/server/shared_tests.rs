@@ -2649,3 +2649,63 @@ async fn a_login_sweeps_expired_sessions_before_it_issues_one() {
         .unwrap();
     assert_eq!(count, 1);
 }
+
+#[tokio::test]
+async fn a_template_error_names_the_file_relative_to_the_data_folder_below_admin() {
+    let _config = TempConfig::new();
+    let (_dir, db_path, ids) = matrix_books();
+    let data_dir = db_path.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(data_dir.join("templates")).unwrap();
+    std::fs::write(data_dir.join("templates/invoice.html"), "<p>{{NOPE}}</p>").unwrap();
+    let (app, _state) = served_app(&db_path, public_config());
+    let (pat, rae) = (bearer_for(&db_path, ids[0]), bearer_for(&db_path, ids[2]));
+    let full = data_dir.display().to_string();
+
+    let mut uris = vec!["/api/invoices/1248/preview"];
+    if cfg!(feature = "pdf") {
+        uris.push("/api/invoices/1248/preview.pdf");
+    }
+    for uri in uris {
+        let (status, json) = send(&app, bearer("GET", uri, &rae, None)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {json}");
+        let message = json["error"]["message"].as_str().unwrap();
+        assert!(message.contains("templates/invoice.html"), "{message}");
+        assert!(!json.to_string().contains(&full), "{uri}: {json}");
+
+        let (status, json) = send(&app, bearer("GET", uri, &pat, None)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {json}");
+        assert!(
+            json.to_string().contains(&full),
+            "an admin sees the path: {json}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_settings_file_is_named_without_its_folder_below_admin() {
+    let _config = TempConfig::new();
+    let (_dir, db_path, ids) = matrix_books();
+    let (app, _state) = served_app(&db_path, public_config());
+    let (pat, rae) = (bearer_for(&db_path, ids[0]), bearer_for(&db_path, ids[2]));
+    let bytes = crate::settings::write_malformed_settings();
+    let config = crate::settings::config_dir().display().to_string();
+
+    for uri in ["/api/settings/app", "/api/sync"] {
+        let (status, json) = send(&app, bearer("GET", uri, &rae, None)).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {json}");
+        assert_eq!(json["error"]["details"]["reason"], "settings_unreadable");
+        let message = json["error"]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("settings.json could not be read"),
+            "{message}"
+        );
+        assert!(!json.to_string().contains(&config), "{uri}: {json}");
+
+        let (_, json) = send(&app, bearer("GET", uri, &pat, None)).await;
+        assert!(
+            json.to_string().contains(&config),
+            "an admin sees the path: {json}"
+        );
+    }
+    crate::settings::assert_settings_untouched(&bytes);
+}

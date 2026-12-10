@@ -53,6 +53,77 @@ pub fn api_router(state: &AppState) -> Router<AppState> {
             state.clone(),
             status::locked_guard,
         ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            hide_paths_in_errors,
+        ))
+}
+
+/// The most of an error body [`hide_paths_in_errors`] reads; a larger one
+/// passes through untouched.
+const ERROR_BODY_LIMIT: usize = 64 * 1024;
+
+/// On a shared server, an error answered to anyone below admin names no
+/// absolute path: a path under the data folder is given relative to it, as
+/// [`shown_path`] does, and one under the configuration folder relative to
+/// that, so a template or settings.json error still says which file.
+async fn hide_paths_in_errors(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    request: axum::extract::Request,
+    next: middleware::Next,
+) -> axum::response::Response {
+    let admin = request
+        .extensions()
+        .get::<super::principal::Principal>()
+        .is_some_and(|p| p.satisfies(crate::identity::Role::Admin));
+    let response = next.run(request).await;
+    if admin
+        || state.mode() == super::mode::Mode::Local
+        || !(response.status().is_client_error() || response.status().is_server_error())
+    {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, ERROR_BODY_LIMIT).await else {
+        return axum::response::IntoResponse::into_response(ApiError::internal(
+            "The error could not be read.",
+        ));
+    };
+    let Ok(mut json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return axum::response::Response::from_parts(parts, axum::body::Body::from(bytes));
+    };
+    let mut dirs = [
+        (state.data_dir(), "the data folder"),
+        (crate::settings::config_dir(), "the configuration folder"),
+    ];
+    dirs.sort_by_key(|(dir, _)| std::cmp::Reverse(dir.as_os_str().len()));
+    relative_paths_in(&mut json, &dirs);
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    axum::response::Response::from_parts(parts, axum::body::Body::from(json.to_string()))
+}
+
+/// Every string in `value` with each of `dirs` dropped from the front of the
+/// paths under it, and named by its label where it stands alone.
+fn relative_paths_in(value: &mut serde_json::Value, dirs: &[(std::path::PathBuf, &str)]) {
+    match value {
+        serde_json::Value::String(text) => {
+            for (dir, label) in dirs {
+                let dir = dir.display().to_string();
+                if dir.len() < 2 {
+                    continue;
+                }
+                let under = format!("{dir}{}", std::path::MAIN_SEPARATOR);
+                *text = text.replace(&under, "").replace(&dir, label);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            items.iter_mut().for_each(|v| relative_paths_in(v, dirs));
+        }
+        serde_json::Value::Object(map) => {
+            map.values_mut().for_each(|v| relative_paths_in(v, dirs));
+        }
+        _ => {}
+    }
 }
 
 /// Every route that touches the database — one merge per domain as they land.
