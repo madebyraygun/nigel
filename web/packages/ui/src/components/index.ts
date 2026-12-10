@@ -259,6 +259,7 @@ export {
 } from './wc-document-timeline.js';
 export {
   WcRecipientEditor,
+  ccOf,
   defaultRecipients,
   validateRecipients,
   type NcRecipientsChangeDetail,

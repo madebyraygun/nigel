@@ -7,6 +7,7 @@ import '@awesome.me/webawesome/dist/components/option/option.js';
 import '@awesome.me/webawesome/dist/components/textarea/textarea.js';
 import '@nigel/ui';
 import {
+  ccOf,
   confirmDialog,
   defaultRecipients,
   validateRecipients,
@@ -922,7 +923,7 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
 
   private handleRecipients = (event: Event): void => {
     const value = (event as CustomEvent<NcRecipientsChangeDetail>).detail.value;
-    this.recipients = { ...value, cc: value.cc ?? [] };
+    this.recipients = { ...value, cc: ccOf(value) };
     this.emailDraft.schedule();
   };
 
@@ -1496,7 +1497,7 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
         mode="document"
         .documentTitle=${detail.title}
         .responseForm=${this.documentsStatus?.responseForm ?? false}
-        .recipientCount=${1 + this.recipients.collaborators.length + this.recipients.cc.length}
+        .recipientCount=${1 + this.recipients.collaborators.length + ccOf(this.recipients).length}
         .previewHtml=${this.previewHtml}
         .previewError=${this.previewError}
         .previewLoading=${this.previewLoading}

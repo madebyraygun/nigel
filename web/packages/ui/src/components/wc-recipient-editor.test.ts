@@ -222,3 +222,25 @@ describe('wc-recipient-editor', () => {
 describePreviewA11y(preview);
 
 describeControlsAdoption(WcRecipientEditor);
+
+describe('a value built without cc', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  const legacy = {
+    signer: { name: 'Pat Example', email: 'pat@cedar.test' },
+    collaborators: [],
+  } as unknown as RecipientEditorValue;
+
+  it('validates as copying nobody', () => {
+    expect(validateRecipients(legacy)).toEqual({});
+  });
+
+  it('renders with no CC rows and adds one', async () => {
+    const el = await mount({ value: legacy });
+    expect(all(el, '[data-cc]')).toHaveLength(0);
+    const next = await emitted(el, () => all(el, '[data-add-cc]')[0].click());
+    expect(next?.cc).toEqual([{ name: '', email: '' }]);
+  });
+});

@@ -32,6 +32,14 @@ export interface RecipientErrors {
   duplicate?: string;
 }
 
+/**
+ * The CCs of a value, empty when a caller built the value without them, so
+ * an older caller or fixture renders as copying nobody instead of throwing.
+ */
+export function ccOf(value: Pick<RecipientEditorValue, 'cc'>): RecipientValue[] {
+  return Array.isArray(value.cc) ? value.cc : [];
+}
+
 export interface NcRecipientsChangeDetail {
   value: RecipientEditorValue;
 }
@@ -81,11 +89,11 @@ export function validateRecipients(value: RecipientEditorValue): RecipientErrors
   };
   const collaborators = problems(value.collaborators);
   if (Object.keys(collaborators).length > 0) errors.collaborators = collaborators;
-  const cc = problems(value.cc);
+  const cc = problems(ccOf(value));
   if (Object.keys(cc).length > 0) errors.cc = cc;
 
   const seen = new Set<string>();
-  for (const recipient of [value.signer, ...value.collaborators, ...value.cc]) {
+  for (const recipient of [value.signer, ...value.collaborators, ...ccOf(value)]) {
     const key = recipient.email.trim().toLowerCase();
     if (key === '') continue;
     if (seen.has(key)) {
@@ -185,7 +193,7 @@ export class WcRecipientEditor extends LitElement {
   private emit(next: Partial<RecipientEditorValue>): void {
     this.dispatchEvent(
       new CustomEvent<NcRecipientsChangeDetail>('nc-recipients-change', {
-        detail: { value: { ...this.value, ...next } },
+        detail: { value: { ...this.value, cc: ccOf(this.value), ...next } },
         bubbles: true,
         composed: true,
       }),
@@ -235,24 +243,24 @@ export class WcRecipientEditor extends LitElement {
     return (event: Event) => {
       const input = event.target as HTMLInputElement;
       this.emit({
-        cc: this.value.cc.map((cc, i) => (i === index ? { ...cc, [field]: input.value } : cc)),
+        cc: ccOf(this.value).map((cc, i) => (i === index ? { ...cc, [field]: input.value } : cc)),
       });
     };
   }
 
   private addCc = (): void => {
-    this.emit({ cc: [...this.value.cc, { ...BLANK }] });
+    this.emit({ cc: [...ccOf(this.value), { ...BLANK }] });
   };
 
   private removeCc(index: number) {
     return (): void => {
-      this.emit({ cc: this.value.cc.filter((_, i) => i !== index) });
+      this.emit({ cc: ccOf(this.value).filter((_, i) => i !== index) });
     };
   }
 
   private unlistedContacts(): RecipientContactOption[] {
     const listed = new Set(
-      [this.value.signer, ...this.value.collaborators, ...this.value.cc].map((r) =>
+      [this.value.signer, ...this.value.collaborators, ...ccOf(this.value)].map((r) =>
         r.email.trim().toLowerCase(),
       ),
     );
@@ -339,7 +347,8 @@ export class WcRecipientEditor extends LitElement {
   }
 
   render() {
-    const { signer, collaborators, cc } = this.value;
+    const { signer, collaborators } = this.value;
+    const cc = ccOf(this.value);
     const unlisted = this.unlistedContacts();
 
     return html`

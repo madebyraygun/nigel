@@ -138,7 +138,7 @@ export function sendRequestFrom(value: RecipientEditorValue): DocumentSendReques
   return {
     signer: trimmed(value.signer),
     collaborators: value.collaborators.map(trimmed),
-    cc: value.cc.map(trimmed),
+    cc: (value.cc ?? []).map(trimmed),
   };
 }
 
@@ -190,7 +190,7 @@ export function previewRecipientNotes(value: RecipientEditorValue): string[] {
   }
   const left =
     value.collaborators.filter((r) => !usableRecipient(r)).length +
-    value.cc.filter((r) => !isRecipientAddress(r.email.trim())).length;
+    (value.cc ?? []).filter((r) => !isRecipientAddress(r.email.trim())).length;
   if (left > 0) {
     notes.push(
       `The preview leaves out ${left} incomplete ${left === 1 ? 'recipient' : 'recipients'}.`,
