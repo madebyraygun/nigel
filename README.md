@@ -107,8 +107,8 @@ dialogs for exports and a button that shows the books folder in your file manage
 
 ## Install
 
-**The desktop app.** The signed, auto-updating build is sold separately; this repository
-publishes no installer. The source is MIT, so you can build the same app yourself:
+**The desktop app.** A signed desktop app is coming, starting with the Mac App Store. Until
+then, build it from source; the source is MIT, so it is the same app:
 
 ```bash
 cd web && npm ci && npm run build
