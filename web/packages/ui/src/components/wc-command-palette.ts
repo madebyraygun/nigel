@@ -12,7 +12,7 @@ export interface PaletteBook {
   name: string;
   /** `Business` or `Personal`, as printed. */
   kind: string;
-  /** The folder the books live in. */
+  /** The folder the books live in; empty when the server does not say. */
   path: string;
   encrypted: boolean;
   /** The book this window has open; marked OPEN and listed as `Open now`. */
@@ -520,7 +520,7 @@ export class WcCommandPalette extends LitElement {
           <span>${book.name}</span>
           ${book.open ? html`<span class="badge">Open</span>` : nothing}
         </div>
-        <div class="sub">${book.kind} · ${book.path}</div>
+        <div class="sub">${book.path ? `${book.kind} · ${book.path}` : book.kind}</div>
       </div>
       <div class="when">
         ${book.encrypted

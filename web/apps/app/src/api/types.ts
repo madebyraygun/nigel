@@ -38,9 +38,10 @@ export interface StatusResponse {
   /** Locked databases report `business` until unlocked. */
   profile: BooksProfile;
   version: string;
-  dataDir: string;
+  /** `null` for a user below admin on a shared server. */
+  dataDir: string | null;
   /** `dataDir` with the home directory written as `~`, for showing to a person. */
-  dataDirDisplay: string;
+  dataDirDisplay: string | null;
   /**
    * How this build was distributed; `store` for an app-store build. Optional:
    * a server that does not report it is treated as a direct download.
