@@ -272,18 +272,19 @@ pub(super) fn deliver_notices(conn: &Connection) -> Vec<String> {
     }
 }
 
-/// A file under the data folder as an answer names it: the full path for an
-/// admin or a local server, and relative to the data folder for anyone else
-/// on a shared server, who is not told where the books live.
-pub(super) fn shown_path(
-    state: &AppState,
-    principal: &super::principal::Principal,
-    relative: &str,
-) -> String {
-    let full = state.mode() == super::mode::Mode::Local
-        || principal.satisfies(crate::identity::Role::Admin);
+/// Whether an answer to `principal` may name a full path: yes for an admin or
+/// a local server, no for anyone else on a shared server, who is not told
+/// where the books live. Decided before the database gate is taken, so the
+/// path itself can be joined under the gate with [`shown_path`].
+pub(super) fn shows_full_paths(state: &AppState, principal: &super::principal::Principal) -> bool {
+    state.mode() == super::mode::Mode::Local || principal.satisfies(crate::identity::Role::Admin)
+}
+
+/// A file under `data_dir` as an answer names it: the full path when `full`,
+/// else relative to the data folder.
+pub(super) fn shown_path(full: bool, data_dir: &std::path::Path, relative: &str) -> String {
     if full {
-        state.data_dir().join(relative).display().to_string()
+        data_dir.join(relative).display().to_string()
     } else {
         relative.to_string()
     }

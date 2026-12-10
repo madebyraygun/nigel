@@ -300,6 +300,7 @@ async fn post_run(
     let set = off_runtime(move || simplefin::fetch_accounts(&access, &query)).await?;
 
     let today = crate::clock::today();
+    let full = super::shows_full_paths(&state, &principal);
     let result = gated(&state, move |db_path, data_dir| -> ApiResult<RunResult> {
         let conn = crate::db::get_connection(&db_path)?;
         let preview = simplefin::apply(&conn, &set, since, &today, true)?;
@@ -319,7 +320,7 @@ async fn post_run(
             let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
             let relative = format!("snapshots/pre-sync-{stamp}.db");
             backup::snapshot(&conn, &data_dir.join(&relative))?;
-            Some(relative)
+            Some(super::shown_path(full, &data_dir, &relative))
         } else {
             None
         };
@@ -342,11 +343,7 @@ async fn post_run(
         })
     })
     .await?;
-    let snapshot = result
-        .snapshot
-        .as_deref()
-        .map(|relative| super::shown_path(&state, &principal, relative));
-    Ok(Json(RunResult { snapshot, ..result }))
+    Ok(Json(result))
 }
 
 #[cfg(test)]

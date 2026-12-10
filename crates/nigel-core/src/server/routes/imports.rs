@@ -237,13 +237,16 @@ async fn confirm(
 
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let relative = format!("snapshots/pre-import-{stamp}.db");
-    let snapshot = state.data_dir().join(&relative);
-    let shown = super::shown_path(&state, &principal, &relative);
+    let full = super::shows_full_paths(&state, &principal);
 
     let upload_id = plan.upload.id.clone();
-    let snapshot_path = snapshot.clone();
 
     let response = blocking(&state, move |db_path| {
+        let data_dir = db_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let snapshot_path = data_dir.join(&relative);
+        let shown = super::shown_path(full, data_dir, &relative);
         let conn = crate::db::get_connection(&db_path)?;
         // Checked before the snapshot: `import_file` would catch it a moment
         // later, but only after writing a snapshot for an import that was never
