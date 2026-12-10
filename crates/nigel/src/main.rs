@@ -2,9 +2,9 @@ use clap::{CommandFactory, Parser};
 
 use nigel::cli::{
     self, AccountsCommands, BrowseCommands, CategoriesCommands, Cli, ClientCommands, Commands,
-    DocumentCommands, ImportsCommands, InvoiceCommands, InvoiceScheduleCommands,
-    InvoiceTemplateCommands, PasswordCommand, ReportCommands, RulesCommands, SyncCommands,
-    UserCommands,
+    DocumentCommands, ImportsCommands, InvoiceCommands, InvoiceRemindCommands,
+    InvoiceScheduleCommands, InvoiceTemplateCommands, PasswordCommand, ReportCommands,
+    RulesCommands, SyncCommands, UserCommands,
 };
 use nigel_core::error;
 
@@ -150,6 +150,9 @@ fn is_unattended(command: &Commands) -> bool {
             command:
                 InvoiceCommands::Schedule {
                     command: InvoiceScheduleCommands::Run,
+                }
+                | InvoiceCommands::Remind {
+                    command: InvoiceRemindCommands::Run { .. },
                 },
         }
         | Commands::Document {
@@ -463,6 +466,23 @@ fn dispatch(command: Commands) -> error::Result<()> {
                     cli::invoice::template_export(output.as_deref(), force)
                 }
                 InvoiceTemplateCommands::Path => cli::invoice::template_show_path(),
+            },
+            InvoiceCommands::Remind { command } => match command {
+                InvoiceRemindCommands::Run { today, dry_run } => {
+                    cli::invoice_remind::run(today.as_deref().unwrap_or(&cli::today()), dry_run)
+                }
+                InvoiceRemindCommands::On { number } => {
+                    cli::invoice_remind::set_for_invoice(number, true)
+                }
+                InvoiceRemindCommands::Off { number } => {
+                    cli::invoice_remind::set_for_invoice(number, false)
+                }
+                InvoiceRemindCommands::Enable { yes } => {
+                    cli::invoice_remind::set_global(true, yes, &cli::today())
+                }
+                InvoiceRemindCommands::Disable => {
+                    cli::invoice_remind::set_global(false, false, &cli::today())
+                }
             },
             InvoiceCommands::Schedule { command } => match command {
                 InvoiceScheduleCommands::Add {

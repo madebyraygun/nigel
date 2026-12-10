@@ -8,6 +8,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_reminder_offsets() -> Vec<i64> {
+    crate::invoicing::reminders::DEFAULT_OFFSETS.to_vec()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     pub data_dir: String,
@@ -51,6 +55,10 @@ pub struct Settings {
     pub server_public_url: Option<String>,
     #[serde(default)]
     pub client_ip_header: Option<String>,
+    /// The reminder cadence, in days relative to an invoice's due date —
+    /// negative before it, positive after.
+    #[serde(default = "default_reminder_offsets")]
+    pub reminder_offsets: Vec<i64>,
     /// Where the operator notices go: a client's acceptance of a document and
     /// every recorded payment. Unset sends nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -85,6 +93,7 @@ impl Default for Settings {
             document_response_url: None,
             server_public_url: None,
             client_ip_header: None,
+            reminder_offsets: default_reminder_offsets(),
             notify_email: None,
             simplefin_access_url: None,
         }
@@ -914,6 +923,13 @@ mod tests {
         let s: Settings = serde_json::from_str(json).unwrap();
         assert_eq!(s.from_email.as_deref(), Some("billing@mg.example.com"));
         assert!(s.from_name.is_none() && s.reply_to_email.is_none() && s.contact_email.is_none());
+    }
+
+    #[test]
+    fn a_settings_file_from_before_reminders_has_the_default_cadence() {
+        let json = r#"{"data_dir": "/tmp/t", "from_email": "billing@mg.example.com"}"#;
+        let s: Settings = serde_json::from_str(json).unwrap();
+        assert_eq!(s.reminder_offsets, vec![-3, 1, 7, 14, 30]);
     }
 
     #[test]

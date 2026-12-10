@@ -615,6 +615,14 @@ export interface ApiClient {
   deleteInvoice(number: number): Promise<Deleted>;
   payInvoice(number: number, input: PayInvoiceRequest): Promise<PayResult>;
   /**
+   * Take one invoice out of the payment-reminder cadence, or put it back.
+   *
+   * Settles on `enabled` rather than toggling. The installation's own switch
+   * is not reachable from here; `reminders.globalEnabled` on the answer says
+   * where it stands.
+   */
+  setInvoiceReminders(number: number, enabled: boolean): Promise<InvoiceDetail>;
+  /**
    * Create the Stripe link, publish, email, and record — in one blocking
    * request.
    *
@@ -1133,6 +1141,10 @@ export class FetchApiClient implements ApiClient {
 
   payInvoice(number: number, input: PayInvoiceRequest): Promise<PayResult> {
     return this.request<InvoiceDetail>('POST', `/invoices/${number}/pay`, input);
+  }
+
+  setInvoiceReminders(number: number, enabled: boolean): Promise<InvoiceDetail> {
+    return this.request<InvoiceDetail>('PUT', `/invoices/${number}/reminders`, { enabled });
   }
 
   sendInvoice(number: number, options: EmailGreetingOption = {}): Promise<SendResult> {

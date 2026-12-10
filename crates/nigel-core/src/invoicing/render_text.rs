@@ -1,4 +1,4 @@
-//! The plain-text body of the invoice email.
+//! The plain-text bodies of the invoice email and the payment reminder.
 //!
 //! The email deliberately carries no HTML: mail clients render a full web page
 //! badly, and the page itself is one click away. What a client reads in their
@@ -86,9 +86,56 @@ pub fn render_email_text(
     blocks.join("\n\n")
 }
 
+/// Render the body of a payment reminder.
+///
+/// Short on purpose: which invoice, how far it is from its due date, what is
+/// still outstanding, and the link. No line items and no attachment — both are
+/// one click away on the page, and repeating them makes a reminder read as a
+/// second invoice.
+///
+/// The figure is `money_summary.balance`, the one the page and the PDF print
+/// as the balance due, so a partially paid invoice quotes the remainder.
+/// `days_past_due` is the run date minus the due date: positive reads as a
+/// chase, zero and negative as a heads-up. An invoice with no due date is
+/// never reminded; one that reaches here anyway gets the sentence without a
+/// date rather than an invented one.
+pub fn render_reminder_text(
+    invoice: &Invoice,
+    money_summary: &MoneySummary,
+    days_past_due: i64,
+    page_url: &str,
+) -> String {
+    let days = |n: i64| {
+        if n == 1 {
+            "1 day".to_string()
+        } else {
+            format!("{n} days")
+        }
+    };
+    let number = invoice.number;
+    let opening = match (invoice.due_date.as_deref(), days_past_due) {
+        (None, _) => format!("Invoice {number} is awaiting payment."),
+        (Some(due), 0) => format!("Invoice {number} is due today, {due}."),
+        (Some(due), n) if n > 0 => {
+            format!("Invoice {number} was due {due} \u{2014} {} ago.", days(n))
+        }
+        (Some(due), n) => format!("Invoice {number} is due {due} \u{2014} in {}.", days(-n)),
+    };
+    [
+        opening,
+        format!(
+            "Amount outstanding: {}",
+            money(money_summary.balance, &invoice.currency)
+        ),
+        format!("Pay now: {page_url}"),
+        "If you've already paid, please ignore this.".to_string(),
+    ]
+    .join("\n\n")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::render_email_text;
+    use super::{render_email_text, render_reminder_text};
     use crate::invoicing::document::MoneySummary;
     use crate::models::{Invoice, InvoiceLineItem};
 
@@ -329,6 +376,134 @@ mod tests {
         );
         assert!(text.contains("Total: EUR 100.00"), "got: {text}");
         assert!(!text.contains('$'), "got: {text}");
+    }
+
+    const PAGE: &str = "https://billing.example.test/i/ab12cd34/index.html";
+
+    fn due_on(due: &str, total: f64) -> Invoice {
+        Invoice {
+            number: 1249,
+            due_date: Some(due.into()),
+            subtotal: total,
+            total,
+            ..invoice()
+        }
+    }
+
+    #[test]
+    fn a_past_due_reminder_is_a_chase_and_reads_whole() {
+        let inv = due_on("2026-08-14", 2400.0);
+        assert_eq!(
+            render_reminder_text(&inv, &MoneySummary::of(&inv, 0.0), 28, PAGE),
+            "Invoice 1249 was due 2026-08-14 \u{2014} 28 days ago.\n\n\
+             Amount outstanding: $2,400.00\n\n\
+             Pay now: https://billing.example.test/i/ab12cd34/index.html\n\n\
+             If you've already paid, please ignore this."
+        );
+    }
+
+    #[test]
+    fn a_before_due_reminder_is_a_heads_up() {
+        let inv = due_on("2026-08-14", 2400.0);
+        let text = render_reminder_text(&inv, &MoneySummary::of(&inv, 0.0), -3, PAGE);
+        assert!(
+            text.starts_with("Invoice 1249 is due 2026-08-14 \u{2014} in 3 days.\n\n"),
+            "got: {text}"
+        );
+        assert!(!text.contains("was due"), "got: {text}");
+        assert!(!text.contains("ago"), "got: {text}");
+        // Everything under the opening sentence is the same body.
+        let chase = render_reminder_text(&inv, &MoneySummary::of(&inv, 0.0), 7, PAGE);
+        assert_eq!(
+            text.split_once("\n\n").unwrap().1,
+            chase.split_once("\n\n").unwrap().1
+        );
+    }
+
+    #[test]
+    fn one_day_is_singular_either_side_and_the_due_date_itself_says_today() {
+        let inv = due_on("2026-08-14", 2400.0);
+        let at = |days| render_reminder_text(&inv, &MoneySummary::of(&inv, 0.0), days, PAGE);
+        assert!(at(1).contains("\u{2014} 1 day ago."), "got: {}", at(1));
+        assert!(at(-1).contains("\u{2014} in 1 day."), "got: {}", at(-1));
+        assert!(
+            at(0).starts_with("Invoice 1249 is due today, 2026-08-14."),
+            "got: {}",
+            at(0)
+        );
+    }
+
+    #[test]
+    fn a_partially_paid_reminder_quotes_the_remainder_the_summary_calls_the_balance() {
+        let inv = due_on("2026-08-14", 2400.0);
+        let summary = MoneySummary::of(&inv, 1000.0);
+        let text = render_reminder_text(&inv, &summary, 7, PAGE);
+        assert!(
+            text.contains("Amount outstanding: $1,400.00"),
+            "got: {text}"
+        );
+        assert!(!text.contains("2,400.00"), "the original total: {text}");
+        // The same figure the page and the PDF print as the balance due.
+        let balance = summary
+            .lines()
+            .into_iter()
+            .find(|line| line.label == "Balance due")
+            .unwrap()
+            .amount;
+        assert!(
+            text.contains(&crate::invoicing::document::money(balance, "USD")),
+            "got: {text}"
+        );
+    }
+
+    #[test]
+    fn a_reminder_carries_no_line_items_notes_terms_or_attachment_sentence() {
+        let inv = Invoice {
+            notes: Some("Thanks for your business".into()),
+            terms: Some("Net 30.\nLate fee 1.5%/mo.".into()),
+            ..due_on("2026-08-14", 2400.0)
+        };
+        let text = render_reminder_text(&inv, &MoneySummary::of(&inv, 0.0), 7, PAGE);
+        for absent in [
+            "Consulting",
+            "Thanks for your business",
+            "Late fee",
+            "Notes",
+            "Terms",
+            "Total",
+            "attached",
+            "PDF",
+        ] {
+            assert!(!text.contains(absent), "{absent} rode along: {text}");
+        }
+        assert_eq!(text.split("\n\n").count(), 4, "four short blocks: {text}");
+    }
+
+    #[test]
+    fn a_non_usd_reminder_names_its_currency() {
+        let inv = Invoice {
+            currency: "EUR".into(),
+            ..due_on("2026-08-14", 2400.0)
+        };
+        let text = render_reminder_text(&inv, &MoneySummary::of(&inv, 0.0), 7, PAGE);
+        assert!(
+            text.contains("Amount outstanding: EUR 2,400.00"),
+            "got: {text}"
+        );
+        assert!(!text.contains('$'), "got: {text}");
+    }
+
+    #[test]
+    fn a_reminder_with_no_due_date_invents_none() {
+        let inv = Invoice {
+            due_date: None,
+            ..due_on("2026-08-14", 2400.0)
+        };
+        let text = render_reminder_text(&inv, &MoneySummary::of(&inv, 0.0), 0, PAGE);
+        assert!(
+            text.starts_with("Invoice 1249 is awaiting payment.\n\n"),
+            "got: {text}"
+        );
     }
 
     #[test]

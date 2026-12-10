@@ -23,6 +23,10 @@ use nigel_core::invoicing::invoices::{
     payments, record_payment, validate_currency, validate_date, validate_items,
     with_effective_status, InvoiceListRow, NewLineItem, CENT_SLACK,
 };
+use nigel_core::invoicing::reminders::{
+    reminder_state, set_reminders_enabled, ReminderOutcome, ReminderPolicy, ReminderState,
+    ReminderStop, DEFAULT_OFFSETS,
+};
 use nigel_core::invoicing::render_html::{load_template, Branding};
 use nigel_core::invoicing::send::{send_invoice, SendOutcome};
 use nigel_core::invoicing::void::{has_teardown_work, void_invoice_with_teardown};
@@ -381,10 +385,18 @@ struct Detail {
     /// is the guard called too. `draw` has no connection, so the answer is
     /// loaded with the rest of the invoice.
     deletable: bool,
+    /// What the reminder run has done for this invoice and what it will do
+    /// next, read with the rest of the invoice for `deletable`'s reason.
+    reminders: ReminderState,
 }
 
 impl Detail {
-    fn load(conn: &Connection, invoice_id: i64, today: &str) -> Result<Self> {
+    fn load(
+        conn: &Connection,
+        invoice_id: i64,
+        today: &str,
+        reminder_policy: &ReminderPolicy,
+    ) -> Result<Self> {
         let invoice = get_invoice(conn, invoice_id)?;
         let client = match get_client(conn, invoice.client_id) {
             Ok(client) => Some(client),
@@ -399,6 +411,7 @@ impl Detail {
             // Asked of the stored row: what may be deleted is a fact about the
             // record, not about the day it is being looked at.
             deletable: delete_blocker(conn, &invoice)?.is_none(),
+            reminders: reminder_state(conn, &invoice, paid, reminder_policy, today)?,
             invoice: with_effective_status(invoice, paid, today),
             paid,
             client,
@@ -432,9 +445,15 @@ pub struct InvoiceManager {
     /// Remaining keypresses before the status message is cleared.
     status_ttl: u8,
     greeting: String,
+    /// The global reminders switch and the cadence, as the dashboard resolved
+    /// them from settings.
+    reminder_policy: ReminderPolicy,
 }
 
 impl InvoiceManager {
+    /// Reminders read as off until [`InvoiceManager::with_reminder_policy`]
+    /// says otherwise, which is also what an installation that never turned
+    /// them on reads as.
     pub fn new(conn: &Connection, greeting: &str) -> Self {
         Self {
             rows: list_invoices(conn, None, None, &crate::cli::today()).unwrap_or_default(),
@@ -447,7 +466,13 @@ impl InvoiceManager {
             status_message: None,
             status_ttl: 0,
             greeting: greeting.to_string(),
+            reminder_policy: ReminderPolicy::new(false, &DEFAULT_OFFSETS),
         }
+    }
+
+    pub fn with_reminder_policy(mut self, policy: ReminderPolicy) -> Self {
+        self.reminder_policy = policy;
+        self
     }
 
     fn reload_list(&mut self, conn: &Connection) {
@@ -478,6 +503,7 @@ impl InvoiceManager {
             conn,
             invoice_id,
             &crate::cli::today(),
+            &self.reminder_policy,
         )?));
         Ok(())
     }
@@ -892,6 +918,9 @@ impl InvoiceManager {
             lines.push(Line::from(format!("   Pay link  {url}")));
         }
 
+        lines.push(Line::from(""));
+        lines.extend(reminder_lines(&detail.reminders, &crate::cli::today()));
+
         if let Screen::ConfirmSend = &self.screen {
             lines.push(Line::from(""));
             let cfg = nigel_core::settings::invoicing_config();
@@ -1006,9 +1035,9 @@ impl InvoiceManager {
             let hint = if is_void(invoice) {
                 " c=duplicate  Up/Down=scroll  Esc=back  q=quit"
             } else if detail.deletable {
-                " s=send  p=record payment  c=duplicate  v=void  d=delete  Up/Down=scroll"
+                " s=send  p=record payment  c=duplicate  v=void  d=delete  r=reminders  Up/Down=scroll"
             } else {
-                " s=send  p=record payment  c=duplicate  v=void  Up/Down=scroll  Esc=back  q=quit"
+                " s=send  p=record payment  c=duplicate  v=void  r=reminders  Up/Down=scroll  Esc=back  q=quit"
             };
             frame.render_widget(Paragraph::new(hint).style(FOOTER_STYLE), hints_area);
         }
@@ -1755,6 +1784,7 @@ impl InvoiceManager {
             KeyCode::Char('v') => self.open_void_confirmation(conn),
             KeyCode::Char('c') => self.open_confirmation(Screen::ConfirmDuplicate),
             KeyCode::Char('d') => self.open_delete_confirmation(conn),
+            KeyCode::Char('r') => self.toggle_reminders(conn),
             KeyCode::Char('s') => match send_settings() {
                 Ok((cfg, data_dir)) => return self.begin_send(conn, cfg, &data_dir),
                 Err(e) => self.set_status(e.to_string()),
@@ -1764,6 +1794,26 @@ impl InvoiceManager {
             _ => {}
         }
         InvoiceAction::Continue
+    }
+
+    /// `r` on the detail: the per-invoice reminders switch, the same one
+    /// `nigel invoice remind on|off` sets. The detail is reloaded in place, so
+    /// the section it changes stays where the operator was reading it.
+    fn toggle_reminders(&mut self, conn: &Connection) {
+        let Some(detail) = self.detail.as_deref() else {
+            return;
+        };
+        let (id, number) = (detail.invoice.id, detail.invoice.number);
+        let enabled = !detail.reminders.enabled;
+        let outcome =
+            set_reminders_enabled(conn, id, enabled).and_then(|()| self.load_detail(conn, id));
+        match outcome {
+            Ok(()) => self.set_status(format!(
+                "Reminders {} for invoice #{number}.",
+                if enabled { "on" } else { "off" }
+            )),
+            Err(e) => self.set_status(e.to_string()),
+        }
     }
 
     fn open_detail(&mut self, conn: &Connection) {
@@ -1964,6 +2014,68 @@ fn send_confirmation(detail: &Detail, base_url_warning: Option<&str>, width: u16
     if let Some(warning) = base_url_warning {
         let (wrapped, _) = crate::tui::wrap_text(warning, (width as usize).max(20) - 6);
         lines.extend(wrapped.lines().map(|line| format!("notice: {line}")));
+    }
+    lines
+}
+
+/// Why nothing is pending, or what happens next when something is.
+fn reminder_status(state: &ReminderState, today: &str) -> String {
+    match state.stopped {
+        Some(ReminderStop::Void) => "off — the invoice is void".to_string(),
+        Some(ReminderStop::Paid) => "done — paid in full".to_string(),
+        Some(ReminderStop::Draft) => "start once the invoice is sent".to_string(),
+        Some(ReminderStop::NoDueDate) => "off — no due date to count from".to_string(),
+        Some(ReminderStop::NoPaymentLink) => {
+            "off — not sent from Nigel, so no page to link to".to_string()
+        }
+        Some(ReminderStop::InvoiceOff) => "off for this invoice".to_string(),
+        Some(ReminderStop::GlobalOff) => {
+            "off — turn on with `nigel invoice remind enable`".to_string()
+        }
+        None => match state.pending.first() {
+            None => "done — the cadence has run its course".to_string(),
+            Some(next) if next.due_on.as_str() <= today => {
+                "on — next goes on the next run".to_string()
+            }
+            Some(next) => format!("on — next goes out {}", next.due_on),
+        },
+    }
+}
+
+/// The detail's reminders section: the status, then every offset already
+/// dealt with and every one still to come.
+fn reminder_lines(state: &ReminderState, today: &str) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from(vec![
+        Span::styled(
+            "   Reminders",
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(format!("  {}", reminder_status(state, today))),
+    ])];
+    let row = |date: &str, offset: i64, word: &str| {
+        format!(
+            "   {date}   {:<24} {word:>22}",
+            crate::cli::invoice_remind::offset_label(offset)
+        )
+    };
+    for sent in &state.history {
+        let word = match sent.outcome {
+            ReminderOutcome::Sending => "unconfirmed",
+            ReminderOutcome::Sent => "sent",
+            ReminderOutcome::Superseded => "passed over",
+        };
+        lines.push(Line::from(row(&sent.decided_on, sent.offset_days, word)));
+    }
+    for pending in &state.pending {
+        let word = if pending.due_on.as_str() <= today {
+            "next run"
+        } else {
+            "scheduled"
+        };
+        lines.push(Line::from(Span::styled(
+            row(&pending.due_on, pending.offset_days, word),
+            Style::default().fg(Color::DarkGray),
+        )));
     }
     lines
 }
@@ -2270,7 +2382,13 @@ mod tests {
 
         // Loaded on a day past the due date, which every wall clock this runs
         // on already is.
-        let detail = Detail::load(&conn, id, "2026-03-15").unwrap();
+        let detail = Detail::load(
+            &conn,
+            id,
+            "2026-03-15",
+            &ReminderPolicy::new(false, &DEFAULT_OFFSETS),
+        )
+        .unwrap();
         assert_eq!(detail.invoice.status, "overdue");
 
         // The manager reads the wall clock, which is past 2026-02-04 too.
@@ -2564,6 +2682,178 @@ mod tests {
         assert!(!screen.contains("Payments"), "{screen}");
         assert!(!screen.contains("Pay link"), "{screen}");
         assert!(screen.contains("Paid"), "{screen}");
+    }
+
+    fn days_from_now(days: i64) -> String {
+        (chrono::Local::now() + chrono::Duration::days(days))
+            .format("%Y-%m-%d")
+            .to_string()
+    }
+
+    /// An invoice as a send leaves it — published, with a payment link — due
+    /// thirty days out, on a manager whose reminders are on with `offsets`.
+    fn sent_invoice_with_reminders(conn: &Connection, offsets: &[i64]) -> (i64, InvoiceManager) {
+        let id = seed_invoice(conn, "Cedar Systems", 2_000.0);
+        set_payment_link(conn, id, "pl_1", "https://pay/x").unwrap();
+        mark_published(conn, id, "2026-07-16").unwrap();
+        let mut mgr = manager(conn).with_reminder_policy(ReminderPolicy::new(true, offsets));
+        mgr.handle_key(KeyCode::Enter, conn);
+        (id, mgr)
+    }
+
+    #[test]
+    fn the_detail_says_reminders_are_off_until_the_installation_turns_them_on() {
+        let (_d, conn) = test_conn();
+        let id = seed_invoice(&conn, "Cedar Systems", 2_000.0);
+        set_payment_link(&conn, id, "pl_1", "https://pay/x").unwrap();
+        mark_published(&conn, id, "2026-07-16").unwrap();
+        let mut mgr = manager(&conn);
+        mgr.handle_key(KeyCode::Enter, &conn);
+
+        let screen = rendered(&mut mgr);
+        assert!(
+            screen.contains("Reminders  off — turn on with `nigel invoice remind enable`"),
+            "{screen}"
+        );
+        assert!(!screen.contains("scheduled"), "{screen}");
+        assert!(screen.contains("r=reminders"), "{screen}");
+    }
+
+    #[test]
+    fn the_detail_lists_reminders_sent_and_reminders_pending() {
+        let (_d, conn) = test_conn();
+        let (id, mut mgr) = sent_invoice_with_reminders(&conn, &[-40, -35, 1]);
+        // Both early offsets have passed; a run sent the later and passed
+        // over the earlier.
+        conn.execute(
+            "INSERT INTO invoice_reminders (invoice_id, offset_days, decided_on, outcome)
+             VALUES (?1, -40, '2026-07-20', 'superseded'), (?1, -35, '2026-07-20', 'sent')",
+            [id],
+        )
+        .unwrap();
+        mgr.load_detail(&conn, id).unwrap();
+
+        let screen = rendered(&mut mgr);
+        let next = days_from_now(31);
+        assert!(
+            screen.contains(&format!("Reminders  on — next goes out {next}")),
+            "{screen}"
+        );
+        let row = |date: &str, offset: &str, word: &str| {
+            screen
+                .lines()
+                .any(|line| line.contains(date) && line.contains(offset) && line.contains(word))
+        };
+        assert!(
+            row("2026-07-20", "40 days before due", "passed over"),
+            "{screen}"
+        );
+        assert!(row("2026-07-20", "35 days before due", "sent"), "{screen}");
+        assert!(row(&next, "1 day after due", "scheduled"), "{screen}");
+    }
+
+    #[test]
+    fn a_pending_reminder_that_has_come_due_goes_on_the_next_run() {
+        let (_d, conn) = test_conn();
+        let (_id, mut mgr) = sent_invoice_with_reminders(&conn, &[-40]);
+
+        let screen = rendered(&mut mgr);
+        assert!(
+            screen.contains("Reminders  on — next goes on the next run"),
+            "{screen}"
+        );
+        assert!(
+            screen
+                .lines()
+                .any(|line| line.contains("40 days before due") && line.contains("next run")),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn r_switches_reminders_off_for_the_invoice_and_back_on() {
+        let (_d, conn) = test_conn();
+        let (id, mut mgr) = sent_invoice_with_reminders(&conn, &[1]);
+        let stored = |conn: &Connection| {
+            nigel_core::invoicing::reminders::reminders_enabled(conn, id).unwrap()
+        };
+        assert!(stored(&conn));
+
+        mgr.handle_key(KeyCode::Char('r'), &conn);
+        assert!(!stored(&conn));
+        assert!(matches!(mgr.screen, Screen::Detail), "stays on the invoice");
+        assert_eq!(
+            mgr.status_message.as_deref(),
+            Some("Reminders off for invoice #1248.")
+        );
+        assert!(!detail_of(&mgr).reminders.enabled);
+        assert!(detail_of(&mgr).reminders.pending.is_empty());
+        // The status line holds the footer for a few keys; the section itself
+        // is what says so for good.
+        mgr.status_message = None;
+        let screen = rendered(&mut mgr);
+        assert!(
+            screen.contains("Reminders  off for this invoice"),
+            "{screen}"
+        );
+
+        mgr.handle_key(KeyCode::Char('r'), &conn);
+        assert!(stored(&conn));
+        assert_eq!(
+            mgr.status_message.as_deref(),
+            Some("Reminders on for invoice #1248.")
+        );
+        assert_eq!(detail_of(&mgr).reminders.pending.len(), 1);
+    }
+
+    #[test]
+    fn the_reminder_status_names_every_reason_nothing_is_pending() {
+        let state = |stopped| ReminderState {
+            enabled: true,
+            global_enabled: true,
+            history: vec![],
+            pending: vec![],
+            stopped,
+        };
+        for (stop, expected) in [
+            (ReminderStop::Void, "off — the invoice is void"),
+            (ReminderStop::Paid, "done — paid in full"),
+            (ReminderStop::Draft, "start once the invoice is sent"),
+            (ReminderStop::NoDueDate, "off — no due date to count from"),
+            (
+                ReminderStop::NoPaymentLink,
+                "off — not sent from Nigel, so no page to link to",
+            ),
+            (ReminderStop::InvoiceOff, "off for this invoice"),
+            (
+                ReminderStop::GlobalOff,
+                "off — turn on with `nigel invoice remind enable`",
+            ),
+        ] {
+            assert_eq!(reminder_status(&state(Some(stop)), "2026-08-01"), expected);
+        }
+        assert_eq!(
+            reminder_status(&state(None), "2026-08-01"),
+            "done — the cadence has run its course"
+        );
+    }
+
+    #[test]
+    fn a_reminder_row_fits_the_eighty_column_screen() {
+        let state = ReminderState {
+            enabled: true,
+            global_enabled: true,
+            history: vec![nigel_core::invoicing::reminders::ReminderRow {
+                offset_days: -365,
+                decided_on: "2026-08-11".into(),
+                outcome: ReminderOutcome::Superseded,
+            }],
+            pending: vec![],
+            stopped: Some(ReminderStop::GlobalOff),
+        };
+        for line in reminder_lines(&state, "2026-08-12") {
+            assert!(line.width() <= 80, "{line:?}");
+        }
     }
 
     #[test]
@@ -3019,7 +3309,7 @@ mod tests {
         let mut mgr = manager(&conn);
         mgr.handle_key(KeyCode::Enter, &conn);
         assert!(rendered(&mut mgr)
-            .contains("s=send  p=record payment  c=duplicate  v=void  d=delete  Up/Down=scroll"));
+            .contains("s=send  p=record payment  c=duplicate  v=void  d=delete  r=reminders"));
 
         mark_published(&conn, id, "2026-07-17").unwrap();
         let mut published = manager(&conn);

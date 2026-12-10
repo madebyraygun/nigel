@@ -1206,6 +1206,51 @@ export interface InvoicePayment {
   stripeCheckoutSessionId: string | null;
 }
 
+/** An offset of the reminder cadence the run has dealt with. */
+export interface ReminderHistoryEntry {
+  /** Days from the due date: negative before it, positive after. */
+  offsetDays: number;
+  /** The run date that dealt with it (`YYYY-MM-DD`). */
+  decidedOn: string;
+  /**
+   * `sent`; `superseded` when a later reminder stood in for it; or `sending`
+   * when a run could not confirm whether the email went — it is not sent again.
+   */
+  outcome: 'sent' | 'superseded' | 'sending';
+}
+
+/** An offset that will still be sent if nothing about the invoice changes. */
+export interface PendingReminder {
+  offsetDays: number;
+  /** The day it falls on (`YYYY-MM-DD`); on or before `asOf` means the next run sends it. */
+  dueOn: string;
+}
+
+/**
+ * Why no reminder is pending. The first that applies, in this order.
+ * `no_payment_link` is an invoice that was never sent from Nigel — an import —
+ * and so has no page for a reminder to link to.
+ */
+export type ReminderStop =
+  | 'void'
+  | 'draft'
+  | 'paid'
+  | 'no_due_date'
+  | 'no_payment_link'
+  | 'invoice_off'
+  | 'global_off';
+
+export interface InvoiceReminders {
+  /** The per-invoice switch, set with `setInvoiceReminders`. */
+  enabled: boolean;
+  /** The installation's switch. Not settable over the API. */
+  globalEnabled: boolean;
+  history: ReminderHistoryEntry[];
+  /** Empty whenever `stopped` is set. */
+  pending: PendingReminder[];
+  stopped: ReminderStop | null;
+}
+
 /**
  * `GET /api/invoices/{number}` — the invoice flattened, plus everything a
  * detail screen prints.
@@ -1264,6 +1309,13 @@ export interface InvoiceDetail {
    * placeholders unfilled; null when it had none or was never sent.
    */
   emailGreeting: string | null;
+  /** Payment reminders for this invoice, read on `asOf`. */
+  reminders: InvoiceReminders;
+  /**
+   * Present only when settings.json could not be read: `reminders.pending` is
+   * then on the default cadence, and this names the file.
+   */
+  remindersWarning?: string;
 }
 
 /** A delete the detail already knows the server would refuse. */

@@ -784,6 +784,7 @@ describe('FetchApiClient', () => {
       await client.updateInvoice(1248, { dueDate: null });
       await client.voidInvoice(1248);
       await client.payInvoice(1248, { date: '2026-03-02' });
+      await client.setInvoiceReminders(1248, false);
       await client.syncInvoices();
 
       expect(
@@ -793,8 +794,10 @@ describe('FetchApiClient', () => {
         'PATCH /api/invoices/1248',
         'POST /api/invoices/1248/void',
         'POST /api/invoices/1248/pay',
+        'PUT /api/invoices/1248/reminders',
         'POST /api/invoices/sync',
       ]);
+      expect(JSON.parse(fetchImpl.mock.calls[4][1].body)).toEqual({ enabled: false });
     });
 
     it('always sends the confirmation flag on a send', async () => {

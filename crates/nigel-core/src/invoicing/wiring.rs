@@ -294,6 +294,58 @@ fn build_mailer(
     Ok((mail, warnings))
 }
 
+/// What a reminder run sends through: the mail client and the address
+/// published invoice pages are served under.
+///
+/// No Stripe and no bucket credentials — a reminder publishes nothing and
+/// creates no payment link, so it asks for the Mailgun keys and
+/// `public_base_url` and nothing else. The fields are private for
+/// [`SendClients`]'s reason: this constructor's checks are then unskippable.
+pub struct ReminderClients {
+    mail: MailgunClient,
+    public_base_url: String,
+    warnings: Vec<String>,
+}
+
+impl ReminderClients {
+    pub fn mail(&self) -> &MailgunClient {
+        &self.mail
+    }
+
+    pub fn public_base(&self) -> &str {
+        &self.public_base_url
+    }
+
+    /// Configuration Nigel will send with but wants the operator to look at.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+}
+
+/// The clients a reminder run needs, or the first refusal the configuration
+/// earns. `company` is what an unset `from_name` falls back to.
+pub fn build_reminder_clients(cfg: InvoicingConfig, company: &str) -> Result<ReminderClients> {
+    let public_base_url = require(cfg.public_base_url, "public_base_url")?;
+    validate_public_base_url(&public_base_url)?;
+    let (mail, mail_warnings) = build_mailer(
+        cfg.mailgun_api_key,
+        cfg.mailgun_domain,
+        cfg.from_email,
+        cfg.from_name,
+        cfg.reply_to_email,
+        company,
+    )?;
+    let warnings = mail_warnings
+        .into_iter()
+        .chain(public_base_url_warning(&public_base_url).map(str::to_string))
+        .collect();
+    Ok(ReminderClients {
+        mail,
+        public_base_url,
+        warnings,
+    })
+}
+
 /// Send the pending operator notices with the configured mailer, or discharge
 /// them when no recipient is set.
 ///
@@ -717,6 +769,33 @@ mod tests {
             r2_bucket: Some("billing".into()),
             public_base_url: Some("https://billing.example.com/i".into()),
         }
+    }
+
+    #[test]
+    fn reminder_clients_need_mail_and_the_public_base_and_nothing_else() {
+        let mail_and_base = || InvoicingConfig {
+            r2_account_id: None,
+            r2_access_key: None,
+            r2_secret_key: None,
+            r2_bucket: None,
+            ..configured_for_documents()
+        };
+        let clients = build_reminder_clients(mail_and_base(), "Initech").unwrap();
+        assert_eq!(clients.public_base(), "https://billing.example.com/i");
+
+        let no_base = InvoicingConfig {
+            public_base_url: None,
+            ..mail_and_base()
+        };
+        let err = build_reminder_clients(no_base, "Initech").err().unwrap();
+        assert!(err.to_string().contains("public_base_url"), "got: {err}");
+
+        let no_mail = InvoicingConfig {
+            mailgun_api_key: None,
+            ..mail_and_base()
+        };
+        let err = build_reminder_clients(no_mail, "Initech").err().unwrap();
+        assert!(err.to_string().contains("mailgun_api_key"), "got: {err}");
     }
 
     #[test]

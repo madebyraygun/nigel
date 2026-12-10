@@ -20,6 +20,7 @@ pub mod imports;
 pub mod init;
 pub mod invoice;
 pub mod invoice_manager;
+pub mod invoice_remind;
 pub mod invoice_schedule;
 pub mod load;
 pub mod load_manager;
@@ -691,6 +692,47 @@ pub enum InvoiceCommands {
         #[command(subcommand)]
         command: InvoiceScheduleCommands,
     },
+    /// Payment reminders for unpaid invoices.
+    Remind {
+        #[command(subcommand)]
+        command: InvoiceRemindCommands,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum InvoiceRemindCommands {
+    /// Send every reminder currently due. Built for cron and launchd — it
+    /// never prompts. Does nothing until reminders are enabled.
+    Run {
+        /// Preview as of this date instead of today: YYYY-MM-DD. Only with
+        /// --dry-run: a live run always sends as of today
+        #[arg(long, requires = "dry_run")]
+        today: Option<String>,
+        /// Print what would be sent, going by the payments already recorded;
+        /// sync nothing, send nothing and record nothing. Works with
+        /// reminders off, as a preview of the first run
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Put one invoice back in the reminder cadence.
+    On {
+        /// Invoice number (shown in `nigel invoice list`)
+        number: i64,
+    },
+    /// Take one invoice out of the reminder cadence.
+    Off {
+        /// Invoice number (shown in `nigel invoice list`)
+        number: i64,
+    },
+    /// Turn reminders on for these books. Shows what the first run would
+    /// send and asks first.
+    Enable {
+        /// Turn them on without asking, for a script
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Turn reminders off for these books.
+    Disable,
 }
 
 #[derive(Subcommand)]
@@ -1228,7 +1270,8 @@ pub enum BrowseCommands {
 
 /// Whether a command may run the launch syncs (Stripe payments and document
 /// responses) before it runs. `restore` overwrites the database a sync would
-/// write to, `invoice sync` and `document sync` do the same work themselves,
+/// write to, `invoice sync`, `document sync` and a live `invoice remind run` do
+/// the same work themselves, a reminder preview is defined to change nothing,
 /// `serve` may have a locked database and should not block on a network poll,
 /// and the previews (`document preview` included) and templates are defined to
 /// make no network call at all.
@@ -1248,6 +1291,7 @@ pub fn launch_sync_allowed(command: &Commands) -> bool {
                 command: InvoiceCommands::Sync
                     | InvoiceCommands::Preview { .. }
                     | InvoiceCommands::Template { .. }
+                    | InvoiceCommands::Remind { .. }
             }
             | Commands::Document {
                 command: DocumentCommands::Preview { .. } | DocumentCommands::Sync
@@ -1347,6 +1391,19 @@ mod tests {
         assert!(launch_sync_allowed(&Commands::Document {
             command: DocumentCommands::Show { id: 1 }
         }));
+    }
+
+    #[test]
+    fn reminder_commands_run_no_launch_sync() {
+        for args in [
+            vec!["nigel", "invoice", "remind", "run"],
+            vec!["nigel", "invoice", "remind", "run", "--dry-run"],
+            vec!["nigel", "invoice", "remind", "enable"],
+            vec!["nigel", "invoice", "remind", "off", "1249"],
+        ] {
+            let cli = Cli::try_parse_from(&args).unwrap();
+            assert!(!launch_sync_allowed(&cli.command.unwrap()), "{args:?}");
+        }
     }
 
     #[test]

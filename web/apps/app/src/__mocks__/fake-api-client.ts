@@ -1370,6 +1370,7 @@ export class FakeApiClient implements ApiClient {
   /** What the republish behind a payment could not do, as the route reports it. */
   payRepublish: { republishWarnings?: string[] } = {};
   payInvoiceError: Error | null = null;
+  setInvoiceRemindersError: Error | null = null;
   previewHtmlError: Error | null = null;
   sendInvoiceError: Error | null = null;
   syncError: Error | null = null;
@@ -1623,6 +1624,13 @@ export class FakeApiClient implements ApiClient {
       asOf: "2026-03-15",
       deleteBlocked: null,
       emailGreeting: null,
+      reminders: {
+        enabled: true,
+        globalEnabled: false,
+        history: [],
+        pending: [],
+        stopped: "draft",
+      },
     };
     this.invoiceDetails[number] = created;
     return created;
@@ -1743,6 +1751,33 @@ export class FakeApiClient implements ApiClient {
     delete this.invoiceDetails[number];
     this.invoices = this.invoices.filter((row) => row.number !== number);
     return { id: detail.id, deleted: true };
+  }
+
+  /**
+   * The switch as the route settles it: off stops the invoice and empties
+   * `pending`; on clears that stop and leaves the rest of the state alone.
+   */
+  async setInvoiceReminders(
+    number: number,
+    enabled: boolean,
+  ): Promise<InvoiceDetail> {
+    this.calls.push(`setInvoiceReminders:${number}:${enabled}`);
+    if (this.setInvoiceRemindersError) throw this.setInvoiceRemindersError;
+
+    const current = this.detail(number);
+    const reminders = current.reminders;
+    const updated: InvoiceDetail = {
+      ...current,
+      reminders: enabled
+        ? {
+            ...reminders,
+            enabled: true,
+            stopped: reminders.stopped === "invoice_off" ? null : reminders.stopped,
+          }
+        : { ...reminders, enabled: false, pending: [], stopped: "invoice_off" },
+    };
+    this.invoiceDetails[number] = updated;
+    return updated;
   }
 
   async payInvoice(

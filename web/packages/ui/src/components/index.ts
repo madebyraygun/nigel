@@ -281,6 +281,14 @@ export {
   paymentMethodLabel,
   type PaymentRow,
 } from './wc-payment-list.js';
+export {
+  WcInvoiceReminders,
+  reminderOffsetLabel,
+  reminderStatusLine,
+  type ReminderHistoryRow,
+  type PendingReminderRow,
+  type NcRemindersChangeDetail,
+} from './wc-invoice-reminders.js';
 export { WcDocumentFrame, PREVIEW_SANDBOX } from './wc-document-frame.js';
 export { WcInvoicePreview } from './wc-invoice-preview.js';
 export {

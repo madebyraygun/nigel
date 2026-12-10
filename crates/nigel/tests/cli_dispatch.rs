@@ -5841,3 +5841,236 @@ fn sync_accounts_rejects_unknown_format() {
         .failure()
         .stderr(predicates::str::contains("Expected 'table' or 'json'"));
 }
+
+/// A published invoice for $1,500.00, due 2026-08-14, on books with no
+/// credentials in reach.
+fn init_with_an_open_invoice(env: &TestEnv) {
+    env.cmd()
+        .args(["init", "--data-dir", &env.data_dir().to_string_lossy()])
+        .assert()
+        .success();
+    env.cmd()
+        .args(["client", "add", "Acme Co", "--email", "ap@acme.test"])
+        .assert()
+        .success();
+    env.cmd()
+        .args([
+            "invoice",
+            "new",
+            "--client",
+            "1",
+            "--issue",
+            "2026-07-15",
+            "--due",
+            "2026-08-14",
+            "--item",
+            "Consulting:10:150",
+        ])
+        .assert()
+        .success();
+    env.db()
+        .execute(
+            "UPDATE invoices SET published_at = '2026-07-15', status = 'sent',
+                 stripe_payment_link_id = 'plink_test',
+                 stripe_payment_link_url = 'https://pay.example.test/plink_test'
+             WHERE number = 1248",
+            [],
+        )
+        .expect("publish");
+}
+
+fn reminder_rows(env: &TestEnv) -> i64 {
+    env.db()
+        .query_row("SELECT COUNT(*) FROM invoice_reminders", [], |r| r.get(0))
+        .expect("count reminder rows")
+}
+
+fn remind(env: &TestEnv, args: &[&str]) -> assert_cmd::assert::Assert {
+    env.cmd()
+        .args(["invoice", "remind"])
+        .args(args)
+        .write_stdin("")
+        .timeout(TEST_TIMEOUT)
+        .assert()
+}
+
+#[test]
+fn reminders_are_off_until_enabled_from_the_cli() {
+    let env = TestEnv::new();
+    init_with_an_open_invoice(&env);
+
+    remind(&env, &["run"])
+        .success()
+        .stdout(predicate::str::contains(
+            "Reminders are off. Nothing was sent.",
+        ));
+    // Switched off, a dry run is the preview of the first run.
+    remind(&env, &["run", "--today", "2026-09-01", "--dry-run"])
+        .success()
+        .stdout(
+            predicate::str::contains("Reminders are off.")
+                .and(predicate::str::contains(
+                    "the first run would send 1 reminder(s)",
+                ))
+                .and(predicate::str::contains("would send (14 days after due)")),
+        );
+    // A live run is always today's.
+    remind(&env, &["run", "--today", "2026-09-01"])
+        .failure()
+        .stderr(predicate::str::contains("--dry-run"));
+
+    // Nobody to ask and no --yes: it refuses and stays off.
+    remind(&env, &["enable"])
+        .failure()
+        .stdout(predicate::str::contains("The first run would send"))
+        .stderr(predicate::str::contains("--yes"));
+    remind(&env, &["run"])
+        .success()
+        .stdout(predicate::str::contains("Reminders are off."));
+
+    remind(&env, &["enable", "--yes"]).success().stdout(
+        predicate::str::contains("Reminders are on.")
+            .and(predicate::str::contains("-3, +1, +7, +14, +30"))
+            .and(predicate::str::contains("#1248  Acme Co")),
+    );
+    remind(&env, &["run", "--today", "2026-09-01", "--dry-run"])
+        .success()
+        .stdout(
+            predicate::str::contains("Dry run: 1 reminder(s) would be sent")
+                .and(predicate::str::contains("#1248  Acme Co  $1,500.00"))
+                .and(predicate::str::contains("would send (14 days after due)")),
+        );
+    assert_eq!(reminder_rows(&env), 0, "a dry run records nothing");
+
+    remind(&env, &["disable"])
+        .success()
+        .stdout(predicate::str::contains("Reminders are off."));
+    remind(&env, &["run"])
+        .success()
+        .stdout(predicate::str::contains("Reminders are off."));
+}
+
+/// A live run checks Stripe for payments before it mails anyone, so without a
+/// Stripe key it refuses before it looks at an invoice.
+#[test]
+fn a_reminder_run_without_a_stripe_key_fails_and_records_nothing() {
+    let env = TestEnv::new();
+    init_with_an_open_invoice(&env);
+    remind(&env, &["enable", "--yes"]).success();
+
+    remind(&env, &["run"])
+        .failure()
+        .stderr(predicate::str::contains("stripe_secret_key is not set"));
+    assert_eq!(reminder_rows(&env), 0);
+}
+
+/// A run that is switched on with nothing to send through refuses before it
+/// looks at an invoice, so no offset is discharged by a run that mailed nobody.
+#[test]
+fn a_reminder_run_without_mail_configured_fails_and_records_nothing() {
+    let env = TestEnv::new();
+    init_with_an_open_invoice(&env);
+    remind(&env, &["enable", "--yes"]).success();
+
+    env.cmd()
+        .args(["invoice", "remind", "run"])
+        .env("NIGEL_STRIPE_SECRET_KEY", "sk_test_fixture")
+        .write_stdin("")
+        .timeout(TEST_TIMEOUT)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("missing invoicing config"));
+    assert_eq!(reminder_rows(&env), 0);
+}
+
+#[test]
+fn the_per_invoice_switch_takes_an_invoice_out_of_the_run_and_puts_it_back() {
+    let env = TestEnv::new();
+    init_with_an_open_invoice(&env);
+
+    // On while the installation is off: said, not silently accepted.
+    remind(&env, &["on", "1248"]).success().stdout(
+        predicate::str::contains("Reminders are on for invoice #1248.")
+            .and(predicate::str::contains("off for these books")),
+    );
+    remind(&env, &["enable", "--yes"]).success();
+
+    remind(&env, &["off", "1248"])
+        .success()
+        .stdout(predicate::str::contains(
+            "Reminders are off for invoice #1248.",
+        ));
+    remind(&env, &["run", "--today", "2026-09-01", "--dry-run"])
+        .success()
+        .stdout(predicate::str::contains("0 reminder(s) would be sent"));
+
+    remind(&env, &["on", "1248"])
+        .success()
+        .stdout(predicate::str::contains("off for these books").not());
+    remind(&env, &["run", "--today", "2026-09-01", "--dry-run"])
+        .success()
+        .stdout(predicate::str::contains("1 reminder(s) would be sent"));
+
+    remind(&env, &["off", "9999"])
+        .failure()
+        .stderr(predicate::str::contains("Invoice not found: #9999"));
+}
+
+#[test]
+fn a_reminder_run_never_prompts_and_unlocks_from_the_environment() {
+    let env = TestEnv::new();
+    init_with_an_open_invoice(&env);
+    remind(&env, &["enable", "--yes"]).success();
+    env.encrypt("hunter2");
+
+    env.cmd()
+        .args([
+            "invoice",
+            "remind",
+            "run",
+            "--today",
+            "2026-09-01",
+            "--dry-run",
+        ])
+        .env("NIGEL_DB_PASSWORD", "hunter2")
+        .write_stdin("")
+        .timeout(TEST_TIMEOUT)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("1 reminder(s) would be sent"));
+
+    remind(&env, &["run", "--today", "2026-09-01", "--dry-run"])
+        .failure()
+        .stderr(predicate::str::contains("never prompts"));
+}
+
+#[test]
+fn a_reminder_run_refuses_a_malformed_today() {
+    let env = TestEnv::new();
+    init_with_an_open_invoice(&env);
+    remind(&env, &["enable", "--yes"]).success();
+
+    remind(&env, &["run", "--today", "26-9-1", "--dry-run"]).failure();
+}
+
+/// An invoice that carries no payment link was never sent from Nigel — the
+/// shape the InvoiceShelf import leaves — and has no page for a reminder to
+/// point at. The run lists it and exits clean.
+#[test]
+fn a_reminder_run_lists_an_invoice_with_no_payment_link_as_skipped() {
+    let env = TestEnv::new();
+    init_with_an_open_invoice(&env);
+    env.db()
+        .execute(
+            "UPDATE invoices SET stripe_payment_link_id = NULL, stripe_payment_link_url = NULL",
+            [],
+        )
+        .expect("strip the payment link");
+    remind(&env, &["enable", "--yes"]).success();
+
+    remind(&env, &["run", "--today", "2026-09-01", "--dry-run"])
+        .success()
+        .stdout(predicate::str::contains("0 reminder(s) would be sent").and(
+            predicate::str::contains("#1248  Acme Co  skipped: no payment link"),
+        ));
+}

@@ -701,6 +701,30 @@ const MIGRATIONS: &[Migration] = &[
             Ok(())
         },
     },
+    Migration {
+        version: 27,
+        description: "invoices: payment reminders — discharged offsets and the per-invoice switch",
+        up: |conn| {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS invoice_reminders (
+                     id          INTEGER PRIMARY KEY,
+                     invoice_id  INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+                     offset_days INTEGER NOT NULL,
+                     decided_on  TEXT    NOT NULL,
+                     outcome     TEXT    NOT NULL
+                                 CHECK (outcome IN ('sending', 'sent', 'superseded')),
+                     claimed_at  TEXT,
+                     UNIQUE (invoice_id, offset_days)
+                 );",
+            )?;
+            add_column_if_missing(
+                conn,
+                "invoices",
+                "reminders_enabled",
+                "INTEGER NOT NULL DEFAULT 1",
+            )
+        },
+    },
 ];
 
 pub const LATEST_VERSION: u32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -2201,6 +2225,71 @@ mod tests {
                 .unwrap();
             assert!(present, "{table}.email_greeting");
         }
+    }
+
+    #[test]
+    fn v27_adds_the_reminder_table_and_the_invoice_switch_and_is_replayable() {
+        let (_dir, conn) = test_db();
+        set_metadata(&conn, "schema_version", "26").unwrap();
+        run_migrations(&conn).unwrap();
+        set_metadata(&conn, "schema_version", "26").unwrap();
+        run_migrations(&conn).unwrap();
+        assert_eq!(get_schema_version(&conn).unwrap(), LATEST_VERSION);
+
+        conn.execute_batch(
+            "INSERT INTO clients (name) VALUES ('Juniper Labs');
+             INSERT INTO invoices (number, client_id, issue_date, status, currency,
+                                   subtotal, tax, total, token)
+                 VALUES (1248, 1, '2026-08-04', 'draft', 'USD', 100, 0, 100, 'tok');
+             INSERT INTO invoice_reminders (invoice_id, offset_days, decided_on, outcome)
+                 VALUES (1, 7, '2026-09-10', 'sent');",
+        )
+        .unwrap();
+        // The per-invoice switch starts on: the global one is what holds an
+        // upgraded install back.
+        let on: bool = conn
+            .query_row("SELECT reminders_enabled FROM invoices", [], |r| r.get(0))
+            .unwrap();
+        assert!(on);
+        // The unique key is the idempotency: one row per invoice per offset.
+        assert!(conn
+            .execute_batch(
+                "INSERT INTO invoice_reminders (invoice_id, offset_days, decided_on, outcome)
+                     VALUES (1, 7, '2026-09-11', 'superseded');",
+            )
+            .is_err());
+        assert!(conn
+            .execute_batch(
+                "INSERT INTO invoice_reminders (invoice_id, offset_days, decided_on, outcome)
+                     VALUES (1, 14, '2026-09-11', 'queued');",
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn a_database_at_v26_upgrades_to_v27_with_its_notices_intact() {
+        let (_dir, conn) = test_db();
+        conn.execute_batch(
+            "DROP TABLE invoice_reminders;
+             ALTER TABLE invoices DROP COLUMN reminders_enabled;
+             INSERT INTO operator_notices (kind, source_id) VALUES ('invoice_payment', 1);",
+        )
+        .unwrap();
+        set_metadata(&conn, "schema_version", "26").unwrap();
+        run_migrations(&conn).unwrap();
+        assert_eq!(get_schema_version(&conn).unwrap(), 27);
+        let queued: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM operator_notices WHERE outcome IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(queued, 1);
+        let reminders: i64 = conn
+            .query_row("SELECT COUNT(*) FROM invoice_reminders", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(reminders, 0);
     }
 
     #[test]

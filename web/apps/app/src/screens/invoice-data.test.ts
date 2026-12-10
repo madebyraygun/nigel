@@ -42,6 +42,7 @@ const CLIENT: Client = {
 
 const DETAIL: InvoiceDetail = {
   emailGreeting: null,
+  reminders: { enabled: true, globalEnabled: false, history: [], pending: [], stopped: 'draft' },
   id: 3,
   number: 1250,
   clientId: 1,

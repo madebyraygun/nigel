@@ -1,10 +1,11 @@
 ---
 id: TASK-139.4
 title: Reminders on the TUI invoice detail
-status: To Do
-assignee: []
+status: Done
+assignee:
+  - '@karim'
 created_date: '2026-09-11 16:21'
-updated_date: '2026-10-07 18:44'
+updated_date: '2026-12-01 22:31'
 labels:
   - invoicing
   - tui
@@ -24,7 +25,13 @@ Scoped low and behind the web child: decision-8 puts web and desktop ahead of th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The TUI invoice detail shows which reminders have been sent and which are pending
-- [ ] #2 The per-invoice reminders switch can be toggled from the TUI invoice detail
-- [ ] #3 docs/commands.md covers the TUI affordance
+- [x] #1 The TUI invoice detail shows which reminders have been sent and which are pending
+- [x] #2 The per-invoice reminders switch can be toggled from the TUI invoice detail
+- [x] #3 docs/commands.md covers the TUI affordance
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The TUI invoice detail gains a Reminders section (status line, discharged offsets, pending offsets) and r toggles the per-invoice switch. The policy is handed to InvoiceManager by the dashboard rather than read in the screen, so the screen's tests do not depend on the machine's settings.json.
+<!-- SECTION:NOTES:END -->
