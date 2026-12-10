@@ -496,47 +496,148 @@ POST   /api/document-kinds/{id}/reactivate             bookkeeper
         assert_eq!(lookup(&Method::OPTIONS, "/api/accounts"), None);
     }
 
-    #[test]
-    fn every_route_in_the_source_is_in_the_table() {
-        let sources = [
-            include_str!("routes/account.rs"),
-            include_str!("routes/accounts.rs"),
-            include_str!("routes/categories.rs"),
-            include_str!("routes/clients.rs"),
-            include_str!("routes/documents.rs"),
-            include_str!("routes/exports.rs"),
-            include_str!("routes/imports.rs"),
-            include_str!("routes/invoices.rs"),
-            include_str!("routes/mod.rs"),
-            include_str!("routes/reconcile.rs"),
-            include_str!("routes/reports.rs"),
-            include_str!("routes/review.rs"),
-            include_str!("routes/rules.rs"),
-            include_str!("routes/sessions.rs"),
-            include_str!("routes/settings.rs"),
-            include_str!("routes/setup.rs"),
-            include_str!("routes/status.rs"),
-            include_str!("routes/sync.rs"),
-            include_str!("routes/transactions.rs"),
-            include_str!("routes/users.rs"),
-        ];
-        let mut in_source = BTreeSet::new();
-        for source in sources {
-            let mut rest = source;
-            while let Some(at) = rest.find(".route(") {
-                rest = &rest[at + ".route(".len()..];
-                let trimmed = rest.trim_start();
-                if let Some(literal) = trimmed.strip_prefix('"') {
-                    let end = literal.find('"').expect("a closed route literal");
-                    in_source.insert(format!("/api{}", &literal[..end]));
+    /// Every `.rs` file under `server/routes`, read at test time so a new
+    /// file is scanned without being listed anywhere.
+    fn route_sources() -> Vec<(std::path::PathBuf, String)> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, String)>) {
+            let mut entries: Vec<_> = std::fs::read_dir(dir)
+                .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+                .map(|entry| entry.expect("a directory entry").path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let text = std::fs::read_to_string(&path).expect("read a route file");
+                    out.push((path, text));
                 }
             }
         }
-        in_source.remove("/api/_guarded_probe");
-        in_source.remove("/api/_unlisted_probe");
-        let in_table: BTreeSet<String> =
-            ROUTE_ROLES.iter().map(|(_, p, _)| p.to_string()).collect();
-        assert_eq!(in_source, in_table);
+        let mut out = Vec::new();
+        walk(
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/server/routes")),
+            &mut out,
+        );
+        assert!(out.len() > 1, "no route files found");
+        out
+    }
+
+    /// The `(METHOD, /api…)` pairs of every `.route("…", …)` in `source`. The
+    /// methods are the `get(`/`post(`/… calls inside the call's parentheses.
+    fn routes_in(source: &str, file: &std::path::Path) -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        let mut rest = source;
+        while let Some(at) = rest.find(".route(") {
+            rest = &rest[at + ".route(".len()..];
+            let literal = rest.trim_start().strip_prefix('"').unwrap_or_else(|| {
+                panic!(
+                    "{}: a .route( whose path is not a string literal cannot be checked",
+                    file.display()
+                )
+            });
+            let path = &literal[..literal.find('"').expect("a closed route literal")];
+            let mut depth = 1usize;
+            let mut end = 0;
+            for (i, c) in rest.char_indices() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = i;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let call = &rest[..end];
+            let mut methods = 0;
+            for method in ["get", "post", "put", "patch", "delete"] {
+                let needle = format!("{method}(");
+                let mut from = 0;
+                while let Some(at) = call[from..].find(&needle) {
+                    let start = from + at;
+                    let before = call[..start].chars().next_back();
+                    if !before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                        found.push((method.to_uppercase(), format!("/api{path}")));
+                        methods += 1;
+                    }
+                    from = start + needle.len();
+                }
+            }
+            assert!(
+                methods > 0,
+                "{}: .route(\"{path}\") names no method",
+                file.display()
+            );
+        }
+        found
+    }
+
+    #[test]
+    fn every_route_in_the_source_is_in_the_table() {
+        let mut in_source = BTreeSet::new();
+        for (file, source) in route_sources() {
+            for route in routes_in(&source, &file) {
+                assert!(in_source.insert(route.clone()), "{route:?} twice");
+            }
+        }
+        for probe in ["/api/_guarded_probe", "/api/_unlisted_probe"] {
+            assert!(in_source.remove(&("GET".to_string(), probe.to_string())));
+        }
+        let in_table: BTreeSet<(String, String)> = ROUTE_ROLES
+            .iter()
+            .map(|(m, p, _)| (m.to_string(), p.to_string()))
+            .collect();
+        let unlisted: Vec<_> = in_source.difference(&in_table).collect();
+        let unrouted: Vec<_> = in_table.difference(&in_source).collect();
+        assert!(
+            unlisted.is_empty() && unrouted.is_empty(),
+            "routed but not in ROUTE_ROLES: {unlisted:?}\nin ROUTE_ROLES but not routed: {unrouted:?}"
+        );
+    }
+
+    /// `role_guard` is a `route_layer`, which reaches only the routes added
+    /// before it: nothing may be routed, merged or nested onto `api_router`
+    /// after it, nor onto `/api` from outside it.
+    #[test]
+    fn nothing_is_routed_after_the_role_guard() {
+        let (_, mod_rs) = route_sources()
+            .into_iter()
+            .find(|(path, _)| path.ends_with("routes/mod.rs"))
+            .expect("routes/mod.rs");
+        let start = mod_rs.find("pub fn api_router").expect("api_router");
+        let body = &mod_rs[start..start + mod_rs[start..].find("\n}\n").expect("its end")];
+        let guard = body
+            .find(".route_layer(middleware::from_fn(super::authz::role_guard))")
+            .expect("api_router applies role_guard as a route_layer");
+        let after = &body[guard..];
+        for call in [
+            ".route(",
+            ".merge(",
+            ".nest(",
+            ".route_service(",
+            ".nest_service(",
+        ] {
+            assert!(
+                !after.contains(call),
+                "{call} after the role guard in api_router"
+            );
+        }
+        let server = include_str!("mod.rs");
+        for call in [
+            ".route(\"/api",
+            ".nest_service(\"/api",
+            ".route_service(\"/api",
+        ] {
+            assert!(
+                !server.contains(call),
+                "server/mod.rs adds {call} outside api_router"
+            );
+        }
+        assert_eq!(server.matches(".nest(\"/api\"").count(), 1);
     }
 
     #[test]

@@ -655,6 +655,61 @@ async fn the_role_matrix_holds_for_every_route_in_shared_mode() {
     assert_eq!(state.db_path(), db_path);
 }
 
+/// Judged by the router, not the table: every method on every sampled path,
+/// as a read-only user. Whatever a guard does not refuse must be a route the
+/// table opens to read-only, so a route that escaped the guard — merged after
+/// it, say — fails here whatever the table says.
+#[tokio::test]
+async fn every_method_on_every_sampled_path_is_guarded_for_read_only() {
+    use super::authz::Access;
+    let _config = TempConfig::new();
+    let (_dir, db_path, ids) = matrix_books();
+    let (app, _state) = served_app(&db_path, public_config());
+    let reader = bearer_for(&db_path, ids[2]);
+    let mut paths: Vec<(&str, &str)> = inventory()
+        .iter()
+        .map(|case| (case.template, case.uri))
+        .collect();
+    paths.sort();
+    paths.dedup();
+    for (template, uri) in paths {
+        for method in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] {
+            let body = if matches!(method, "GET" | "HEAD") {
+                None
+            } else {
+                Some("{}")
+            };
+            let response = app
+                .clone()
+                .oneshot(bearer(method, uri, &reader, body))
+                .await
+                .unwrap();
+            let status = response.status();
+            let refused = if method == "HEAD" {
+                // A HEAD answer has no body to name its guard.
+                matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN).then_some("role")
+            } else {
+                guard_refusal(response).await
+            };
+            let looked_up = if method == "HEAD" { "GET" } else { method };
+            let entry = super::authz::ROUTE_ROLES
+                .iter()
+                .find(|(m, p, _)| m.as_str() == looked_up && *p == template)
+                .map(|(_, _, access)| *access);
+            match refused {
+                Some("role") | Some("no_role_entry") | Some("unauthorized") => {}
+                _ => assert!(
+                    matches!(
+                        entry,
+                        Some(Access::Min(Role::ReadOnly)) | Some(Access::PreAuth)
+                    ),
+                    "{method} {uri} reached its handler as read-only with entry {entry:?}"
+                ),
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn the_local_owner_passes_every_listed_route_and_nothing_leaves_the_temp_dir() {
     let _config = TempConfig::new();
