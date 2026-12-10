@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- **CC someone on a document's signing** — a send can copy any number of people, from the web app's send dialog, `nigel document send --cc "Name <email>"` (repeatable) or `cc` on `POST /api/documents/{id}/send`. Each CC gets their own read-only link: the document and where signing stands, with no way to accept, decline or comment, and by default no quote of a change request's text. They are emailed when it is sent (`Sent for signature: …`), signed (the executed copy with the redacted signing record), declined or withdrawn. The signer's page and email list who is copied. A revised document copies the same people on its next send unless the send names others (`--no-cc` copies nobody). A CC's link is never accepted by the response Worker or by sync. See "CCs" in `docs/invoicing.md`
+
 ## [1.2.0] - 2026-12-10
 
 ### Added

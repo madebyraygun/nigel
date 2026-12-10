@@ -18,12 +18,13 @@ use nigel_core::documents::model::{
 use nigel_core::documents::record::{
     record_countersign, record_decline, record_manual_accept, record_manual_change_request,
 };
+use nigel_core::documents::render::CcClosing;
 use nigel_core::documents::send::{
     default_signer, preview_document_email, send_document_traced, write_preview,
     DocumentSendFailure, SendContext,
 };
 use nigel_core::documents::store::{
-    document_record, file_document, get_document, latest_version, list_documents,
+    carried_over_ccs, document_record, file_document, get_document, latest_version, list_documents,
     version_file_missing, DocumentFilter, NewDocument,
 };
 use nigel_core::documents::sync::{sync_documents, DocumentSyncReport};
@@ -34,7 +35,7 @@ use nigel_core::invoicing::greeting::{
     document_default, format_email_preview, resolve_greeting, GreetingKind,
 };
 use nigel_core::invoicing::wiring::{
-    build_document_clients, company_name, complete_execution_configured,
+    build_document_clients, company_name, complete_execution_configured, notify_ccs_configured,
     optional_document_publisher, optional_response_source, regenerate_signing_record_configured,
 };
 use nigel_core::settings::{
@@ -151,11 +152,15 @@ pub fn preview(id: i64, output_dir: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// The send's recipients. `cc` of `None` copies whoever the last sent version
+/// copied, which carries the CCs over a revise; `Some(&[])` copies nobody.
 pub(crate) fn resolve_recipients(
     conn: &Connection,
+    document_id: i64,
     client_id: i64,
     signer: Option<&str>,
     collaborators: &[String],
+    cc: Option<&[String]>,
 ) -> Result<Vec<NewRecipient>> {
     let signer = match signer {
         Some(raw) => parse_recipient(raw, RecipientRole::Signer)?,
@@ -164,6 +169,14 @@ pub(crate) fn resolve_recipients(
     let mut recipients = vec![signer];
     for raw in collaborators {
         recipients.push(parse_recipient(raw, RecipientRole::Collaborator)?);
+    }
+    match cc {
+        Some(cc) => {
+            for raw in cc {
+                recipients.push(parse_recipient(raw, RecipientRole::Cc)?);
+            }
+        }
+        None => recipients.extend(carried_over_ccs(conn, document_id)?),
     }
     Ok(recipients)
 }
@@ -199,8 +212,13 @@ pub fn format_send_summary(
     } else {
         "There is no response form configured, so recipients can only read it."
     };
+    let copied = if recipients.iter().any(|r| r.role == RecipientRole::Cc) {
+        " Each CC gets a read-only page and is emailed when it is sent, signed, declined or withdrawn."
+    } else {
+        ""
+    };
     out.push_str(&format!(
-        "Sending {host} and emails each their own link. {response} This cannot be undone."
+        "Sending {host} and emails each their own link. {response}{copied} This cannot be undone."
     ));
     out
 }
@@ -266,10 +284,12 @@ pub fn format_send_failure(failure: &DocumentSendFailure) -> String {
 
 /// `message` is the greeting asked for on the command line: `None` sends the
 /// saved default, an empty string sends none.
+#[allow(clippy::too_many_arguments)]
 pub fn send(
     id: i64,
     signer: Option<&str>,
     collaborators: &[String],
+    cc: Option<&[String]>,
     yes: bool,
     message: Option<String>,
     today: &str,
@@ -281,7 +301,7 @@ pub fn send(
     ensure_client_active_for_documents(&conn, document.client_id)?;
     let version = latest_version(&conn, id)?;
     let client = get_client(&conn, document.client_id)?;
-    let recipients = resolve_recipients(&conn, document.client_id, signer, collaborators)?;
+    let recipients = resolve_recipients(&conn, id, document.client_id, signer, collaborators, cc)?;
     let greeting = resolve_greeting(
         message.as_deref(),
         &document_default(&conn)?,
@@ -429,14 +449,22 @@ pub fn withdraw(id: i64, yes: bool, today: &str) -> Result<()> {
     let config = documents_config();
     let publisher = optional_document_publisher(&config);
     let source = optional_response_source(&config);
-    let (message, warnings) = withdraw_with(
+    let company = company_name(&conn);
+    let (message, mut warnings) = withdraw_with(
         &conn,
         id,
         today,
-        &company_name(&conn),
+        &company,
         publisher.as_ref(),
         source.as_ref(),
     )?;
+    warnings.extend(notify_ccs_configured(
+        &conn,
+        id,
+        &company,
+        CcClosing::Withdrawn,
+        &config,
+    ));
     println!("{message}");
     for warning in warnings {
         eprintln!("{warning}");
@@ -597,7 +625,18 @@ pub fn request_changes(id: i64, name: &str, note: &str, date: &str) -> Result<()
 }
 
 pub fn decline(id: i64, note: Option<&str>, date: &str) -> Result<()> {
-    record_then_republish(id, date, |conn, at| record_decline(conn, id, note, at))
+    record_then_republish(id, date, |conn, at| record_decline(conn, id, note, at))?;
+    let conn = get_connection(&get_data_dir().join("nigel.db"))?;
+    for warning in notify_ccs_configured(
+        &conn,
+        id,
+        &company_name(&conn),
+        CcClosing::Declined,
+        &documents_config(),
+    ) {
+        eprintln!("{warning}");
+    }
+    Ok(())
 }
 
 /// Countersign, then publish the signing record, republish the pages and
@@ -781,7 +820,7 @@ pub fn format_document_show(
                 version.file_path
             ));
         }
-        for recipient in &record.recipients {
+        for recipient in record.recipients.iter().chain(&record.ccs) {
             out.push_str(&format!(
                 "  {:<12}  {} <{}>\n",
                 recipient.role.as_str(),
@@ -1044,15 +1083,24 @@ mod tests {
         assert_eq!(
             resolve_recipients(
                 &conn,
+                0,
                 client,
                 None,
-                &["Sam Example <sam@cedar.test>".into()]
+                &["Sam Example <sam@cedar.test>".into()],
+                Some(&[]),
             )
             .unwrap(),
             vec![pat(), sam()]
         );
-        let lee =
-            resolve_recipients(&conn, client, Some("Lee Example <lee@cedar.test>"), &[]).unwrap();
+        let lee = resolve_recipients(
+            &conn,
+            0,
+            client,
+            Some("Lee Example <lee@cedar.test>"),
+            &[],
+            Some(&[]),
+        )
+        .unwrap();
         assert_eq!(
             (lee.len(), lee[0].name.as_str(), lee[0].role),
             (1, "Lee Example", RecipientRole::Signer)
@@ -1221,6 +1269,7 @@ mod tests {
                             "sam@cedar.test",
                         ),
                     ],
+                    ccs: vec![],
                     signatures: vec![],
                     change_requests: vec![ChangeRequest {
                         id: 1,
@@ -1239,6 +1288,7 @@ mod tests {
                 VersionRecord {
                     version: version(2, 2, "sha256:bb", None),
                     recipients: vec![],
+                    ccs: vec![],
                     signatures: vec![],
                     change_requests: vec![],
                 },

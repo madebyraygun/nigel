@@ -70,6 +70,8 @@ pub fn response_key(token: &str, version: i64, recipient_token: &str) -> String 
     )
 }
 
+/// The manifest the Worker checks a response against. A CC is left out
+/// whatever the caller passes, so a CC's token is never one the Worker accepts.
 pub fn manifest_for(
     version: &DocumentVersion,
     recipients: &[Recipient],
@@ -81,6 +83,7 @@ pub fn manifest_for(
         state,
         recipients: recipients
             .iter()
+            .filter(|r| r.role.responds())
             .map(|r| ManifestRecipient {
                 token: r.token.clone(),
                 role: r.role,
@@ -141,6 +144,43 @@ mod tests {
         }))
         .unwrap();
         assert_eq!((changes.typed_name, changes.consent), (None, None));
+    }
+
+    #[test]
+    fn a_cc_is_never_written_to_the_manifest() {
+        let version = DocumentVersion {
+            id: 1,
+            document_id: 1,
+            number: 1,
+            file_path: String::new(),
+            checksum: "sha256:ab".into(),
+            sent_at: None,
+            created_at: "2026-10-01".into(),
+            client_name: None,
+            executed_checksum: None,
+            executed_public_checksum: None,
+            email_greeting: None,
+        };
+        let person = |role, token: &str| Recipient {
+            id: 1,
+            version_id: 1,
+            role,
+            name: "Example".into(),
+            email: "example@cedar.test".into(),
+            token: token.into(),
+            position: 0,
+        };
+        let m = manifest_for(
+            &version,
+            &[
+                person(RecipientRole::Signer, "signer"),
+                person(RecipientRole::Collaborator, "collab"),
+                person(RecipientRole::Cc, "copied"),
+            ],
+            ManifestState::Open,
+        );
+        let tokens: Vec<&str> = m.recipients.iter().map(|r| r.token.as_str()).collect();
+        assert_eq!(tokens, ["signer", "collab"]);
     }
 
     #[test]

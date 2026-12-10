@@ -1494,7 +1494,7 @@ export interface EmailGreetingOption {
 
 /** One email a send would deliver, as the email-preview routes render it. */
 export interface EmailPreviewMessage {
-  role: 'client' | 'signer' | 'collaborator';
+  role: 'client' | 'signer' | 'collaborator' | 'cc';
   /** `Name <email>` or a bare address. */
   to: string;
   /** Copied contacts; empty for documents. */
@@ -1522,6 +1522,8 @@ export interface DocumentEmailPreviewRequest extends EmailGreetingOption {
   /** Absent means the default signer. */
   signer?: DocumentRecipientInput;
   collaborators?: DocumentRecipientInput[];
+  /** Absent copies the last sent version's CCs; `[]` copies nobody. */
+  cc?: DocumentRecipientInput[];
 }
 
 /** The stages of a send, in execution order. */
@@ -1620,7 +1622,8 @@ export type DocumentStatus =
   | 'executed'
   | 'withdrawn';
 
-export type RecipientRole = 'signer' | 'collaborator';
+/** `cc` is someone copied on the signing: a read-only page, never a response. */
+export type RecipientRole = 'signer' | 'collaborator' | 'cc';
 
 /** A kind a document is filed under. Kinds are rows, so the list is the server's. */
 export interface DocumentKind {
@@ -1698,6 +1701,8 @@ export interface DocumentVersionDetail {
   /** The executed copy published beside the version, with the redacted record appended. */
   executedPublicChecksum: string | null;
   recipients: DocumentRecipient[];
+  /** The people the version copies, each with a read-only page. Absent from an older server. */
+  ccs?: DocumentRecipient[];
   signatures: DocumentSignature[];
   changeRequests: DocumentChangeRequest[];
   /** The version's PDF is absent from the data directory. */
@@ -1770,6 +1775,8 @@ export interface DocumentRecipientInput {
 export interface DocumentSendRequest extends EmailGreetingOption {
   signer: DocumentRecipientInput;
   collaborators: DocumentRecipientInput[];
+  /** Absent copies the last sent version's CCs; `[]` copies nobody. */
+  cc?: DocumentRecipientInput[];
 }
 
 /** The stages of a document send, in execution order. */

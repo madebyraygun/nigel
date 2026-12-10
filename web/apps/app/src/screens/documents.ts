@@ -47,6 +47,7 @@ import {
   latestSentVersion,
   previewRequestFrom,
   previewRecipientNotes,
+  carriedOverCcs,
   recipientContacts,
   sendRequestFrom,
   timelineVersions,
@@ -69,6 +70,7 @@ const SIGNER_TITLE_LIMIT = 200;
 const BLANK_RECIPIENTS: RecipientEditorValue = {
   signer: { name: '', email: '' },
   collaborators: [],
+  cc: [],
 };
 
 const KIND_COLUMNS: ManagerColumn[] = [{ key: 'name', label: 'Kind' }];
@@ -907,7 +909,7 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
       if (!this.sendOpen || this.detail?.id !== detail.id) return;
       this.contacts = recipientContacts(client);
       if (this.recipients === BLANK_RECIPIENTS) {
-        this.recipients = defaultRecipients(this.contacts);
+        this.recipients = defaultRecipients(this.contacts, carriedOverCcs(detail));
         this.emailDraft.schedule();
       }
     } catch (error) {
@@ -919,7 +921,8 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
   };
 
   private handleRecipients = (event: Event): void => {
-    this.recipients = (event as CustomEvent<NcRecipientsChangeDetail>).detail.value;
+    const value = (event as CustomEvent<NcRecipientsChangeDetail>).detail.value;
+    this.recipients = { ...value, cc: value.cc ?? [] };
     this.emailDraft.schedule();
   };
 
@@ -1493,7 +1496,7 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
         mode="document"
         .documentTitle=${detail.title}
         .responseForm=${this.documentsStatus?.responseForm ?? false}
-        .recipientCount=${1 + this.recipients.collaborators.length}
+        .recipientCount=${1 + this.recipients.collaborators.length + this.recipients.cc.length}
         .previewHtml=${this.previewHtml}
         .previewError=${this.previewError}
         .previewLoading=${this.previewLoading}

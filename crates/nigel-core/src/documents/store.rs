@@ -8,8 +8,8 @@ use crate::documents::guards::{self, Action};
 use crate::documents::kinds::active_kind_by_name;
 use crate::documents::model::{
     checksum_of, gen_document_token, ChangeRequest, Document, DocumentListRow, DocumentRecord,
-    DocumentStatus, DocumentVersion, Method, Recipient, RecipientRole, Signature, SignatureRole,
-    VersionRecord,
+    DocumentStatus, DocumentVersion, Method, NewRecipient, Recipient, RecipientRole, Signature,
+    SignatureRole, VersionRecord,
 };
 use crate::documents::status;
 use crate::error::{NigelError, Result};
@@ -288,6 +288,53 @@ pub fn recipients(conn: &Connection, version_id: i64) -> Result<Vec<Recipient>> 
     Ok(rows)
 }
 
+/// The people a version was copied to, in the order they were named. Each
+/// comes back as a [`Recipient`] with the `Cc` role; its `id` is from
+/// `document_cc_recipients` and never names a responding recipient.
+pub fn cc_recipients(conn: &Connection, version_id: i64) -> Result<Vec<Recipient>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, version_id, name, email, token, position
+           FROM document_cc_recipients WHERE version_id = ?1 ORDER BY position, id",
+    )?;
+    let rows = stmt
+        .query_map([version_id], |r| {
+            Ok(Recipient {
+                id: r.get(0)?,
+                version_id: r.get(1)?,
+                role: RecipientRole::Cc,
+                name: r.get(2)?,
+                email: r.get(3)?,
+                token: r.get(4)?,
+                position: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Everyone a version has a published page for: its recipients, then its CCs.
+pub fn page_recipients(conn: &Connection, version_id: i64) -> Result<Vec<Recipient>> {
+    let mut all = recipients(conn, version_id)?;
+    all.extend(cc_recipients(conn, version_id)?);
+    Ok(all)
+}
+
+/// The CCs of the document's latest sent version, as a send names them: what
+/// the next send after a revise copies unless it names others.
+pub fn carried_over_ccs(conn: &Connection, document_id: i64) -> Result<Vec<NewRecipient>> {
+    let Some(version) = latest_sent_version(conn, document_id)? else {
+        return Ok(Vec::new());
+    };
+    Ok(cc_recipients(conn, version.id)?
+        .into_iter()
+        .map(|r| NewRecipient {
+            role: RecipientRole::Cc,
+            name: r.name,
+            email: r.email,
+        })
+        .collect())
+}
+
 pub fn signatures(conn: &Connection, version_id: i64) -> Result<Vec<Signature>> {
     let mut stmt = conn.prepare(
         "SELECT id, version_id, recipient_id, role, name, email, method, signed_at,
@@ -358,6 +405,7 @@ pub fn document_record(conn: &Connection, id: i64) -> Result<DocumentRecord> {
         .map(|version| {
             Ok(VersionRecord {
                 recipients: recipients(conn, version.id)?,
+                ccs: cc_recipients(conn, version.id)?,
                 signatures: signatures(conn, version.id)?,
                 change_requests: change_requests(conn, version.id)?,
                 version,

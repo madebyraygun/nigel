@@ -61,8 +61,8 @@ See [docs/invoicing.md](docs/invoicing.md).
 ### Documents and online acceptance
 
 File a PDF for a client (a proposal, an estimate, an agreement) and send it to a signer
-and any collaborators, each with a link of their own. The signer can accept it or ask for
-changes on that page. You can revise it, record a response that arrived by email, and
+and any collaborators, each with a link of their own, and copy anyone who should follow
+along on a read-only page. The signer can accept it or ask for changes on that page. You can revise it, record a response that arrived by email, and
 countersign it, which publishes a signing record beside the signed PDF. An acceptance is
 a simple electronic signature with an audit trail, bound to a checksum of the exact PDF;
 Nigel does not verify identity. No Stripe needed. See

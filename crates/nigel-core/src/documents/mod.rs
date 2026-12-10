@@ -3,6 +3,8 @@
 //! simple electronic signature with an audit trail: a typed name, an explicit
 //! consent, a time, an IP and a user agent, bound to a SHA-256 checksum of the
 //! exact PDF.
+#[cfg(test)]
+mod cc_tests;
 pub mod execute;
 pub mod guards;
 pub mod kinds;

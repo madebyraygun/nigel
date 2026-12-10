@@ -5,18 +5,24 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
-use super::model::{Document, DocumentStatus, DocumentVersion, SignatureRole};
+use super::model::{Document, DocumentStatus, DocumentVersion, RecipientRole, SignatureRole};
 use super::record::{add_version, record_withdrawal};
 use super::render::{
-    relative_pdf_href, render_recipient_page, withdrawn_page_html, ExecutedLinks, PageContext,
+    cc_closing_subject, cc_line, relative_pdf_href, render_cc_closing_email_text,
+    render_recipient_page, withdrawn_page_html, CcClosing, ExecutedLinks, PageContext,
     PageRecipient, PageState, RequestedChange, Stamp,
 };
 use super::store::{
-    change_requests, get_document, recipients, signatures, version_client_name, versions,
+    cc_recipients, change_requests, get_document, latest_sent_version, page_recipients, signatures,
+    version_client_name, versions,
 };
 use super::wire::{manifest_for, ManifestState};
 use crate::error::Result;
-use crate::invoicing::gateway::{DocumentPublisher, ResponseSource};
+use crate::invoicing::gateway::{
+    DocumentPublisher, Mailer, OutgoingMail, ResponseSource, Unavailable,
+};
+use crate::invoicing::mailgun::format_address;
+use crate::invoicing::r2::document_page_url;
 
 #[derive(Debug, Clone)]
 pub struct ReviseOutcome {
@@ -278,6 +284,19 @@ fn republish_version<P: DocumentPublisher, R: ResponseSource>(
         Ok(name) => name,
         Err(e) => return vec![format!("Warning: could not load the client ({e}).")],
     };
+    let everyone = match page_recipients(conn, version.id) {
+        Ok(r) => r,
+        Err(e) => return vec![format!("Warning: could not load the recipients ({e}).")],
+    };
+    let signer = everyone
+        .iter()
+        .find(|r| r.role == RecipientRole::Signer)
+        .map_or("", |r| r.name.as_str());
+    let cc: Vec<String> = everyone
+        .iter()
+        .filter(|r| r.role == RecipientRole::Cc)
+        .map(|r| cc_line(&r.name, &r.email))
+        .collect();
     let href = relative_pdf_href(version.number);
     let logo = super::send::page_logo_src(conn, publisher.map(|p| p.public_base()));
     let ctx = PageContext {
@@ -290,6 +309,8 @@ fn republish_version<P: DocumentPublisher, R: ResponseSource>(
         checksum: &version.checksum,
         pdf_href: &href,
         logo_src: logo.as_deref(),
+        signer,
+        cc: &cc,
     };
     teardown(
         conn,
@@ -312,7 +333,7 @@ fn teardown<P: DocumentPublisher, R: ResponseSource>(
     publisher: Option<&P>,
     source: Option<&R>,
 ) -> Vec<String> {
-    let frozen = match recipients(conn, version.id) {
+    let frozen = match page_recipients(conn, version.id) {
         Ok(r) if r.is_empty() => return Vec::new(),
         Ok(r) => r,
         Err(e) => return vec![format!("Warning: could not load the recipients ({e}).")],
@@ -354,6 +375,78 @@ fn teardown<P: DocumentPublisher, R: ResponseSource>(
                     ));
                 }
             }
+        }
+    }
+    warnings
+}
+
+/// Email each CC of the latest sent version that the document was declined or
+/// withdrawn, one message apiece with their page's address, after the change
+/// is committed. A version with no CCs sends nothing; whatever could not be
+/// sent comes back as warnings.
+pub fn notify_ccs_of_closing<P: DocumentPublisher, M: Mailer>(
+    conn: &Connection,
+    id: i64,
+    company: &str,
+    closing: CcClosing,
+    publisher: Option<&P>,
+    mailer: std::result::Result<&M, &Unavailable>,
+) -> Vec<String> {
+    let load = || -> Result<_> {
+        let document = get_document(conn, id)?;
+        let Some(version) = latest_sent_version(conn, id)? else {
+            return Ok(None);
+        };
+        let ccs = cc_recipients(conn, version.id)?;
+        Ok(Some((document, version, ccs)))
+    };
+    let (document, version, ccs) = match load() {
+        Ok(Some(loaded)) if !loaded.2.is_empty() => loaded,
+        Ok(_) => return Vec::new(),
+        Err(e) => {
+            return vec![format!(
+                "Warning: the people copied on document #{id} were not emailed, because it could not be loaded ({e})."
+            )]
+        }
+    };
+    let everyone = ccs
+        .iter()
+        .map(|r| format_address(Some(&r.name), &r.email))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mailer = match mailer {
+        Ok(mailer) => mailer,
+        Err(unavailable) => {
+            return vec![format!(
+                "Warning: {}, so the people copied ({everyone}) were not told; let them know yourself, and {} to email them for future documents.",
+                unavailable.why(),
+                unavailable.fix()
+            )]
+        }
+    };
+    let subject = cc_closing_subject(company, &document.title, closing);
+    let mut warnings = Vec::new();
+    for r in &ccs {
+        let url = publisher.map(|p| document_page_url(p.public_base(), &document.token, &r.token));
+        let text = render_cc_closing_email_text(
+            &r.name,
+            company,
+            &document.title,
+            version.number,
+            closing,
+            url.as_deref(),
+        );
+        let to = format_address(Some(&r.name), &r.email);
+        if let Err(e) = mailer.send(&OutgoingMail {
+            to: &to,
+            cc: &[],
+            subject: &subject,
+            text: &text,
+            attachments: &[],
+        }) {
+            warnings.push(format!(
+                "Warning: could not email {to}, who is copied on document #{id} ({e}); let them know yourself."
+            ));
         }
     }
     warnings

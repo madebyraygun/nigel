@@ -650,6 +650,7 @@ describe('nigel-documents-screen', () => {
     expect(editor.value).toEqual({
       signer: { name: 'Pat Example', email: 'pat@cedar.test' },
       collaborators: [],
+      cc: [],
     });
     expect(dialog?.blocked).toBe('');
 
@@ -683,6 +684,7 @@ describe('nigel-documents-screen', () => {
       `sendDocument:12:${JSON.stringify({
         signer: { name: 'Pat Example', email: 'pat@cedar.test' },
         collaborators: [{ name: 'Sam Example', email: 'sam@cedar.test' }],
+        cc: [],
         greeting: '',
       })}`,
     );
@@ -733,6 +735,7 @@ describe('nigel-documents-screen', () => {
         `documentEmailPreview:12:${JSON.stringify({
           signer: { name: 'Pat Example', email: 'pat@cedar.test' },
           collaborators: [],
+          cc: [],
           greeting: GREETING,
         })}`,
       );
@@ -827,6 +830,7 @@ describe('nigel-documents-screen', () => {
         `sendDocument:12:${JSON.stringify({
           signer: { name: 'Pat Example', email: 'pat@cedar.test' },
           collaborators: [],
+          cc: [],
           greeting: 'Hi Pat.',
         })}`,
       );

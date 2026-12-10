@@ -1259,6 +1259,11 @@ client's name, every version, and what may be done to it next:
           "email": "pat@acme.test", "position": 0,
           "pageUrl": "https://docs.example.com/d/6b0e…/4ac2…/index.html" }
       ],
+      "ccs": [
+        { "id": 2, "versionId": 5, "role": "cc", "name": "Alex Example",
+          "email": "alex@acme.test", "position": 0,
+          "pageUrl": "https://docs.example.com/d/6b0e…/91d7…/index.html" }
+      ],
       "signatures": [],
       "changeRequests": [],
       "fileMissing": false }
@@ -1408,8 +1413,8 @@ refused with `423 locked` until an encrypted database is unlocked. Three are
 | `/api/documents` | `POST` | multipart: `clientId`, `kind`, `title`, `file` | `DocumentDetail` (`201`) |
 | `/api/documents/:id` | `PATCH` | `title?`, `kind?` | `DocumentDetail` |
 | `/api/documents/:id/revise` | `POST` | multipart: `file` | `DocumentActionResult` |
-| `/api/documents/:id/send` | `POST` | `confirm` (must be `true`), `signer?`, `collaborators?`, `greeting?` | `DocumentSendResult` |
-| `/api/documents/:id/email-preview` | `POST` | `signer?`, `collaborators?`, `greeting?` | `EmailPreview` |
+| `/api/documents/:id/send` | `POST` | `confirm` (must be `true`), `signer?`, `collaborators?`, `cc?`, `greeting?` | `DocumentSendResult` |
+| `/api/documents/:id/email-preview` | `POST` | `signer?`, `collaborators?`, `cc?`, `greeting?` | `EmailPreview` |
 | `/api/documents/:id/accept` | `POST` | `name`, `title?`, `date?` | `DocumentActionResult` |
 | `/api/documents/:id/request-changes` | `POST` | `name`, `note`, `date?` | `DocumentActionResult` |
 | `/api/documents/:id/decline` | `POST` | `note?`, `date?` | `DocumentActionResult` |
@@ -1930,7 +1935,7 @@ nothing**: no Stripe link is created, nothing is uploaded or frozen, no mail is
 sent, and no invoicing or documents configuration is required.
 
 The invoice body is `{ "greeting"?: string }`. The document body is
-`{ "greeting"?: string, "signer"?: { "name", "email" }, "collaborators"?: [{ "name", "email" }] }`
+`{ "greeting"?: string, "signer"?: { "name", "email" }, "collaborators"?: [{ "name", "email" }], "cc"?: [{ "name", "email" }] }`
 — the send's recipient shape, with the client's billing contact as the signer
 when none is named. On both, an unknown field is `400`, and so it is on both
 send routes: `POST /api/invoices/:number/send` takes `confirm` and `greeting`
@@ -1952,8 +1957,8 @@ and nothing else. `greeting` follows the send's rule above.
 
 An invoice preview has one email, role `client`, copied (`cc`) to the client's
 other contacts. A document preview has one email per recipient, the signer first
-and then each collaborator, with roles `signer` and `collaborator` and an empty
-`cc`; its attachment is the version's PDF name. A link that only exists once the
+then each collaborator, then each CC, with roles `signer`, `collaborator` and
+`cc` and an empty `cc` field; its attachment is the version's PDF name. A link that only exists once the
 send has run — the invoice's published page, each recipient's personal page —
 is the literal text `[link created when sent]` in the body. `linkPlaceholders`
 lists every such string the bodies use, so a screen can mark them. The bodies
@@ -2108,9 +2113,18 @@ with reason `kind_not_found`.
 {
   "confirm": true,
   "signer": { "name": "Pat Example", "email": "pat@acme.test" },
-  "collaborators": [ { "name": "Sam Example", "email": "sam@acme.test" } ]
+  "collaborators": [ { "name": "Sam Example", "email": "sam@acme.test" } ],
+  "cc": [ { "name": "Alex Example", "email": "alex@acme.test" } ]
 }
 ```
+
+`cc` names the people copied on the signing (see "CCs" in `docs/invoicing.md`).
+Absent, the send copies the CCs of the document's last sent version, which is
+what carries them over a revise; `[]` copies nobody. A CC follows the
+collaborator's naming rule, and an address may appear once across the signer,
+collaborators and CCs. Each CC gets a link in `links` with role `cc`, and the
+detail lists them per version as `ccs`, each with its `pageUrl`; a CC is never in
+`recipients`, which holds only the people who can respond.
 
 Without `"confirm": true` the answer is `400` `confirmation_required` and
 nothing is read or written, the invoice send's rule for the same reason. With no

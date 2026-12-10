@@ -302,6 +302,8 @@ pub enum PreviewRole {
     Signer,
     /// A document's collaborator.
     Collaborator,
+    /// Someone copied on a document's signing.
+    Cc,
 }
 
 impl PreviewRole {
@@ -310,6 +312,7 @@ impl PreviewRole {
             PreviewRole::Client => "client",
             PreviewRole::Signer => "signer",
             PreviewRole::Collaborator => "collaborator",
+            PreviewRole::Cc => "cc",
         }
     }
 }

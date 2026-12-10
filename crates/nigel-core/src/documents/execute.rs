@@ -21,7 +21,7 @@ use super::signing_record::{
     RECORD_UNAVAILABLE,
 };
 use super::store::{
-    get_document, latest_sent_version, read_version_pdf, recipients, signatures,
+    get_document, latest_sent_version, page_recipients, read_version_pdf, signatures,
     version_client_name,
 };
 use crate::error::{NigelError, Result};
@@ -264,7 +264,7 @@ fn publish_record_and_pages<P: DocumentPublisher, R: ResponseSource>(
 /// Email each recipient of the executed version, one message apiece, with the
 /// signed PDF and the signing record attached, then sum up who was missed. The
 /// signer gets the full record, with their own IP address and browser; a
-/// collaborator gets the redacted one.
+/// collaborator or a CC gets the redacted one.
 #[allow(clippy::too_many_arguments)]
 fn email_signed_copies<P: DocumentPublisher, M: Mailer>(
     conn: &Connection,
@@ -292,7 +292,7 @@ fn email_signed_copies<P: DocumentPublisher, M: Mailer>(
         let version = latest_sent_version(conn, id)?
             .ok_or_else(|| NigelError::Other(format!("Document #{id} has no sent version.")))?;
         let pdf = read_version_pdf(data_dir, &version)?;
-        let frozen = recipients(conn, version.id)?;
+        let frozen = page_recipients(conn, version.id)?;
         let client = plain_text(&version_client_name(&document, &version)?);
         let signed_by = signatures(conn, version.id)?
             .iter()
@@ -333,7 +333,7 @@ fn email_signed_copies<P: DocumentPublisher, M: Mailer>(
                 content_type: "application/pdf",
                 bytes: match role {
                     RecipientRole::Signer => &copy.bytes,
-                    RecipientRole::Collaborator => copy.redacted.as_bytes(),
+                    RecipientRole::Collaborator | RecipientRole::Cc => copy.redacted.as_bytes(),
                 },
             }];
         }
@@ -348,7 +348,7 @@ fn email_signed_copies<P: DocumentPublisher, M: Mailer>(
                 content_type: "application/pdf",
                 bytes: match role {
                     RecipientRole::Signer => &record.bytes,
-                    RecipientRole::Collaborator => record.redacted.as_bytes(),
+                    RecipientRole::Collaborator | RecipientRole::Cc => record.redacted.as_bytes(),
                 },
             });
         }
@@ -415,6 +415,7 @@ mod tests {
     use crate::documents::model::DocumentStatus;
     use crate::documents::record::{record_countersign, record_manual_accept};
     use crate::documents::signing_record::executed_copy_rel;
+    use crate::documents::store::recipients;
     use crate::documents::store::{latest_version, signatures};
     use crate::documents::testing::{
         sent_document_with_fakes, test_conn, FakeDocumentPublisher, FakeMailer, FakeResponseSource,
@@ -595,7 +596,8 @@ mod tests {
             assert_eq!(mail.subject, "Signed: Website rebuild for Initech");
             let copy = match r.role {
                 crate::documents::model::RecipientRole::Signer => &full,
-                crate::documents::model::RecipientRole::Collaborator => &redacted,
+                crate::documents::model::RecipientRole::Collaborator
+                | crate::documents::model::RecipientRole::Cc => &redacted,
             };
             assert_eq!(
                 mail.attachments,
@@ -788,7 +790,7 @@ mod tests {
                     assert!(has_network(copy), "{} gets the full record", r.name);
                     assert_eq!(copy, &kept_copy);
                 }
-                RecipientRole::Collaborator => {
+                RecipientRole::Collaborator | RecipientRole::Cc => {
                     assert!(!has_network(copy), "{} gets the redacted one", r.name);
                     assert_eq!(copy, &public_copy);
                 }

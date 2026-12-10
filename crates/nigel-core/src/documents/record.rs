@@ -16,8 +16,8 @@ use crate::documents::model::{
 };
 use crate::documents::status::document_status;
 use crate::documents::store::{
-    ensure_pdf, get_document, latest_sent_version, latest_version, recipients, version_file_rel,
-    write_version_file,
+    ensure_pdf, get_document, latest_sent_version, latest_version, page_recipients,
+    version_file_rel, write_version_file,
 };
 use crate::error::{NigelError, Result};
 use crate::invoicing::invoices::validate_date;
@@ -110,7 +110,8 @@ fn ensure_latest_unsent(conn: &Connection, version_id: i64) -> Result<i64> {
 }
 
 /// The checks a send's recipients must pass before anything is written: one
-/// signer, each recipient valid, and no address named twice.
+/// signer, each recipient and CC valid, and no address named twice across
+/// them.
 pub fn validate_recipient_set<'a>(
     recipients: impl IntoIterator<Item = &'a NewRecipient> + Clone,
 ) -> Result<()> {
@@ -150,13 +151,14 @@ pub fn freeze_recipients(
     let ordered = set
         .iter()
         .filter(|(r, _)| r.role == RecipientRole::Signer)
-        .chain(set.iter().filter(|(r, _)| r.role != RecipientRole::Signer));
+        .chain(
+            set.iter()
+                .filter(|(r, _)| r.role == RecipientRole::Collaborator),
+        );
+    let copied = set.iter().filter(|(r, _)| r.role == RecipientRole::Cc);
 
     let tx = conn.unchecked_transaction()?;
-    tx.execute(
-        "DELETE FROM document_recipients WHERE version_id = ?1",
-        [version_id],
-    )?;
+    delete_frozen(&tx, version_id)?;
     for (position, (r, token)) in ordered.enumerate() {
         tx.execute(
             "INSERT INTO document_recipients (version_id, role, name, email, token, position)
@@ -171,16 +173,40 @@ pub fn freeze_recipients(
             ],
         )?;
     }
+    for (position, (r, token)) in copied.enumerate() {
+        tx.execute(
+            "INSERT INTO document_cc_recipients (version_id, name, email, token, position)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                version_id,
+                r.name.trim(),
+                r.email.trim(),
+                token,
+                position as i64
+            ],
+        )?;
+    }
     tx.commit()?;
-    recipients(conn, version_id)
+    page_recipients(conn, version_id)
 }
 
-pub fn unfreeze(conn: &Connection, version_id: i64) -> Result<()> {
-    ensure_latest_unsent(conn, version_id)?;
+fn delete_frozen(conn: &Connection, version_id: i64) -> Result<()> {
     conn.execute(
         "DELETE FROM document_recipients WHERE version_id = ?1",
         [version_id],
     )?;
+    conn.execute(
+        "DELETE FROM document_cc_recipients WHERE version_id = ?1",
+        [version_id],
+    )?;
+    Ok(())
+}
+
+pub fn unfreeze(conn: &Connection, version_id: i64) -> Result<()> {
+    ensure_latest_unsent(conn, version_id)?;
+    let tx = conn.unchecked_transaction()?;
+    delete_frozen(&tx, version_id)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -506,7 +532,9 @@ mod tests {
     use super::*;
     use crate::documents::model::{gen_document_token, Method, SignatureRole};
     use crate::documents::status::document_status;
-    use crate::documents::store::{change_requests, get_document, latest_version, signatures};
+    use crate::documents::store::{
+        change_requests, get_document, latest_version, recipients, signatures,
+    };
     use crate::documents::testing::{fixture_pdf, seed_client, seed_document, test_conn};
 
     fn sent_document(conn: &Connection, dir: &Path) -> (i64, i64, i64, i64) {

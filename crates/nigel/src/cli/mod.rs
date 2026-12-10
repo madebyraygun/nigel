@@ -789,7 +789,7 @@ pub enum DocumentCommands {
         #[arg(long)]
         output_dir: Option<String>,
     },
-    /// Publish a document and email the signer and any collaborators their own links.
+    /// Publish a document and email the signer, any collaborators and any CCs their own links.
     Send {
         id: i64,
         /// "Name <email>" (default: the client's billing contact)
@@ -798,6 +798,13 @@ pub enum DocumentCommands {
         /// "Name <email>", repeatable
         #[arg(long = "collaborator")]
         collaborators: Vec<String>,
+        /// "Name <email>" to copy on the signing with a read-only link, repeatable
+        /// (default: whoever the last sent version copied)
+        #[arg(long = "cc")]
+        cc: Vec<String>,
+        /// Copy nobody, not even the CCs of the last sent version
+        #[arg(long = "no-cc", conflicts_with = "cc")]
+        no_cc: bool,
         /// Send without confirmation (required when stdin is not a TTY)
         #[arg(long)]
         yes: bool,

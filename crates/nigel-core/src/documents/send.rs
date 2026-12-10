@@ -10,7 +10,7 @@ use super::lifecycle::supersede_earlier_versions;
 use super::model::{gen_document_token, DocumentStatus, NewRecipient, RecipientRole};
 use super::record::{freeze_recipients, mark_sent, unfreeze, validate_recipient_set};
 use super::render::{
-    attachment_name, email_subject, relative_pdf_href, render_document_email_text,
+    attachment_name, cc_line, email_subject, relative_pdf_href, render_document_email_text,
     render_document_pages, PageContext, PageRecipient, PageState,
 };
 use super::store::{get_document, latest_version, read_version_pdf};
@@ -36,7 +36,8 @@ pub struct PreviewFiles {
 }
 
 /// The pages a preview stands in for: the client's billing contact as the
-/// signer, and a placeholder collaborator so both page shapes are visible.
+/// signer, and a placeholder collaborator and CC so every page shape is
+/// visible.
 pub fn preview_recipients(
     conn: &Connection,
     client_id: i64,
@@ -54,6 +55,7 @@ pub fn preview_recipients(
             RecipientRole::Collaborator,
             "Collaborator".into(),
         ),
+        ("cc".into(), RecipientRole::Cc, "CC".into()),
     ]
 }
 
@@ -71,6 +73,8 @@ pub fn write_preview(
     let client = get_client(conn, document.client_id)?;
     let href = relative_pdf_href(version.number);
     let logo = page_logo_src(conn, None);
+    let stand_ins = preview_recipients(conn, document.client_id);
+    let cc = vec![cc_line("CC", "cc@example.test")];
     let ctx = PageContext {
         company,
         client_name: &client.name,
@@ -81,8 +85,9 @@ pub fn write_preview(
         checksum: &version.checksum,
         pdf_href: &href,
         logo_src: logo.as_deref(),
+        signer: &stand_ins[0].2,
+        cc: &cc,
     };
-    let stand_ins = preview_recipients(conn, document.client_id);
     let recipients: Vec<PageRecipient<'_>> = stand_ins
         .iter()
         .map(|(label, role, name)| PageRecipient {
@@ -259,10 +264,9 @@ pub fn preview_document_email(
 
     let set: Vec<NewRecipient> = recipients.iter().map(trimmed).collect();
     validate_recipient_set(&set)?;
-    let ordered = set
-        .iter()
-        .filter(|r| r.role == RecipientRole::Signer)
-        .chain(set.iter().filter(|r| r.role != RecipientRole::Signer));
+    let ordered = in_send_order(&set, |r| r.role);
+    let cc = cc_lines(&set, |r| r);
+    let signer = signer_name(&set, |r| r);
 
     let href = relative_pdf_href(version.number);
     let page_ctx = PageContext {
@@ -275,8 +279,11 @@ pub fn preview_document_email(
         checksum: &version.checksum,
         pdf_href: &href,
         logo_src: None,
+        signer,
+        cc: &cc,
     };
     let emails = ordered
+        .into_iter()
         .map(|r| {
             let recipient = PageRecipient {
                 token: "",
@@ -287,6 +294,7 @@ pub fn preview_document_email(
                 role: match r.role {
                     RecipientRole::Signer => PreviewRole::Signer,
                     RecipientRole::Collaborator => PreviewRole::Collaborator,
+                    RecipientRole::Cc => PreviewRole::Cc,
                 },
                 to: format_address(Some(&r.name), &r.email),
                 cc: Vec::new(),
@@ -305,6 +313,35 @@ pub fn preview_document_email(
         emails,
         link_placeholders: vec![PREVIEW_LINK_PLACEHOLDER.into()],
     })
+}
+
+/// The signer first, then collaborators, then CCs: the order a send freezes,
+/// publishes and emails in, so a CC is told the document went out only after
+/// the signer has it.
+fn in_send_order<T>(set: &[T], role: impl Fn(&T) -> RecipientRole) -> Vec<&T> {
+    let mut ordered: Vec<&T> = set.iter().collect();
+    ordered.sort_by_key(|r| match role(r) {
+        RecipientRole::Signer => 0,
+        RecipientRole::Collaborator => 1,
+        RecipientRole::Cc => 2,
+    });
+    ordered
+}
+
+/// Each CC in `set` as a page and an email list it.
+fn cc_lines<T>(set: &[T], recipient: impl Fn(&T) -> &NewRecipient) -> Vec<String> {
+    set.iter()
+        .map(&recipient)
+        .filter(|r| r.role == RecipientRole::Cc)
+        .map(|r| cc_line(&r.name, &r.email))
+        .collect()
+}
+
+fn signer_name<T>(set: &[T], recipient: impl Fn(&T) -> &NewRecipient) -> &str {
+    set.iter()
+        .map(recipient)
+        .find(|r| r.role == RecipientRole::Signer)
+        .map_or("", |r| r.name.as_str())
 }
 
 /// A recipient as a send records it: name and address trimmed.
@@ -379,8 +416,8 @@ impl Trace {
     }
 }
 
-/// Send a document's latest version to one signer and any collaborators,
-/// reporting what each step did. Any failure before the send is recorded is
+/// Send a document's latest version to one signer, any collaborators and any
+/// CCs, reporting what each step did. Any failure before the send is recorded is
 /// rolled back.
 #[allow(clippy::result_large_err)]
 pub fn send_document_traced<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
@@ -475,6 +512,8 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
         .iter()
         .map(|r| (trimmed(r), gen_document_token()))
         .collect();
+    let cc = cc_lines(&set, |(r, _)| r);
+    let signer = signer_name(&set, |(r, _)| r);
     let href = relative_pdf_href(version.number);
     let logo = page_logo_src(conn, Some(publisher.public_base()));
     let page_ctx = PageContext {
@@ -487,6 +526,8 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
         checksum: &version.checksum,
         pdf_href: &href,
         logo_src: logo.as_deref(),
+        signer,
+        cc: &cc,
     };
     let page_recipients: Vec<PageRecipient<'_>> = set
         .iter()
@@ -537,6 +578,8 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
     }
     trace.done(Step::Publish);
 
+    // `manifest_for` leaves the CCs out: their tokens are never ones the
+    // Worker takes a response on.
     let manifest = manifest_for(&version, &frozen, ManifestState::Open);
     source
         .put_manifest(&document.token, &manifest)
@@ -726,9 +769,11 @@ mod tests {
         );
         let out = tempfile::tempdir().unwrap();
         let files = write_preview(&conn, dir.path(), id, "", None, out.path()).unwrap();
-        assert_eq!(files.pages.len(), 2);
+        assert_eq!(files.pages.len(), 3);
         let signer = std::fs::read_to_string(&files.pages[0]).unwrap();
         assert!(signer.contains("../v1/document.pdf") && !signer.contains("<form"));
+        let cc = std::fs::read_to_string(&files.pages[2]).unwrap();
+        assert!(cc.contains("Copy for") && !cc.contains("<form"));
         assert!(files.pdf.ends_with("document-1/v1/document.pdf"));
         assert!(files.pdf.exists());
     }
