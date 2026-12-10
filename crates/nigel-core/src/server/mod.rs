@@ -221,17 +221,15 @@ fn base_router(api: Router<AppState>) -> Router<AppState> {
 
 /// The router `nigel serve` runs. Layers run outermost first: the blanket
 /// headers, the mode-aware host guard, then — on `/api` only — the session
-/// layer and the interim admin guard.
+/// layer, the locked guard and, per matched route, the role guard.
 ///
-/// Both `/api` layers wrap the `/api` router itself rather than using
-/// `route_layer`, so they also cover that router's 404 fallback.
+/// The session layer wraps the `/api` router itself rather than using
+/// `route_layer`, so it also covers that router's 404 fallback.
 pub fn build_router(state: AppState) -> Router {
-    let api = routes::api_router(&state)
-        .layer(middleware::from_fn(authz::interim_admin_guard))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            auth::session_guard,
-        ));
+    let api = routes::api_router(&state).layer(middleware::from_fn_with_state(
+        state.clone(),
+        auth::session_guard,
+    ));
     base_router(api)
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -251,7 +249,8 @@ pub fn build_router(state: AppState) -> Router {
 /// the app issues to itself. The absence is structural: this router is never
 /// built with the layer, rather than built with one that is asked to stand
 /// down. Every request runs as the local owner, even over books that have
-/// users, and passes the interim admin guard on that authority.
+/// users, and passes the role guard on that authority; a route with no
+/// role-table entry is refused here too.
 ///
 /// Behind the `desktop` feature, which is not in `default`: bound to a TCP
 /// port instead of a desktop shell's custom scheme, `host_guard` alone does
@@ -266,9 +265,7 @@ pub fn build_desktop_router(state: AppState, trusted: auth::TrustedOrigins) -> R
     // escape sequences out of a downloaded file whoever builds the router.
     disable_ansi_output();
 
-    let api = routes::api_router(&state)
-        .layer(middleware::from_fn(authz::interim_admin_guard))
-        .layer(middleware::from_fn(authz::as_local_owner));
+    let api = routes::api_router(&state).layer(middleware::from_fn(authz::as_local_owner));
     base_router(api)
         .layer(middleware::from_fn_with_state(trusted, auth::host_guard))
         .layer(middleware::from_fn_with_state(
@@ -757,6 +754,121 @@ mod tests {
                 "{method} {uri} with no session: {body}"
             );
             assert_eq!(body["error"]["code"], "unauthorized", "for {method} {uri}");
+        }
+    }
+
+    /// Every route in the inventory, in both modes, refuses a request that
+    /// carries no session — login alone excepted.
+    #[tokio::test]
+    async fn no_route_on_the_served_router_skips_the_session_layer() {
+        let (_dir, db_path, _ids) = matrix_books();
+        let (shared, _state) = served_app(&db_path, Default::default());
+        let (_local_dir, local_db) = seeded_db();
+        let (local, _token) = app_for(&local_db);
+        for app in [shared, local] {
+            for case in inventory() {
+                if case.access == authz::Access::PreAuth {
+                    continue;
+                }
+                let response = app
+                    .clone()
+                    .oneshot(case_request(&case, Credential::None))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    guard_refusal(response).await,
+                    Some("unauthorized"),
+                    "{} {}",
+                    case.method,
+                    case.template
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_locked_database_refuses_every_gated_route() {
+        let (_dir, db_path) = seeded_db();
+        encrypt(&db_path);
+        let (app, token) = app_for(&db_path);
+        for case in inventory() {
+            let nested = case.uri.strip_prefix("/api").unwrap();
+            if routes::status::UNGATED_PATHS.contains(&nested) {
+                continue;
+            }
+            let response = app
+                .clone()
+                .oneshot(case_request(&case, Credential::LocalCookie(&token)))
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::LOCKED,
+                "{} {}",
+                case.method,
+                case.template
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unlisted_route_is_refused_even_for_the_local_owner() {
+        let (_dir, db_path) = temp_db();
+        let (app, token) = app_for(&db_path);
+        let response = app
+            .clone()
+            .oneshot(session_get("/api/_unlisted_probe", &token))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            json_body(response).await["error"]["details"]["reason"],
+            "no_role_entry"
+        );
+        let listed = app
+            .oneshot(session_get("/api/_guarded_probe", &token))
+            .await
+            .unwrap();
+        assert_eq!(listed.status(), StatusCode::OK);
+    }
+
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn the_desktop_router_has_the_role_guard_and_passes_the_local_owner_everywhere() {
+        let _config = TempConfig::new();
+        let (_dir, db_path, _ids) = matrix_books();
+        let state = AppState::new(db_path.clone(), auth::generate_token());
+        let router = build_desktop_router(
+            state,
+            auth::TrustedOrigins::exactly(vec!["127.0.0.1".to_string()]),
+        );
+        let unlisted = router
+            .clone()
+            .oneshot(
+                get_request("/api/_unlisted_probe")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unlisted.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            json_body(unlisted).await["error"]["details"]["reason"],
+            "no_role_entry"
+        );
+        for case in inventory() {
+            let response = router
+                .clone()
+                .oneshot(case_request(&case, Credential::None))
+                .await
+                .unwrap();
+            assert_eq!(
+                guard_refusal(response).await,
+                None,
+                "{} {}",
+                case.method,
+                case.template
+            );
         }
     }
 

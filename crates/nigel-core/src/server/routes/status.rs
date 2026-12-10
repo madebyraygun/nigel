@@ -21,8 +21,11 @@ use serde::{Deserialize, Serialize};
 use crate::db;
 
 use super::super::error::{ApiError, ApiResult};
+use super::super::mode::Mode;
+use super::super::principal::Principal;
 use super::super::secret::Secret;
 use super::super::state::AppState;
+use crate::identity::Role;
 
 /// Routes that work while the database is still locked.
 pub fn routes() -> Router<AppState> {
@@ -33,7 +36,7 @@ pub fn routes() -> Router<AppState> {
 
 /// The only `/api` paths that answer while the database is still locked. Paths
 /// are as seen inside the `/api` nest, which strips the mount point.
-const UNGATED_PATHS: [&str; 6] = [
+pub(crate) const UNGATED_PATHS: [&str; 6] = [
     "/ping",
     "/status",
     "/unlock",
@@ -73,10 +76,10 @@ pub(crate) struct StatusResponse {
     /// Locked databases report `business` until unlocked, the safe superset.
     profile: &'static str,
     version: &'static str,
-    data_dir: String,
+    data_dir: Option<String>,
     /// `data_dir` with the home directory written as `~`, for display. The full
     /// path stays in `data_dir` for anything that has to use it.
-    data_dir_display: String,
+    data_dir_display: Option<String>,
     pdf_export: bool,
     update_available: Option<String>,
     /// Absent while the database is locked. `/api/status` is ungated by design,
@@ -158,14 +161,18 @@ pub(crate) async fn current_status(state: &AppState) -> ApiResult<StatusResponse
         version: env!("CARGO_PKG_VERSION"),
         // Named from the database the server actually opened rather than from
         // settings.json, which another process is free to repoint mid-run.
-        data_dir: db_path
-            .parent()
-            .map(|dir| dir.display().to_string())
-            .unwrap_or_default(),
-        data_dir_display: db_path
-            .parent()
-            .map(|dir| abbreviate_home(dir, dirs::home_dir().as_deref()))
-            .unwrap_or_default(),
+        data_dir: Some(
+            db_path
+                .parent()
+                .map(|dir| dir.display().to_string())
+                .unwrap_or_default(),
+        ),
+        data_dir_display: Some(
+            db_path
+                .parent()
+                .map(|dir| abbreviate_home(dir, dirs::home_dir().as_deref()))
+                .unwrap_or_default(),
+        ),
         // The export links are plain anchors, so the SPA has to know before it
         // clicks: a build without the feature would otherwise save the `501`
         // envelope to a file called something.pdf.
@@ -181,8 +188,17 @@ pub(crate) async fn current_status(state: &AppState) -> ApiResult<StatusResponse
     })
 }
 
-async fn status(State(state): State<AppState>) -> ApiResult<Json<StatusResponse>> {
-    Ok(Json(current_status(&state).await?))
+/// On a shared server only an admin is told where the books live.
+async fn status(
+    State(state): State<AppState>,
+    principal: Principal,
+) -> ApiResult<Json<StatusResponse>> {
+    let mut status = current_status(&state).await?;
+    if state.mode() == Mode::Shared && !principal.satisfies(Role::Admin) {
+        status.data_dir = None;
+        status.data_dir_display = None;
+    }
+    Ok(Json(status))
 }
 
 #[derive(Debug, Deserialize)]

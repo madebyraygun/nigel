@@ -27,6 +27,7 @@ use crate::simplefin::{self, AccessUrl, AccountSet, AccountsQuery, LinkedAccount
 
 use super::super::error::{ApiError, ApiErrorCode, ApiResult};
 use super::super::extract::ApiJson;
+use super::super::principal::Principal;
 use super::super::state::AppState;
 use super::with_conn;
 
@@ -274,6 +275,7 @@ pub struct RunResult {
 /// transaction.
 async fn post_run(
     State(state): State<AppState>,
+    principal: Principal,
     ApiJson(request): ApiJson<RunRequest>,
 ) -> ApiResult<Json<RunResult>> {
     let since = request
@@ -315,9 +317,9 @@ async fn post_run(
         // last-sync day, so a quiet day leaves no snapshot behind.
         let snapshot = if preview.imported() > 0 {
             let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-            let path = data_dir.join(format!("snapshots/pre-sync-{stamp}.db"));
-            backup::snapshot(&conn, &path)?;
-            Some(path.display().to_string())
+            let relative = format!("snapshots/pre-sync-{stamp}.db");
+            backup::snapshot(&conn, &data_dir.join(&relative))?;
+            Some(relative)
         } else {
             None
         };
@@ -340,7 +342,11 @@ async fn post_run(
         })
     })
     .await?;
-    Ok(Json(result))
+    let snapshot = result
+        .snapshot
+        .as_deref()
+        .map(|relative| super::shown_path(&state, &principal, relative));
+    Ok(Json(RunResult { snapshot, ..result }))
 }
 
 #[cfg(test)]
@@ -693,7 +699,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_user_below_admin_can_neither_set_up_nor_run_a_sync() {
+    async fn read_only_sees_the_links_and_only_an_admin_stores_the_credential() {
         use crate::identity::sessions::SessionKind;
         use crate::identity::Role;
         use axum::body::Body;
@@ -702,38 +708,103 @@ mod tests {
         let (_config, _dir, db_path) = fixture();
         add_ready_user(&db_path, "pat@example.com", Role::Admin);
         let viewer = add_ready_user(&db_path, "sam@example.com", Role::ReadOnly);
-        let token = session_for(
-            &db_path,
-            viewer.id,
-            SessionKind::Bearer,
-            crate::clock::now_utc(),
-        );
+        let keeper = add_ready_user(&db_path, "rae@example.com", Role::Bookkeeper);
+        let token_for =
+            |id| session_for(&db_path, id, SessionKind::Bearer, crate::clock::now_utc());
+        let (viewer, keeper) = (token_for(viewer.id), token_for(keeper.id));
         let (app, _state) = served_app(&db_path, public_config());
+        let call = |method: &'static str, uri: &'static str, body: &'static str, token: String| {
+            public_request(method, uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap()
+        };
 
-        for (method, uri, body) in [
-            ("GET", "/api/sync", ""),
-            ("POST", "/api/sync/setup", r#"{"token":"x"}"#),
-            ("POST", "/api/sync/accounts/refresh", "{}"),
+        let (status, json) = send(&app, call("GET", "/api/sync", "", viewer.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+
+        for (method, uri, body, token, required) in [
+            (
+                "POST",
+                "/api/sync/setup",
+                r#"{"token":"x"}"#,
+                &viewer,
+                "admin",
+            ),
+            (
+                "POST",
+                "/api/sync/setup",
+                r#"{"token":"x"}"#,
+                &keeper,
+                "admin",
+            ),
+            (
+                "POST",
+                "/api/sync/accounts/refresh",
+                "{}",
+                &viewer,
+                "bookkeeper",
+            ),
             (
                 "PUT",
                 "/api/sync/accounts/map",
                 r#"{"key":"x","account":null}"#,
+                &viewer,
+                "bookkeeper",
             ),
-            ("POST", "/api/sync/run", r#"{"dryRun":true}"#),
+            (
+                "POST",
+                "/api/sync/run",
+                r#"{"dryRun":true}"#,
+                &viewer,
+                "bookkeeper",
+            ),
         ] {
-            let request = public_request(method, uri)
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body.to_owned()))
-                .unwrap();
-            let (status, json) = send(&app, request).await;
+            let (status, json) = send(&app, call(method, uri, body, token.clone())).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {json}");
             assert_eq!(json["error"]["details"]["reason"], "role", "{uri}");
+            assert_eq!(json["error"]["details"]["required"], required, "{uri}");
         }
         assert!(crate::settings::try_load_settings()
             .unwrap()
             .simplefin_access_url
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn a_bookkeeper_runs_a_sync_and_is_not_told_where_the_books_live() {
+        use crate::identity::sessions::SessionKind;
+        use crate::identity::Role;
+        use axum::body::Body;
+        use axum::http::header;
+
+        let (_config, dir, db_path) = fixture();
+        add_ready_user(&db_path, "pat@example.com", Role::Admin);
+        let keeper = add_ready_user(&db_path, "rae@example.com", Role::Bookkeeper);
+        let token = session_for(
+            &db_path,
+            keeper.id,
+            SessionKind::Bearer,
+            crate::clock::now_utc(),
+        );
+        let (app, _state) = served_app(&db_path, public_config());
+        link(&db_path, "1", "Operating");
+        let feed = bridge_body(vec![account("1", &[("t1", "2025-03-01", "-12.50")])]);
+        let bridge = StubBridge::start(vec![(200, feed)]);
+        store_access(&bridge);
+
+        let request = public_request("POST", "/api/sync/run")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"since":"2025-01-01"}"#))
+            .unwrap();
+        let (status, json) = send(&app, request).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        let snapshot = json["snapshot"].as_str().unwrap();
+        assert!(snapshot.starts_with("snapshots/pre-sync-"), "{snapshot}");
+        assert!(!snapshot.contains(&dir.path().display().to_string()));
+        assert_eq!(count(&db_path), 1);
     }
 
     #[tokio::test]

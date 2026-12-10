@@ -6,6 +6,10 @@
 //! The locked guard is layered over the whole `/api` router and exempts that
 //! short list by path, so a new endpoint is guarded by default — forgetting to
 //! mount it in the right place cannot expose a locked database.
+//!
+//! The role guard is a `route_layer` over every route here, so each is
+//! admitted by its entry in `authz::ROUTE_ROLES` on every router built from
+//! this one, and the 404 fallback needs only a session.
 
 pub mod account;
 pub mod accounts;
@@ -25,6 +29,7 @@ pub mod setup;
 pub mod status;
 pub mod sync;
 pub mod transactions;
+pub mod users;
 
 use axum::http::Uri;
 use axum::routing::get;
@@ -42,6 +47,7 @@ pub fn api_router(state: &AppState) -> Router<AppState> {
         .merge(sessions::routes())
         .merge(account::routes())
         .merge(data_router())
+        .route_layer(middleware::from_fn(super::authz::role_guard))
         .fallback(api_not_found)
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -66,16 +72,22 @@ fn data_router() -> Router<AppState> {
         .merge(clients::routes())
         .merge(invoices::routes())
         .merge(documents::routes())
-        .merge(sync::routes());
+        .merge(sync::routes())
+        .merge(users::routes());
 
     // A route that exists only to prove `api_router` — the assembly every
     // endpoint is mounted into — actually applies the guard, without pinning
     // that proof to whichever real endpoint happens to exist.
     #[cfg(test)]
-    let router = router.route(
-        "/_guarded_probe",
-        get(|| async { Json(GuardProbe { ok: true }) }),
-    );
+    let router = router
+        .route(
+            "/_guarded_probe",
+            get(|| async { Json(GuardProbe { ok: true }) }),
+        )
+        .route(
+            "/_unlisted_probe",
+            get(|| async { Json(GuardProbe { ok: true }) }),
+        );
 
     router
 }
@@ -186,6 +198,23 @@ pub(super) fn deliver_notices(conn: &Connection) -> Vec<String> {
     match result {
         Ok(report) => report.failure_lines(),
         Err(e) => vec![format!("operator notices skipped: {e}")],
+    }
+}
+
+/// A file under the data folder as an answer names it: the full path for an
+/// admin or a local server, and relative to the data folder for anyone else
+/// on a shared server, who is not told where the books live.
+pub(super) fn shown_path(
+    state: &AppState,
+    principal: &super::principal::Principal,
+    relative: &str,
+) -> String {
+    let full = state.mode() == super::mode::Mode::Local
+        || principal.satisfies(crate::identity::Role::Admin);
+    if full {
+        state.data_dir().join(relative).display().to_string()
+    } else {
+        relative.to_string()
     }
 }
 

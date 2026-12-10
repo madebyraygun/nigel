@@ -957,3 +957,488 @@ pub fn public_request(method: &str, uri: &str) -> axum::http::request::Builder {
         .uri(uri)
         .header(header::HOST, PUBLIC_HOST)
 }
+
+/// One sample request for every entry in [`super::authz::ROUTE_ROLES`], as
+/// `(method, template, uri, body)`, with `""` for no body.
+///
+/// The role matrix sends each of these as every role, so an admitted request
+/// runs its handler. The bodies keep that inside the test's temp directory:
+/// under [`TempConfig`] there are no service keys, so the sends and syncs
+/// refuse at configuration; most writes carry `{}` and stop at parsing; the
+/// user routes act on a dedicated user (id 4), never the caller.
+pub const ROUTE_SAMPLES: &[(&str, &str, &str, &str)] = &[
+    ("POST", "/api/auth/login", "/api/auth/login", "{}"),
+    ("POST", "/api/auth/logout", "/api/auth/logout", ""),
+    ("GET", "/api/auth/me", "/api/auth/me", ""),
+    (
+        "POST",
+        "/api/account/password",
+        "/api/account/password",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/account/totp/setup",
+        "/api/account/totp/setup",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/account/totp/confirm",
+        "/api/account/totp/confirm",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/account/totp/remove",
+        "/api/account/totp/remove",
+        "{}",
+    ),
+    ("GET", "/api/ping", "/api/ping", ""),
+    ("GET", "/api/status", "/api/status", ""),
+    ("POST", "/api/unlock", "/api/unlock", "{}"),
+    ("POST", "/api/setup", "/api/setup", "{}"),
+    ("GET", "/api/users", "/api/users", ""),
+    ("POST", "/api/users", "/api/users", "{}"),
+    (
+        "PATCH",
+        "/api/users/{id}",
+        "/api/users/4",
+        r#"{"displayName":"Sam Example"}"#,
+    ),
+    (
+        "POST",
+        "/api/users/{id}/disable",
+        "/api/users/4/disable",
+        "",
+    ),
+    ("POST", "/api/users/{id}/enable", "/api/users/4/enable", ""),
+    (
+        "POST",
+        "/api/users/{id}/reset-password",
+        "/api/users/4/reset-password",
+        "",
+    ),
+    (
+        "DELETE",
+        "/api/users/{id}/sessions",
+        "/api/users/4/sessions",
+        "",
+    ),
+    ("DELETE", "/api/users/{id}/totp", "/api/users/4/totp", ""),
+    ("GET", "/api/settings/app", "/api/settings/app", ""),
+    ("PUT", "/api/settings/app", "/api/settings/app", "{}"),
+    ("GET", "/api/settings/company", "/api/settings/company", ""),
+    (
+        "PUT",
+        "/api/settings/company",
+        "/api/settings/company",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/settings/data-dir",
+        "/api/settings/data-dir",
+        r#"{"path":"/nonexistent/nigel-matrix"}"#,
+    ),
+    (
+        "POST",
+        "/api/settings/password/set",
+        "/api/settings/password/set",
+        r#"{"newPassword":""}"#,
+    ),
+    (
+        "POST",
+        "/api/settings/password/change",
+        "/api/settings/password/change",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/settings/password/remove",
+        "/api/settings/password/remove",
+        "{}",
+    ),
+    ("GET", "/api/reports/pnl", "/api/reports/pnl", ""),
+    ("GET", "/api/reports/expenses", "/api/reports/expenses", ""),
+    ("GET", "/api/reports/tax", "/api/reports/tax", ""),
+    ("GET", "/api/reports/cashflow", "/api/reports/cashflow", ""),
+    ("GET", "/api/reports/balance", "/api/reports/balance", ""),
+    ("GET", "/api/reports/flagged", "/api/reports/flagged", ""),
+    ("GET", "/api/reports/register", "/api/reports/register", ""),
+    ("GET", "/api/reports/k1", "/api/reports/k1", ""),
+    ("GET", "/api/exports/pnl", "/api/exports/pnl", ""),
+    ("GET", "/api/exports/expenses", "/api/exports/expenses", ""),
+    ("GET", "/api/exports/tax", "/api/exports/tax", ""),
+    ("GET", "/api/exports/cashflow", "/api/exports/cashflow", ""),
+    ("GET", "/api/exports/balance", "/api/exports/balance", ""),
+    ("GET", "/api/exports/flagged", "/api/exports/flagged", ""),
+    ("GET", "/api/exports/register", "/api/exports/register", ""),
+    ("GET", "/api/exports/k1", "/api/exports/k1", ""),
+    ("GET", "/api/accounts", "/api/accounts", ""),
+    ("POST", "/api/accounts", "/api/accounts", "{}"),
+    ("PATCH", "/api/accounts/{id}", "/api/accounts/1", "{}"),
+    ("DELETE", "/api/accounts/{id}", "/api/accounts/999", ""),
+    ("GET", "/api/categories", "/api/categories", ""),
+    ("POST", "/api/categories", "/api/categories", "{}"),
+    ("PATCH", "/api/categories/{id}", "/api/categories/1", "{}"),
+    ("DELETE", "/api/categories/{id}", "/api/categories/999", ""),
+    ("GET", "/api/rules", "/api/rules", ""),
+    ("POST", "/api/rules", "/api/rules", "{}"),
+    ("POST", "/api/rules/test", "/api/rules/test", "{}"),
+    ("PATCH", "/api/rules/{id}", "/api/rules/1", "{}"),
+    ("DELETE", "/api/rules/{id}", "/api/rules/999", ""),
+    ("GET", "/api/imports", "/api/imports", ""),
+    ("GET", "/api/imports/formats", "/api/imports/formats", ""),
+    (
+        "GET",
+        "/api/imports/{id}/rejects",
+        "/api/imports/1/rejects",
+        "",
+    ),
+    ("GET", "/api/csv-profiles", "/api/csv-profiles", ""),
+    ("POST", "/api/imports/upload", "/api/imports/upload", "{}"),
+    ("POST", "/api/imports/preview", "/api/imports/preview", "{}"),
+    ("POST", "/api/imports/confirm", "/api/imports/confirm", "{}"),
+    ("DELETE", "/api/imports/{id}", "/api/imports/999", ""),
+    ("GET", "/api/sync", "/api/sync", ""),
+    ("POST", "/api/sync/setup", "/api/sync/setup", "{}"),
+    (
+        "POST",
+        "/api/sync/accounts/refresh",
+        "/api/sync/accounts/refresh",
+        "",
+    ),
+    (
+        "PUT",
+        "/api/sync/accounts/map",
+        "/api/sync/accounts/map",
+        "{}",
+    ),
+    ("POST", "/api/sync/run", "/api/sync/run", "{}"),
+    (
+        "PATCH",
+        "/api/transactions/{id}",
+        "/api/transactions/1",
+        "{}",
+    ),
+    ("POST", "/api/categorize", "/api/categorize", "{}"),
+    ("GET", "/api/review/queue", "/api/review/queue", ""),
+    ("GET", "/api/review/{id}", "/api/review/1", ""),
+    (
+        "POST",
+        "/api/review/{id}/apply",
+        "/api/review/1/apply",
+        "{}",
+    ),
+    ("POST", "/api/review/{id}/undo", "/api/review/1/undo", "{}"),
+    ("POST", "/api/reconcile", "/api/reconcile", "{}"),
+    ("GET", "/api/reconciliations", "/api/reconciliations", ""),
+    ("GET", "/api/clients", "/api/clients", ""),
+    ("GET", "/api/clients/{id}", "/api/clients/1", ""),
+    ("POST", "/api/clients", "/api/clients", "{}"),
+    ("PATCH", "/api/clients/{id}", "/api/clients/1", "{}"),
+    ("DELETE", "/api/clients/{id}", "/api/clients/999", ""),
+    (
+        "POST",
+        "/api/clients/{id}/archive",
+        "/api/clients/999/archive",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/clients/{id}/unarchive",
+        "/api/clients/999/unarchive",
+        "{}",
+    ),
+    ("GET", "/api/invoices", "/api/invoices", ""),
+    ("GET", "/api/invoices/aging", "/api/invoices/aging", ""),
+    (
+        "GET",
+        "/api/invoices/next-number",
+        "/api/invoices/next-number",
+        "",
+    ),
+    ("GET", "/api/invoices/{number}", "/api/invoices/1248", ""),
+    (
+        "GET",
+        "/api/invoices/{number}/preview",
+        "/api/invoices/1248/preview",
+        "",
+    ),
+    (
+        "GET",
+        "/api/invoices/{number}/preview.pdf",
+        "/api/invoices/1248/preview.pdf",
+        "",
+    ),
+    ("POST", "/api/invoices", "/api/invoices", "{}"),
+    (
+        "PATCH",
+        "/api/invoices/{number}",
+        "/api/invoices/1252",
+        "{}",
+    ),
+    ("DELETE", "/api/invoices/{number}", "/api/invoices/9999", ""),
+    (
+        "POST",
+        "/api/invoices/{number}/send",
+        "/api/invoices/1252/send",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/invoices/{number}/email-preview",
+        "/api/invoices/1252/email-preview",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/invoices/{number}/duplicate",
+        "/api/invoices/9999/duplicate",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/invoices/{number}/void",
+        "/api/invoices/9999/void",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/invoices/{number}/pay",
+        "/api/invoices/1252/pay",
+        "{}",
+    ),
+    (
+        "PUT",
+        "/api/invoices/{number}/reminders",
+        "/api/invoices/1252/reminders",
+        "{}",
+    ),
+    ("POST", "/api/invoices/sync", "/api/invoices/sync", "{}"),
+    ("GET", "/api/documents", "/api/documents", ""),
+    ("GET", "/api/documents/{id}", "/api/documents/1", ""),
+    (
+        "GET",
+        "/api/documents/{id}/preview",
+        "/api/documents/1/preview",
+        "",
+    ),
+    (
+        "GET",
+        "/api/documents/{id}/preview.pdf",
+        "/api/documents/1/preview.pdf",
+        "",
+    ),
+    (
+        "GET",
+        "/api/documents/{id}/signing-record.pdf",
+        "/api/documents/1/signing-record.pdf",
+        "",
+    ),
+    (
+        "GET",
+        "/api/documents/{id}/executed.pdf",
+        "/api/documents/1/executed.pdf",
+        "",
+    ),
+    ("GET", "/api/document-kinds", "/api/document-kinds", ""),
+    ("POST", "/api/documents", "/api/documents", "{}"),
+    ("PATCH", "/api/documents/{id}", "/api/documents/1", "{}"),
+    ("POST", "/api/documents/sync", "/api/documents/sync", "{}"),
+    (
+        "POST",
+        "/api/documents/{id}/send",
+        "/api/documents/1/send",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/documents/{id}/email-preview",
+        "/api/documents/1/email-preview",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/documents/{id}/accept",
+        "/api/documents/1/accept",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/documents/{id}/request-changes",
+        "/api/documents/1/request-changes",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/documents/{id}/decline",
+        "/api/documents/999/decline",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/documents/{id}/countersign",
+        "/api/documents/1/countersign",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/documents/{id}/withdraw",
+        "/api/documents/999/withdraw",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/documents/{id}/revise",
+        "/api/documents/1/revise",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/documents/{id}/signing-record",
+        "/api/documents/999/signing-record",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/document-kinds/{id}/reactivate",
+        "/api/document-kinds/999/reactivate",
+        "{}",
+    ),
+];
+
+/// One entry of the route inventory: a sample request and the role it needs.
+#[derive(Debug, Clone)]
+pub struct RouteCase {
+    pub method: &'static str,
+    pub template: &'static str,
+    pub uri: &'static str,
+    pub body: &'static str,
+    pub access: super::authz::Access,
+}
+
+/// [`ROUTE_SAMPLES`] joined to the role table.
+pub fn inventory() -> Vec<RouteCase> {
+    ROUTE_SAMPLES
+        .iter()
+        .map(|&(method, template, uri, body)| {
+            let access = super::authz::ROUTE_ROLES
+                .iter()
+                .find(|(m, p, _)| m.as_str() == method && *p == template)
+                .map(|(_, _, access)| *access)
+                .unwrap_or_else(|| panic!("{method} {template} is not in ROUTE_ROLES"));
+            RouteCase {
+                method,
+                template,
+                uri,
+                body,
+                access,
+            }
+        })
+        .collect()
+}
+
+/// How a request in the inventory authenticates.
+#[derive(Debug, Clone, Copy)]
+pub enum Credential<'a> {
+    None,
+    Bearer(&'a str),
+    LocalCookie(&'a str),
+}
+
+/// The case as a request to [`HOST`]. A body goes as JSON with a loopback
+/// `Origin`, so a cookie session passes the CSRF check.
+pub fn case_request(case: &RouteCase, credential: Credential<'_>) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(case.method)
+        .uri(case.uri)
+        .header(header::HOST, HOST);
+    builder = match credential {
+        Credential::None => builder,
+        Credential::Bearer(token) => {
+            builder.header(header::AUTHORIZATION, format!("Bearer {token}"))
+        }
+        Credential::LocalCookie(token) => {
+            builder.header(header::COOKIE, format!("nigel_session={token}"))
+        }
+    };
+    if case.body.is_empty() {
+        builder
+            .header(header::ORIGIN, format!("http://{HOST}"))
+            .body(Body::empty())
+            .expect("request")
+    } else {
+        builder
+            .header(header::ORIGIN, format!("http://{HOST}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(case.body))
+            .expect("request")
+    }
+}
+
+/// Which guard refused a response, if any: `unauthorized` from the session
+/// layer, or the role guard's `role` or `no_role_entry`. Anything else — a
+/// success, a handler's own refusal, a body that is not JSON — is `None`.
+pub async fn guard_refusal(response: Response) -> Option<&'static str> {
+    let bytes = body_bytes(response).await;
+    let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    match (
+        json["error"]["code"].as_str(),
+        json["error"]["details"]["reason"].as_str(),
+    ) {
+        (Some("unauthorized"), _) => Some("unauthorized"),
+        (Some("forbidden"), Some("role")) => Some("role"),
+        (Some("forbidden"), Some("no_role_entry")) => Some("no_role_entry"),
+        _ => None,
+    }
+}
+
+/// Seeded books with an admin, a bookkeeper, a read-only user and a fourth
+/// user the inventory's user routes act on, in that order of ids.
+pub fn matrix_books() -> (tempfile::TempDir, PathBuf, [i64; 4]) {
+    let (dir, db_path) = seeded_db();
+    let ids = [
+        add_ready_user(&db_path, "pat@example.com", Role::Admin).id,
+        add_ready_user(&db_path, "sam@example.com", Role::Bookkeeper).id,
+        add_ready_user(&db_path, "rae@example.com", Role::ReadOnly).id,
+        add_ready_user(&db_path, "lee@example.com", Role::ReadOnly).id,
+    ];
+    assert_eq!(ids[3], 4, "the inventory's user routes name id 4");
+    (dir, db_path, ids)
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn every_table_entry_has_exactly_one_sample() {
+        let samples: Vec<(String, String)> = ROUTE_SAMPLES
+            .iter()
+            .map(|(m, t, _, _)| (m.to_string(), t.to_string()))
+            .collect();
+        let unique: BTreeSet<_> = samples.iter().cloned().collect();
+        assert_eq!(unique.len(), samples.len(), "a route has two samples");
+        let table: BTreeSet<(String, String)> = super::super::authz::ROUTE_ROLES
+            .iter()
+            .map(|(m, p, _)| (m.to_string(), p.to_string()))
+            .collect();
+        assert_eq!(unique, table);
+
+        for (_, template, uri, _) in ROUTE_SAMPLES {
+            let t: Vec<&str> = template.split('/').collect();
+            let u: Vec<&str> = uri.split('/').collect();
+            assert_eq!(t.len(), u.len(), "{uri} for {template}");
+            for (t, u) in t.iter().zip(&u) {
+                if t.starts_with('{') {
+                    assert!(!u.is_empty(), "{uri} for {template}");
+                } else {
+                    assert_eq!(t, u, "{uri} for {template}");
+                }
+            }
+        }
+    }
+}

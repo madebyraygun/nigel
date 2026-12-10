@@ -31,6 +31,7 @@ use crate::settings::{self, Settings};
 
 use super::super::error::{ApiError, ApiResult};
 use super::super::extract::ApiJson;
+use super::super::mode::Mode;
 use super::super::secret::Secret;
 use super::super::state::AppState;
 use super::status::{current_status, StatusResponse};
@@ -257,8 +258,15 @@ pub struct DataDirRequest {
 /// rather than to a process.
 async fn post_data_dir(
     State(state): State<AppState>,
-    ApiJson(request): ApiJson<DataDirRequest>,
+    request: Result<ApiJson<DataDirRequest>, ApiError>,
 ) -> ApiResult<Json<StatusResponse>> {
+    if state.mode() == Mode::Shared {
+        return Err(ApiError::shared_mode(
+            "A shared server keeps its books where they are. Change the folder on the server \
+             with `nigel load`, then restart `nigel serve`.",
+        ));
+    }
+    let ApiJson(request) = request?;
     if request.path.trim().is_empty() {
         return Err(ApiError::bad_request("A data directory path is required."));
     }
@@ -357,10 +365,23 @@ fn password_body<T>(body: Result<Json<T>, JsonRejection>, shape: &str) -> ApiRes
 }
 
 /// Encrypt a plaintext database.
+/// A shared server's books password is the credential `nigel serve` unlocks
+/// with, so it changes only on the server.
+fn refuse_shared(state: &AppState) -> ApiResult<()> {
+    if state.mode() == Mode::Shared {
+        return Err(ApiError::shared_mode(
+            "A shared server's books password is changed on the server. Use `nigel password` \
+             there, then update the credential `nigel serve` unlocks with.",
+        ));
+    }
+    Ok(())
+}
+
 async fn post_password_set(
     State(state): State<AppState>,
     body: Result<Json<SetPasswordRequest>, JsonRejection>,
 ) -> ApiResult<Json<PasswordStateResponse>> {
+    refuse_shared(&state)?;
     let request = password_body(body, "{\"newPassword\": \"...\"}")?;
     let new_password = trimmed_new_password(&request.new_password)?;
 
@@ -392,6 +413,7 @@ async fn post_password_change(
     State(state): State<AppState>,
     body: Result<Json<ChangePasswordRequest>, JsonRejection>,
 ) -> ApiResult<Json<PasswordStateResponse>> {
+    refuse_shared(&state)?;
     let request = password_body(
         body,
         "{\"currentPassword\": \"...\", \"newPassword\": \"...\"}",
@@ -425,6 +447,7 @@ async fn post_password_remove(
     State(state): State<AppState>,
     body: Result<Json<RemovePasswordRequest>, JsonRejection>,
 ) -> ApiResult<Json<PasswordStateResponse>> {
+    refuse_shared(&state)?;
     let request = password_body(body, "{\"currentPassword\": \"...\"}")?;
     let current = Zeroizing::new(request.current_password.expose().trim().to_string());
 
