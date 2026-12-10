@@ -31,6 +31,7 @@ nigel sync accounts --unmap <key>                 # Stop syncing it
 nigel sync [--since YYYY-MM-DD] [--dry-run]       # Import new transactions and balances from every linked account
 nigel imports list                                # Every import, newest first, with its row and dropped counts
 nigel imports rejects 7                           # The rows import 7 could not parse: line, reason, raw row
+nigel accounts list                               # List accounts with their IDs
 nigel accounts add "BofA Checking" --type checking # Add an account (--class defaults from the type)
 nigel accounts add "Globex Card" --type credit_card --class liability  # Set the class explicitly
 nigel accounts rename 1 "New Name"                # Rename account by ID
@@ -43,6 +44,8 @@ nigel categories rename 5 "Professional Fees"     # Rename a category
 nigel categories update 5 "Fees" --type income --tax-line "Gross receipts"  # Update all fields
 nigel categories update 5 "Owner Draw" --type expense --class equity  # Update the accounting class
 nigel categories delete 30                        # Soft-delete a category
+nigel rules list                                  # List active rules with their IDs
+nigel rules add "ADOBE" --category "Software & Subscriptions" --vendor "Adobe"  # Add a rule
 nigel rules test "ADOBE" --match-type contains    # Test pattern against transactions (dry run)
 nigel rules update 1 --priority 10                # Update a rule field
 nigel rules update 5 --category "Rent / Lease"    # Reassign rule category
@@ -191,6 +194,49 @@ category called something else was classified from its type and landed on
 `expense`, where the K-1 worksheet counts it as a deduction. Give it the class
 it actually is — `nigel categories update <id> "<name>" --type expense --class
 equity` — and its `K-16d` money is reported as distributions.
+
+### The dashboard
+
+`nigel` with no arguments opens the dashboard: year-to-date figures, account balances, a
+monthly income and expense chart, and a menu with a single-key shortcut for each screen —
+`b` browse the register, `i` import, `r` review, `c` reconcile, `a` accounts, `t` chart of
+accounts, `u` rules, `z` undo the last import, `n` invoices, `k` clients, `v` view
+reports, `l` load other books, `p` settings, `s` Snake.
+
+- **Review** pins the category chart beside the transaction, makes a rule from a decision
+  on the spot, and goes back with `Esc` to redo the previous transaction.
+- **Reports** open in an interactive view. Left and Right page between periods and `m`
+  switches between month and year. `e` exports the period on screen as a PDF and `t` as
+  text. The picker's last entry, Export All Reports, exports every report at once (Enter
+  for PDF, `t` for text).
+- **The register** browser starts at today and scrolls back through every transaction,
+  with jump-to-date and search. `e` edits a row inline, so its exports are `x` (PDF) and
+  `t` (text).
+- **Register filters** — `--account`, `--category` and `--uncategorized` on
+  `nigel report register` and `nigel browse register` combine with any date range, and
+  appear in the report header and the default export filename.
+- **Settings** (`p`) edits the business name and letterhead, manages the database password
+  and switches the update check.
+
+### Backups
+
+`nigel backup` uses SQLite's online-backup API, so it makes a consistent copy even while
+Nigel is running, and an encrypted database gives an encrypted backup. The filed document
+PDFs are copied beside it into a folder named like the backup with a `.documents`
+extension (`nigel-2026-10-19.documents/`), and `nigel restore` brings them back when that
+folder is next to the backup file. Keep the two together. The PDFs in that folder are not
+encrypted: they are copied exactly as they sit in `<data_dir>/documents/`.
+
+A scheduled backup has no terminal to prompt on, so give it the password through the
+environment (see [Unattended password](#unattended-password)), read from a secret store
+rather than written into a script or a launchd plist:
+
+```bash
+NIGEL_DB_PASSWORD="$(security find-generic-password -s nigel-db -w)" \
+  nigel backup --output ~/Documents/nigel/backups/nigel-$(date +%F).db
+```
+
+Put this in a wrapper script and schedule the script.
 
 ### Reminders on the dashboard
 
