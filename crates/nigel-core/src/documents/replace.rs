@@ -9,9 +9,11 @@
 //! `BEGIN IMMEDIATE` transaction that refuses while recipients are frozen on
 //! the version, and a send's freeze and record refuse when the checksum is no
 //! longer the one it loaded. Whichever comes second fails; a send that loses
-//! at its freeze has published and emailed nothing. A send that stopped
-//! part-way and left recipients frozen keeps refusing every replace, which
-//! says a send is in progress.
+//! at its freeze has published and emailed nothing. A send's rollback puts
+//! back the recipients of an earlier send it took over from when nothing else
+//! is frozen, so while any send may still be running a replace is refused. A
+//! send that stopped part-way and left recipients frozen keeps refusing every
+//! replace, which says a send is in progress, until the draft is sent.
 //!
 //! The old file is overwritten, not kept as a version. What Nigel holds of it
 //! elsewhere is only what an earlier send that failed part-way left: the PDF
@@ -20,14 +22,16 @@
 //!
 //! The new file is written and synced under a unique name beside the old one
 //! before the write lock is taken. Under the lock the old file is moved aside
-//! as `.vN.pdf.replaced-…`, the new one renamed into place and the checksum
-//! committed; any failure moves the old file back and rolls the row back. A
-//! crash part-way can leave the version's file missing (between the two
-//! renames) or not matching its checksum (between the rename and the commit);
-//! either way the old file is beside it, the read error names it, and the next
-//! replace of the version puts it back before it starts. That replace also
-//! removes a moved-aside file a crash after the commit left, and staging files
-//! older than an hour.
+//! as `.vN.pdf.replaced-…`, the new one renamed into place, the directory
+//! synced and the checksum committed; any failure moves the old file back and
+//! rolls the row back. A crash part-way can leave the version's file missing
+//! (between the two renames) or not matching its checksum (between the rename
+//! and the commit, or a power loss that undid the rename after the commit).
+//! In each case the file holding the recorded checksum is beside it, moved
+//! aside or staged; the read error names it, and the next replace of the
+//! version puts it back before it starts. That replace also removes a
+//! moved-aside file a crash after the commit left, and staging files older
+//! than an hour.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -116,31 +120,46 @@ fn siblings_tagged(data_dir: &Path, rel: &str, tag: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The earlier PDF an interrupted replace moved aside beside the version's
-/// file at `rel`, if there is one: what a missing or changed file's error
-/// names.
-pub fn moved_aside(data_dir: &Path, rel: &str) -> Option<PathBuf> {
-    siblings_tagged(data_dir, rel, ASIDE).into_iter().next()
+/// The file beside the version's at `rel` that an interrupted replace left
+/// holding the recorded `checksum` — moved aside, or staged and never renamed
+/// in durably — if there is one: what a missing or changed file's error names.
+pub fn restorable(data_dir: &Path, rel: &str, checksum: &str) -> Option<PathBuf> {
+    siblings_tagged(data_dir, rel, ASIDE)
+        .into_iter()
+        .chain(siblings_tagged(data_dir, rel, STAGING))
+        .find(|p| std::fs::read(p).is_ok_and(|b| checksum_of(&b) == checksum))
+}
+
+/// Sync the directory holding `path`, so a rename in it survives power loss.
+fn sync_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 /// Undo what a crash part-way through an earlier replace of the version left,
-/// under the write lock, which every replace holds while it moves files. A
-/// moved-aside file holding the recorded checksum, while the version's file is
-/// missing or holds another, is put back. Any other moved-aside file is left
-/// over from a replace that committed, and is removed, as is a staging file
-/// older than [`STALE_STAGING`].
+/// under the write lock, which every replace holds while it moves files. When
+/// the version's file is missing or does not hold the recorded checksum, a
+/// moved-aside file that does is put back, or else a staging file that does
+/// (a commit whose rename was lost to power loss). Any other moved-aside file
+/// is left over from a replace that committed, and is removed, as is a
+/// staging file older than [`STALE_STAGING`]; a newer one may belong to a
+/// replace still writing it outside the lock.
 fn recover(data_dir: &Path, rel: &str, checksum: &str) -> Result<()> {
     let path = data_dir.join(rel);
     let current_ok = std::fs::read(&path).is_ok_and(|b| checksum_of(&b) == checksum);
-    let mut restored = current_ok;
-    for aside in siblings_tagged(data_dir, rel, ASIDE) {
-        let holds_recorded = std::fs::read(&aside).is_ok_and(|b| checksum_of(&b) == checksum);
-        if holds_recorded && !restored {
-            std::fs::rename(&aside, &path)?;
-            restored = true;
-        } else {
-            let _ = std::fs::remove_file(&aside);
+    if !current_ok {
+        if let Some(found) = restorable(data_dir, rel, checksum) {
+            std::fs::rename(&found, &path)?;
+            sync_dir(&path)?;
         }
+    }
+    for aside in siblings_tagged(data_dir, rel, ASIDE) {
+        let _ = std::fs::remove_file(&aside);
     }
     for staging in siblings_tagged(data_dir, rel, STAGING) {
         let stale = std::fs::metadata(&staging)
@@ -341,7 +360,10 @@ fn swap(
             )),
         });
     }
-    if let Err(e) = tx.commit() {
+    let committed = sync_dir(&final_path)
+        .map_err(NigelError::from)
+        .and_then(|()| tx.commit().map_err(NigelError::from));
+    if let Err(e) = committed {
         let _ = std::fs::remove_file(&final_path);
         return Err(match put_back() {
             Ok(()) => unchanged(&e),
@@ -942,6 +964,47 @@ mod tests {
         let v = latest_version(&conn, id).unwrap();
         assert_eq!(read_version_pdf(dir.path(), &v).unwrap(), pdf);
         assert!(leftovers(dir.path(), &conn, id).is_empty());
+    }
+
+    #[test]
+    fn a_moved_aside_file_with_other_bytes_is_not_offered_as_the_restore() {
+        let (dir, conn) = test_conn();
+        let id = draft(&conn, dir.path());
+        let (file, aside) = beside(dir.path(), &conn, id, ASIDE);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&aside, fixture_pdf("some other file")).unwrap();
+
+        let v = latest_version(&conn, id).unwrap();
+        let err = read_version_pdf(dir.path(), &v).unwrap_err();
+
+        assert!(
+            !err.to_string().contains(&aside.display().to_string()),
+            "{err}"
+        );
+        assert!(
+            err.to_string().contains("Restore it from a backup"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_staged_file_holding_the_recorded_checksum_is_put_back() {
+        let (dir, conn) = test_conn();
+        let id = draft(&conn, dir.path());
+        let original = snapshot(&conn, dir.path(), id).2;
+        let (file, staging) = beside(dir.path(), &conn, id, STAGING);
+        std::fs::rename(&file, &staging).unwrap();
+        let v = latest_version(&conn, id).unwrap();
+        let err = read_version_pdf(dir.path(), &v).unwrap_err();
+        assert!(
+            err.to_string().contains(&staging.display().to_string()),
+            "{err}"
+        );
+
+        recover(dir.path(), &v.file_path, &v.checksum).unwrap();
+
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        assert!(!staging.exists());
     }
 
     #[test]

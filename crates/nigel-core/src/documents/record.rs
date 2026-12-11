@@ -177,6 +177,68 @@ fn ensure_checksum(tx: &Connection, version_id: i64, checksum: &str) -> Result<(
     }
 }
 
+/// The recipient and CC rows a freeze took over from an earlier send of the
+/// same version, kept whole so that send's rollback can put them back.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Displaced {
+    recipients: Vec<(i64, String, String, String, String, i64)>,
+    ccs: Vec<(i64, String, String, String, i64)>,
+}
+
+impl Displaced {
+    pub fn is_empty(&self) -> bool {
+        self.recipients.is_empty() && self.ccs.is_empty()
+    }
+
+    fn take(tx: &Connection, version_id: i64) -> Result<Self> {
+        let recipients = tx
+            .prepare(
+                "SELECT id, role, name, email, token, position
+                   FROM document_recipients WHERE version_id = ?1 ORDER BY id",
+            )?
+            .query_map([version_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let ccs = tx
+            .prepare(
+                "SELECT id, name, email, token, position
+                   FROM document_cc_recipients WHERE version_id = ?1 ORDER BY id",
+            )?
+            .query_map([version_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        delete_frozen(tx, version_id)?;
+        Ok(Self { recipients, ccs })
+    }
+
+    fn put_back(&self, tx: &Connection, version_id: i64) -> Result<()> {
+        for (id, role, name, email, token, position) in &self.recipients {
+            tx.execute(
+                "INSERT INTO document_recipients (id, version_id, role, name, email, token, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, version_id, role, name, email, token, position],
+            )?;
+        }
+        for (id, name, email, token, position) in &self.ccs {
+            tx.execute(
+                "INSERT INTO document_cc_recipients (id, version_id, name, email, token, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, version_id, name, email, token, position],
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// Record who a send goes to, on a version whose PDF is still `checksum`,
 /// the one the send loaded.
 pub fn freeze_recipients(
@@ -185,6 +247,18 @@ pub fn freeze_recipients(
     checksum: &str,
     set: &[(NewRecipient, String)],
 ) -> Result<Vec<Recipient>> {
+    freeze_recipients_displacing(conn, version_id, checksum, set).map(|(frozen, _)| frozen)
+}
+
+/// [`freeze_recipients`], also answering the rows it took over from an
+/// earlier send of the version — one that crashed, failed or is still running
+/// — for this send's rollback to put back.
+pub fn freeze_recipients_displacing(
+    conn: &Connection,
+    version_id: i64,
+    checksum: &str,
+    set: &[(NewRecipient, String)],
+) -> Result<(Vec<Recipient>, Displaced)> {
     ensure_latest_unsent(conn, version_id)?;
     validate_recipient_set(set.iter().map(|(r, _)| r))?;
     let ordered = set
@@ -199,7 +273,7 @@ pub fn freeze_recipients(
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     ensure_latest_unsent(&tx, version_id)?;
     ensure_checksum(&tx, version_id, checksum)?;
-    delete_frozen(&tx, version_id)?;
+    let displaced = Displaced::take(&tx, version_id)?;
     for (position, (r, token)) in ordered.enumerate() {
         tx.execute(
             "INSERT INTO document_recipients (version_id, role, name, email, token, position)
@@ -228,7 +302,7 @@ pub fn freeze_recipients(
         )?;
     }
     tx.commit()?;
-    page_recipients(conn, version_id)
+    Ok((page_recipients(conn, version_id)?, displaced))
 }
 
 /// The refusal when the recipients frozen on a version are no longer the ones
@@ -276,6 +350,19 @@ fn delete_frozen(conn: &Connection, version_id: i64) -> Result<()> {
 /// Remove the recipients and CCs one send froze, named by their `tokens`,
 /// leaving any another send froze since.
 pub fn unfreeze(conn: &Connection, version_id: i64, tokens: &[String]) -> Result<()> {
+    unfreeze_restoring(conn, version_id, tokens, &Displaced::default())
+}
+
+/// [`unfreeze`], then, when nothing is left frozen on the version, put back
+/// the rows this send's freeze took over: an earlier send that may still be
+/// running keeps its recipients, so a replace stays refused and that send can
+/// still record itself. When another send has frozen since, its rows stand.
+pub fn unfreeze_restoring(
+    conn: &Connection,
+    version_id: i64,
+    tokens: &[String],
+    displaced: &Displaced,
+) -> Result<()> {
     ensure_latest_unsent(conn, version_id)?;
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     for token in tokens {
@@ -287,6 +374,17 @@ pub fn unfreeze(conn: &Connection, version_id: i64, tokens: &[String]) -> Result
             "DELETE FROM document_cc_recipients WHERE version_id = ?1 AND token = ?2",
             params![version_id, token],
         )?;
+    }
+    if !displaced.is_empty() {
+        let left: i64 = tx.query_row(
+            "SELECT (SELECT COUNT(*) FROM document_recipients WHERE version_id = ?1)
+                  + (SELECT COUNT(*) FROM document_cc_recipients WHERE version_id = ?1)",
+            [version_id],
+            |r| r.get(0),
+        )?;
+        if left == 0 {
+            displaced.put_back(&tx, version_id)?;
+        }
     }
     tx.commit()?;
     Ok(())

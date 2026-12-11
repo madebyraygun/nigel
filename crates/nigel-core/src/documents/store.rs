@@ -56,13 +56,14 @@ pub fn version_file_missing(data_dir: &Path, version: &DocumentVersion) -> bool 
     !data_dir.join(&version.file_path).is_file()
 }
 
-/// The sentence a missing or changed file's error ends with: the earlier PDF
-/// an interrupted replace left beside it, or a backup.
+/// The sentence a missing or changed file's error ends with: the file an
+/// interrupted replace left beside it holding the recorded checksum, or a
+/// backup.
 fn where_to_restore(data_dir: &Path, version: &DocumentVersion) -> String {
-    match crate::documents::replace::moved_aside(data_dir, &version.file_path) {
-        Some(aside) => format!(
-            "A replace of it was interrupted, and the earlier PDF is beside it at {}: move that back to {}, or replace the draft's PDF.",
-            aside.display(),
+    match crate::documents::replace::restorable(data_dir, &version.file_path, &version.checksum) {
+        Some(found) => format!(
+            "A replace of it was interrupted, and the PDF it should hold is beside it at {}: move that to {}, or replace the draft's PDF.",
+            found.display(),
             data_dir.join(&version.file_path).display()
         ),
         None => "Restore it from a backup that includes the documents folder.".into(),
@@ -84,7 +85,8 @@ pub fn read_version_pdf(data_dir: &Path, version: &DocumentVersion) -> Result<Ve
     }
     let bytes = std::fs::read(data_dir.join(&version.file_path))?;
     if checksum_of(&bytes) != version.checksum {
-        let aside = crate::documents::replace::moved_aside(data_dir, &version.file_path);
+        let aside =
+            crate::documents::replace::restorable(data_dir, &version.file_path, &version.checksum);
         return Err(NigelError::Conflict {
             code: "file_changed",
             message: match aside {

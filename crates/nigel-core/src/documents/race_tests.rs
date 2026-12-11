@@ -447,3 +447,179 @@ fn a_send_whose_recipients_were_replaced_is_not_recorded_and_leaves_the_others()
         .collect();
     assert_eq!(left, [other_token]);
 }
+
+/// Send A freezes and is uploading; send B takes over A's recipients and
+/// fails at its own publish. B's rollback puts A's rows back, so a replace is
+/// still refused while A runs, and a later send C sends the PDF A loaded.
+#[test]
+fn a_failed_send_that_took_over_a_running_send_puts_its_recipients_back() {
+    let (dir, conn) = test_conn();
+    let (id, old_pdf) = draft(&conn, dir.path());
+    let db = dir.path().join("t.db");
+    let a_token = RefCell::new(String::new());
+    let b_failure = RefCell::new(None);
+    let replaced = RefCell::new(None);
+    let c_mailer = FakeMailer::default();
+    let c_publisher = FakeDocumentPublisher::default();
+    let c_recorded = RefCell::new(None);
+
+    let publisher = Hooked::new(At::AfterFreeze, || {
+        let other = crate::db::get_connection(&db).unwrap();
+        let v = latest_version(&other, id).unwrap();
+        *a_token.borrow_mut() = page_recipients(&other, v.id).unwrap()[0].token.clone();
+        let failing = FakeDocumentPublisher {
+            fail_when_key_contains: Some("document.pdf".into()),
+            ..Default::default()
+        };
+        let b = send_document_traced(
+            &other,
+            id,
+            &[pat()],
+            &ctx(dir.path()),
+            &failing,
+            &FakeMailer::default(),
+            &FakeResponseSource::default(),
+        );
+        *b_failure.borrow_mut() = b.err().map(|f| (f.step, f.cleanup_warnings));
+        let frozen: Vec<String> = page_recipients(&other, v.id)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.token)
+            .collect();
+        assert_eq!(frozen, [a_token.borrow().clone()], "A's rows are back");
+
+        *replaced.borrow_mut() = Some(
+            replace_draft_pdf(&other, dir.path(), id, &fixture_pdf("new"), "2026-10-05")
+                .map(|o| o.checksum),
+        );
+        *c_recorded.borrow_mut() = Some(
+            send_document(
+                &other,
+                id,
+                &[pat()],
+                &ctx(dir.path()),
+                &c_publisher,
+                &c_mailer,
+                &FakeResponseSource::default(),
+            )
+            .map(|o| o.version)
+            .map_err(|e| e.to_string()),
+        );
+    });
+
+    let a = send_document_traced(
+        &conn,
+        id,
+        &[pat()],
+        &ctx(dir.path()),
+        &publisher,
+        &FakeMailer::default(),
+        &FakeResponseSource::default(),
+    );
+
+    let (b_step, b_cleanup) = b_failure.borrow_mut().take().expect("B fails");
+    assert_eq!(b_step, DocumentSendStep::Publish);
+    assert!(b_cleanup.is_empty(), "{b_cleanup:?}");
+    let replaced = replaced.borrow_mut().take().unwrap();
+    assert_eq!(code(&replaced.unwrap_err()), "send_in_progress");
+    assert_eq!(c_recorded.borrow_mut().take().unwrap(), Ok(1));
+    let a = a.expect_err("A is not recorded over C");
+    assert_eq!(a.step, DocumentSendStep::Record);
+
+    let v = latest_version(&conn, id).unwrap();
+    assert!(v.sent_at.is_some());
+    assert_eq!(
+        v.checksum,
+        checksum_of(&old_pdf),
+        "recorded: the PDF A and C sent"
+    );
+    assert_eq!(read_version_pdf(dir.path(), &v).unwrap(), old_pdf);
+    for published in publisher
+        .inner
+        .objects
+        .borrow()
+        .iter()
+        .chain(c_publisher.objects.borrow().iter())
+        .filter(|(k, _)| k.ends_with("/document.pdf"))
+    {
+        assert_eq!(published.1, old_pdf, "{}", published.0);
+    }
+    assert_eq!(c_mailer.sent.borrow()[0].attachments[0].1, old_pdf);
+    let c_tokens: Vec<String> = page_recipients(&conn, v.id)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.token)
+        .collect();
+    assert_eq!(c_tokens.len(), 1);
+    assert_ne!(c_tokens[0], *a_token.borrow());
+}
+
+/// A freezes, B takes over from A, C takes over from B; B then fails. B's
+/// rollback must not put A's rows back over C's.
+#[test]
+fn a_rollback_puts_nothing_back_over_a_later_sends_recipients() {
+    use super::model::gen_document_token;
+    use super::record::{freeze_recipients_displacing, unfreeze_restoring};
+
+    let (dir, conn) = test_conn();
+    let (id, _) = draft(&conn, dir.path());
+    let v = latest_version(&conn, id).unwrap();
+    let freeze = |label: &str| {
+        let token = format!("{label}-{}", gen_document_token());
+        let (_, displaced) =
+            freeze_recipients_displacing(&conn, v.id, &v.checksum, &[(pat(), token.clone())])
+                .unwrap();
+        (token, displaced)
+    };
+    let tokens = |conn: &Connection| -> Vec<String> {
+        page_recipients(conn, v.id)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.token)
+            .collect()
+    };
+
+    let (a, from_nobody) = freeze("a");
+    assert!(from_nobody.is_empty());
+    let (b, from_a) = freeze("b");
+    let (c, _) = freeze("c");
+
+    unfreeze_restoring(&conn, v.id, &[b], &from_a).unwrap();
+    assert_eq!(tokens(&conn), std::slice::from_ref(&c), "C's rows stand");
+    assert!(!tokens(&conn).contains(&a), "A's rows stay out");
+
+    unfreeze_restoring(&conn, v.id, &[c], &Default::default()).unwrap();
+    assert!(tokens(&conn).is_empty());
+}
+
+/// With nothing frozen after its own rows go, a rollback puts back exactly the
+/// rows its freeze took over, CCs included.
+#[test]
+fn a_rollback_with_nothing_else_frozen_puts_back_the_rows_it_took_over() {
+    use super::model::{gen_document_token, NewRecipient, RecipientRole};
+    use super::record::{freeze_recipients_displacing, unfreeze_restoring};
+
+    let (dir, conn) = test_conn();
+    let (id, _) = draft(&conn, dir.path());
+    let v = latest_version(&conn, id).unwrap();
+    let alex = NewRecipient::new(RecipientRole::Cc, "Alex Example", "alex@cedar.test");
+    let (first, _) = freeze_recipients_displacing(
+        &conn,
+        v.id,
+        &v.checksum,
+        &[(pat(), gen_document_token()), (alex, gen_document_token())],
+    )
+    .unwrap();
+    let (second, displaced) =
+        freeze_recipients_displacing(&conn, v.id, &v.checksum, &[(pat(), gen_document_token())])
+            .unwrap();
+
+    unfreeze_restoring(&conn, v.id, &[second[0].token.clone()], &displaced).unwrap();
+
+    let rows = |r: Vec<super::model::Recipient>| -> Vec<_> {
+        r.into_iter()
+            .map(|r| (r.id, r.role, r.name, r.email, r.token, r.position))
+            .collect()
+    };
+    assert_eq!(rows(page_recipients(&conn, v.id).unwrap()), rows(first));
+}
