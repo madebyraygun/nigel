@@ -1598,6 +1598,52 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_sign_off_that_fails_its_check_refuses_at_precheck_before_any_network_call() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        crate::db::set_metadata(
+            &conn,
+            crate::invoicing::greeting::SIGN_OFF_KEY,
+            "Thanks, ${firstName",
+        )
+        .unwrap();
+        let gw = FakeGw {
+            create_calls: RefCell::new(0),
+        };
+        let mail = FakeMail::default();
+        let failure = send_invoice_traced(
+            &conn,
+            id,
+            "2026-08-04",
+            &brand("billing@example.test"),
+            None,
+            &gw,
+            &FakePub,
+            &mail,
+        )
+        .unwrap_err();
+
+        assert_eq!(failure.step, SendStep::Precheck);
+        assert_eq!(
+            failure.completed,
+            vec![SendStep::Load],
+            "nothing was published"
+        );
+        assert!(
+            failure
+                .source
+                .to_string()
+                .starts_with("The saved email sign-off: "),
+            "{}",
+            failure.source
+        );
+        assert_eq!(*gw.create_calls.borrow(), 0, "no link was created");
+        assert_eq!(*mail.sent.borrow(), 0);
+        assert_eq!(get_invoice(&conn, id).unwrap().status, "draft");
+        assert!(preview_invoice_email(&conn, id, "Initech", "", None).is_err());
+    }
+
+    #[test]
     fn a_client_with_no_email_fails_at_precheck_before_any_network_call() {
         let (_d, conn) = test_conn();
         let cid = add_client(&conn, "Globex", None, None, None).unwrap();

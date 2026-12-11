@@ -779,36 +779,11 @@ for its own recipient:
 
 A placeholder from the table with nothing to fill it — `${dueDate}` on an
 invoice with no due date — becomes empty text. A greeting that names any other
-placeholder is refused, both when it is saved as a default and when it is sent,
-so a typo never reaches a client as literal text. The recorded greeting keeps
+placeholder, or opens one with `${` and never closes it (`Hi ${firstName,`),
+is refused, both when it is saved as a default and when it is sent, so a typo
+never reaches a client as literal text. The recorded greeting keeps
 its placeholders as written. Payment reminders have a greeting of their own,
-with one more placeholder — see [the reminder email](#the-email).
-
-### The email sign-off
-
-One sign-off closes every email a client receives from Nigel: the invoice
-email, each document email (the request to review or sign, and the signed copy
-that follows), and every payment reminder. It is **Email sign-off** in the web
-UI's Settings → Letterhead, stored as the `email_sign_off` metadata key, with
-the greeting's limits: plain text, at most 2,000 characters, trimmed. It goes
-after the email's last line, with a blank line before it:
-
-```
-…
-The invoice is also attached as a PDF.
-
-Thanks,
-Initech
-```
-
-It belongs to the books, not to a send: there is no per-send override. Empty,
-the default, adds nothing, so every email reads exactly as it does without the
-setting. Its only placeholder is `${companyName}`, since one sign-off closes
-every email alike. Any other placeholder is refused when it is saved; a saved
-value that fails that check refuses an invoice or document send, and a reminder
-run, before anything goes out. A signed-copy email goes without it, with a
-warning, since the signature is already recorded. The send previews print the
-sign-off too.
+with two more placeholders — see [the reminder email](#the-email).
 
 Each kind has a default, empty until you set one: **Invoice email greeting** and
 **Document email greeting** in the web UI's Settings, stored as the
@@ -840,6 +815,33 @@ recipient's personal page — is printed as `[link created when sent]`. The web
 UI's send dialogs show the same preview from `POST
 /api/invoices/{number}/email-preview` and `POST /api/documents/{id}/email-preview`,
 which publish, charge and email nothing.
+
+### The email sign-off
+
+One sign-off closes every email a client receives from Nigel: the invoice
+email, each document email (the request to review or sign, and the signed copy
+that follows), and every payment reminder. It is **Email sign-off** in the web
+UI's Settings → Letterhead, stored as the `email_sign_off` metadata key, with
+the greeting's limits: plain text, at most 2,000 characters, trimmed. It goes
+after the email's last line, with a blank line before it:
+
+```
+…
+The invoice is also attached as a PDF.
+
+Thanks,
+Initech
+```
+
+It belongs to the books, not to a send: there is no per-send override. Empty,
+the default, adds nothing, so every email reads exactly as it does without the
+setting. Its only placeholder is `${companyName}`, since one sign-off closes
+every email alike. Any other placeholder, or one opened with `${` and never
+closed, is refused when it is saved; a saved value that fails that check
+refuses an invoice or document send, and a reminder run, before anything goes
+out. A signed-copy email goes without it, since the signature is already
+recorded, and the run warns once a copy has gone. The send previews print the
+sign-off too.
 
 ### Who the email is from
 
@@ -1834,14 +1836,15 @@ second invoice. The wording is the same at every point in the cadence.
 Letterhead (the `reminder_email_greeting` metadata key) opens every reminder,
 and the shared [email sign-off](#the-email-sign-off) closes it. A reminder goes
 unattended, so it always carries the saved values; empty, it reads as above.
-The greeting takes the invoice greeting's placeholders and one more:
+The greeting takes the invoice greeting's placeholders and two more:
 
 | Placeholder | Filled with |
 |---|---|
 | `${firstName}`, `${fullName}` | the billing contact's name; **the client's name when the contact has none**, so `Hi ${firstName},` never reads `Hi ,` |
 | `${clientName}`, `${companyName}` | the client's name, your company name |
 | `${invoiceNumber}`, `${amountDue}`, `${dueDate}` | as on the invoice email; `${amountDue}` is the balance the reminder quotes |
-| `${daysOverdue}` | the days since the due date, `0` on or before it |
+| `${dueStatus}` | where the invoice stands, as the body says it: `due in 3 days`, `due today`, `1 day overdue`, `2 days overdue` |
+| `${daysOverdue}` | a bare number: the days since the due date, and `0` on the due date and on every reminder before it. It has no unit, so write `${dueStatus}` for words |
 
 ```
 Subject: Reminder: invoice 1249

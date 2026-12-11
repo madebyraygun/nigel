@@ -42,6 +42,8 @@ pub enum GreetingProblem {
     /// Names a placeholder its kind does not offer; this is the first such
     /// name, as written between `${` and `}`.
     UnknownPlaceholder(String),
+    /// Opens a placeholder with `${` and never closes it.
+    UnclosedPlaceholder,
 }
 
 /// A refused greeting: the sentence to show, what was wrong, and the settings
@@ -125,7 +127,13 @@ const INVOICE_PLACEHOLDERS: &[&str] = &["invoiceNumber", "amountDue", "dueDate"]
 const DOCUMENT_PLACEHOLDERS: &[&str] = &["documentTitle"];
 
 /// The placeholders only a reminder greeting may name.
-const REMINDER_PLACEHOLDERS: &[&str] = &["invoiceNumber", "amountDue", "dueDate", "daysOverdue"];
+const REMINDER_PLACEHOLDERS: &[&str] = &[
+    "invoiceNumber",
+    "amountDue",
+    "dueDate",
+    "daysOverdue",
+    "dueStatus",
+];
 
 /// The placeholders the sign-off may name. It closes every email alike, so it
 /// offers only what every email shares and does not vary by recipient.
@@ -198,11 +206,20 @@ fn placeholder_tokens(text: &str) -> Vec<(usize, usize, &str)> {
     tokens
 }
 
-/// Refuses a greeting that names a placeholder its kind does not offer, so a
-/// typo is caught before it reaches a client as literal `${…}` text.
+/// Refuses a greeting that names a placeholder its kind does not offer, or
+/// opens one with `${` and never closes it, so a typo is caught before it
+/// reaches a client as literal `${…}` text.
 pub fn check_placeholders(text: &str, kind: GreetingKind) -> Result<()> {
     let known = kind.placeholders();
-    let unknown: Vec<&str> = placeholder_tokens(text)
+    let tokens = placeholder_tokens(text);
+    let rest = tokens.last().map_or(0, |&(_, end, _)| end);
+    if text[rest..].contains("${") {
+        return Err(refused(
+            "A placeholder opened with ${ is never closed with }. Write it as ${name}.".into(),
+            GreetingProblem::UnclosedPlaceholder,
+        ));
+    }
+    let unknown: Vec<&str> = tokens
         .into_iter()
         .map(|(_, _, name)| name)
         .filter(|name| !known.contains(&name.trim()))
@@ -238,6 +255,7 @@ pub struct GreetingValues {
     pub due_date: String,
     pub document_title: String,
     pub days_overdue: String,
+    pub due_status: String,
 }
 
 impl GreetingValues {
@@ -263,6 +281,7 @@ impl GreetingValues {
             "dueDate" => self.due_date.clone(),
             "documentTitle" => self.document_title.clone(),
             "daysOverdue" => self.days_overdue.clone(),
+            "dueStatus" => self.due_status.clone(),
             _ => return None,
         })
     }
@@ -528,8 +547,11 @@ mod tests {
             GreetingKind::Reminder
         )
         .is_ok());
+        assert!(check_placeholders("You are ${dueStatus}.", GreetingKind::Reminder).is_ok());
         let err = check_placeholders("${documentTitle}", GreetingKind::Reminder).unwrap_err();
         assert!(err.to_string().contains("${daysOverdue}"), "{err}");
+        assert!(err.to_string().contains("${dueStatus}"), "{err}");
+        assert!(check_placeholders("${dueStatus}", GreetingKind::Invoice).is_err());
         assert!(
             check_placeholders("${daysOverdue}", GreetingKind::Invoice).is_err(),
             "an invoice email has no days overdue"
@@ -539,6 +561,37 @@ mod tests {
             "reminderEmailGreeting"
         );
         assert_eq!(GreetingKind::Reminder.label(), "reminder email greeting");
+    }
+
+    #[test]
+    fn an_unclosed_placeholder_is_refused_for_every_kind() {
+        for kind in [
+            GreetingKind::Invoice,
+            GreetingKind::Document,
+            GreetingKind::Reminder,
+            GreetingKind::SignOff,
+        ] {
+            for text in [
+                "Hi ${firstName,",
+                "Thanks, ${companyName} ${",
+                "${companyName",
+            ] {
+                let err = check_placeholders(text, kind).unwrap_err();
+                assert!(
+                    matches!(
+                        &err,
+                        NigelError::GreetingInvalid(refusal)
+                            if refusal.problem == GreetingProblem::UnclosedPlaceholder
+                    ),
+                    "{kind:?} {text:?}: {err:?}"
+                );
+            }
+            assert!(
+                resolve_greeting(None, "Hi ${firstName,", kind).is_err(),
+                "a saved {kind:?} value is checked too"
+            );
+            assert!(check_placeholders("Costs $5 {net}", kind).is_ok());
+        }
     }
 
     #[test]

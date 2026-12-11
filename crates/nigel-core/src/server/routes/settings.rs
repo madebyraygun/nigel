@@ -829,6 +829,17 @@ mod tests {
             .unwrap()
             .starts_with("The email sign-off: "));
 
+        let (status, body) = put_json(
+            &app,
+            "/api/settings/company",
+            &token,
+            &letterhead_with(json!({ "reminderEmailGreeting": "Hi ${firstName," })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"]["details"]["field"], "reminderEmailGreeting");
+        assert_eq!(body["error"]["details"]["unclosed"], true, "{body}");
+
         let long = "a".repeat(crate::invoicing::greeting::EMAIL_GREETING_MAX_CHARS + 1);
         let (status, body) = put_json(
             &app,

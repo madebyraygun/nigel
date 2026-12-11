@@ -19,6 +19,7 @@ export const GREETING_PLACEHOLDERS: Record<GreetingPlaceholderKind, readonly str
     'amountDue',
     'dueDate',
     'daysOverdue',
+    'dueStatus',
   ],
   signOff: ['companyName'],
 };

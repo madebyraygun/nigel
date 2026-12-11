@@ -805,6 +805,8 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
           ></wa-textarea>
           <p class="note">
             Opens every payment reminder. A missing contact name reads as the client's name.
+            \${dueStatus} reads "due in 3 days", "due today" or "2 days overdue";
+            \${daysOverdue} is a bare number, 0 until the due date has passed.
             Placeholders: ${greetingPlaceholderList('reminder')}
           </p>
         </div>

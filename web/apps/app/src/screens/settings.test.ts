@@ -279,6 +279,8 @@ describe('settings screen', () => {
       expect(signOff?.getAttribute('label')).toBe('Email sign-off');
       expect(reminder?.nextElementSibling?.textContent).toMatch(/Opens every payment reminder/);
       expect(reminder?.nextElementSibling?.textContent).toContain('${daysOverdue}');
+      expect(reminder?.nextElementSibling?.textContent).toContain('${dueStatus}');
+      expect(reminder?.nextElementSibling?.textContent).toMatch(/0 until the due date has passed/);
       expect(signOff?.nextElementSibling?.textContent).toMatch(
         /Closes every invoice, document and reminder email/,
       );

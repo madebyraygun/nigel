@@ -35,7 +35,7 @@ use crate::invoicing::invoices::{
     get_invoice, paid_amount, parse_date, validate_date, OPEN_STATUSES,
 };
 use crate::invoicing::r2::public_url;
-use crate::invoicing::render_text::render_reminder_text;
+use crate::invoicing::render_text::{due_status, render_reminder_text};
 use crate::invoicing::send::{require_recipients, Recipients};
 use crate::invoicing::sync::{sync_all_report, SyncReport};
 use crate::models::{Client, Invoice};
@@ -523,6 +523,11 @@ fn reminder_body(
         amount_due: money(summary.balance, &invoice.currency),
         due_date: invoice.due_date.clone().unwrap_or_default(),
         days_overdue: days_past_due.max(0).to_string(),
+        due_status: invoice
+            .due_date
+            .as_ref()
+            .map(|_| due_status(days_past_due))
+            .unwrap_or_default(),
         ..GreetingValues::default()
     });
     append_sign_off(
@@ -1532,6 +1537,44 @@ mod tests {
         assert!(!sent[1].2.contains("2,400.00"), "got: {}", sent[1].2);
         assert_eq!(report.reminders[0].balance, 1400.0);
         assert_eq!(report.reminders[0].offset_days, Some(7));
+    }
+
+    #[test]
+    fn the_greeting_quotes_the_remainder_after_a_partial_payment_and_the_due_status() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        record_payment(&conn, id, 1000.0, "2026-08-18", "ach", None, "2026-08-18").unwrap();
+        save_wording(&conn, "Hi ${firstName}, ${amountDue} is ${dueStatus}.", "");
+        let mail = FakeMail::default();
+
+        run(&conn, "2026-08-21", &default_policy(), &mail);
+
+        let body = mail.sent.borrow()[0].2.clone();
+        assert!(
+            body.starts_with("Hi Cedar Systems, $1,400.00 is 7 days overdue.\n\n"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn a_saved_sign_off_that_fails_its_check_refuses_the_run_before_any_email() {
+        let (_d, conn) = test_conn();
+        seed(&conn);
+        save_wording(&conn, "", "Thanks, ${companyName");
+        let mail = FakeMail::default();
+        let err = run_with(
+            &conn,
+            "2026-08-16",
+            &default_policy(),
+            &mail,
+            &FakeStripe::default(),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().starts_with("The saved email sign-off: "),
+            "{err}"
+        );
+        assert!(mail.sent.borrow().is_empty());
     }
 
     #[test]

@@ -86,6 +86,26 @@ pub fn render_email_text(
     blocks.join("\n\n")
 }
 
+/// `n` days, singular for one.
+fn days(n: i64) -> String {
+    if n == 1 {
+        "1 day".to_string()
+    } else {
+        format!("{n} days")
+    }
+}
+
+/// Where an invoice stands against its due date in a few words, for a
+/// reminder greeting's `${dueStatus}`: `due in 3 days`, `due today`,
+/// `2 days overdue`.
+pub fn due_status(days_past_due: i64) -> String {
+    match days_past_due {
+        0 => "due today".to_string(),
+        n if n < 0 => format!("due in {}", days(-n)),
+        n => format!("{} overdue", days(n)),
+    }
+}
+
 /// Render the body of a payment reminder.
 ///
 /// Short on purpose: which invoice, how far it is from its due date, what is
@@ -110,13 +130,6 @@ pub fn render_reminder_text(
     page_url: &str,
     greeting: Option<&str>,
 ) -> String {
-    let days = |n: i64| {
-        if n == 1 {
-            "1 day".to_string()
-        } else {
-            format!("{n} days")
-        }
-    };
     let number = invoice.number;
     let opening = match (invoice.due_date.as_deref(), days_past_due) {
         (None, _) => format!("Invoice {number} is awaiting payment."),
@@ -431,6 +444,16 @@ mod tests {
             bare,
             "a blank greeting adds no empty paragraph"
         );
+    }
+
+    #[test]
+    fn the_due_status_reads_like_the_body_and_counts_one_day_singular() {
+        use super::due_status;
+        assert_eq!(due_status(-3), "due in 3 days");
+        assert_eq!(due_status(-1), "due in 1 day");
+        assert_eq!(due_status(0), "due today");
+        assert_eq!(due_status(1), "1 day overdue");
+        assert_eq!(due_status(28), "28 days overdue");
     }
 
     #[test]

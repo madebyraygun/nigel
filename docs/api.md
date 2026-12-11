@@ -474,7 +474,7 @@ structured context to give:
 | `internal` | 500 | Unexpected server-side failure |
 | `upstream_failed` | 502 | Stripe, R2, Mailgun or a SimpleFIN bridge refused or could not be reached; `details.service` names it |
 | `feature_disabled` | 501 | The build lacks the required cargo feature |
-| `greeting_invalid` | 422 | An email greeting or the sign-off is over the length limit (`details.maxChars` is the limit) or names a placeholder its kind does not offer (`details.placeholder` is the first such name); a settings write adds `details.field` |
+| `greeting_invalid` | 422 | An email greeting or the sign-off is over the length limit (`details.maxChars` is the limit), names a placeholder its kind does not offer (`details.placeholder` is the first such name), or opens one with `${` and never closes it (`details.unclosed` is `true`); a settings write adds `details.field` |
 
 ## Endpoints
 
@@ -2643,7 +2643,8 @@ document and reminder email; see [the reminder email](invoicing.md#the-email)
 and [the email sign-off](invoicing.md#the-email-sign-off). Both follow the same
 `PUT` rules as the two send greetings, with `details.field`
 `reminderEmailGreeting` or `emailSignOff`. The reminder greeting may also name
-`${daysOverdue}`; the sign-off may name only `${companyName}`.
+`${daysOverdue}` and `${dueStatus}`; the sign-off may name only
+`${companyName}`.
 
 One route rather than five: the fields are only ever correct together, and two
 writers for one letterhead is how a name and an address end up disagreeing about

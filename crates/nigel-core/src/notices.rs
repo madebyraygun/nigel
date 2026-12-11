@@ -727,6 +727,26 @@ mod tests {
         assert!(sent[1].text.contains("now paid in full"));
     }
 
+    /// A notice goes to the operator, not a client, so the client-email
+    /// sign-off never closes one.
+    #[test]
+    fn a_notice_carries_no_email_sign_off() {
+        let (_d, conn) = test_conn();
+        crate::db::set_metadata(&conn, "company_name", "Initech").unwrap();
+        crate::db::set_metadata(
+            &conn,
+            crate::invoicing::greeting::SIGN_OFF_KEY,
+            "Thanks,\n${companyName}",
+        )
+        .unwrap();
+        let (id, _) = open_invoice(&conn);
+        let mailer = FakeMailer::default();
+        record_payment(&conn, id, 400.0, "2026-11-10", "ach", None, "2026-11-10").unwrap();
+        assert_eq!(deliver(&conn, &mailer).sent, 1);
+        let sent = mailer.sent.borrow();
+        assert!(!sent[0].text.contains("Thanks,"), "{}", sent[0].text);
+    }
+
     #[test]
     fn a_stripe_session_sends_one_notice_and_seeing_it_again_sends_none() {
         let (_d, conn) = test_conn();

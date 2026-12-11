@@ -757,6 +757,59 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_sign_off_that_fails_its_check_refuses_the_send_before_anything_is_published() {
+        let (dir, conn) = test_conn();
+        let id = seed_document(
+            &conn,
+            dir.path(),
+            seed_client(&conn, "Harbor & Vale"),
+            "Website rebuild",
+        );
+        crate::db::set_metadata(
+            &conn,
+            crate::invoicing::greeting::SIGN_OFF_KEY,
+            "Thanks, ${documentTitle}",
+        )
+        .unwrap();
+        assert!(
+            preview_document_email(&conn, dir.path(), id, &[sam(), pat()], "Initech", None)
+                .is_err()
+        );
+        let mailer = FakeMailer::default();
+        let publisher = FakeDocumentPublisher::default();
+        let ctx = SendContext {
+            data_dir: dir.path(),
+            company: "Initech",
+            response_url: None,
+            today: "2026-10-05",
+            greeting: None,
+        };
+        let err = send_document(
+            &conn,
+            id,
+            &[pat(), sam()],
+            &ctx,
+            &publisher,
+            &mailer,
+            &FakeResponseSource::default(),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("The saved email sign-off: "),
+            "{err}"
+        );
+        assert!(mailer.sent.borrow().is_empty());
+        assert!(
+            publisher.objects.borrow().is_empty(),
+            "nothing was published"
+        );
+        assert_eq!(
+            get_document(&conn, id).unwrap().status,
+            DocumentStatus::Draft
+        );
+    }
+
+    #[test]
     fn the_email_preview_refuses_two_signers_and_writes_nothing() {
         let (dir, conn) = test_conn();
         let id = seed_document(
