@@ -5,6 +5,7 @@ import './wc-email-preview.js';
 import type { EmailPreviewView } from './wc-email-preview.js';
 import type { SendStepView } from './wc-send-dialog.js';
 import type { Preview } from '../../preview/types.js';
+import type { RecipientEditorValue } from './wc-recipient-editor.js';
 
 const LABELS: Record<string, string> = {
   config: 'Reading the invoicing settings',
@@ -45,6 +46,7 @@ const DOC_LABELS: Record<string, string> = {
   manifest: 'Writing the manifest',
   email: 'Emailing each recipient',
   record: 'Marking it sent',
+  cc: 'Emailing the people copied',
 };
 
 function docTrace(done: string[], running?: string, failed?: string): SendStepView[] {
@@ -64,9 +66,10 @@ function docTrace(done: string[], running?: string, failed?: string): SendStepVi
 
 const DOC_STEPS = Object.keys(DOC_LABELS);
 
-const DOC_RECIPIENTS = {
+const DOC_RECIPIENTS: RecipientEditorValue = {
   signer: { name: 'Pat Example', email: 'pat@cedar.test' },
   collaborators: [{ name: 'Sam Example', email: 'sam@cedar.test' }],
+  cc: [],
 };
 
 const base = html`

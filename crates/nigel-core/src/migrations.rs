@@ -725,6 +725,28 @@ const MIGRATIONS: &[Migration] = &[
             )
         },
     },
+    Migration {
+        version: 28,
+        description: "documents: the people a sent version copies, each with a read-only link",
+        // Its own table rather than a role in `document_recipients`: every
+        // row there is someone who may respond, and the manifest and sync
+        // read it whole.
+        up: |conn| {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS document_cc_recipients (
+                     id INTEGER PRIMARY KEY,
+                     version_id INTEGER NOT NULL REFERENCES document_versions(id),
+                     name TEXT NOT NULL,
+                     email TEXT NOT NULL,
+                     token TEXT NOT NULL UNIQUE,
+                     position INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_document_cc_recipients_version
+                     ON document_cc_recipients(version_id);",
+            )?;
+            Ok(())
+        },
+    },
 ];
 
 pub const LATEST_VERSION: u32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -2277,7 +2299,7 @@ mod tests {
         .unwrap();
         set_metadata(&conn, "schema_version", "26").unwrap();
         run_migrations(&conn).unwrap();
-        assert_eq!(get_schema_version(&conn).unwrap(), 27);
+        assert_eq!(get_schema_version(&conn).unwrap(), LATEST_VERSION);
         let queued: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM operator_notices WHERE outcome IS NULL",
@@ -2290,6 +2312,65 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM invoice_reminders", [], |r| r.get(0))
             .unwrap();
         assert_eq!(reminders, 0);
+    }
+
+    #[test]
+    fn v28_adds_the_cc_table_and_is_replayable() {
+        let (_dir, conn) = test_db();
+        conn.execute_batch("DROP TABLE document_cc_recipients;")
+            .unwrap();
+        set_metadata(&conn, "schema_version", "27").unwrap();
+        run_migrations(&conn).unwrap();
+        set_metadata(&conn, "schema_version", "27").unwrap();
+        run_migrations(&conn).unwrap();
+        assert_eq!(get_schema_version(&conn).unwrap(), 28);
+        conn.execute_batch(
+            "INSERT INTO clients (name) VALUES ('Cedar Systems');
+             INSERT INTO document_kinds (name) VALUES ('Memo');
+             INSERT INTO documents (client_id, kind_id, title, token, created_at, updated_at)
+                 VALUES (1, 1, 'Website rebuild', 'doc', '2026-10-01', '2026-10-01');
+             INSERT INTO document_versions (document_id, number, file_path, checksum, created_at)
+                 VALUES (1, 1, 'documents/1/v1.pdf', 'sha256:x', '2026-10-01');
+             INSERT INTO document_cc_recipients (version_id, name, email, token)
+                 VALUES (1, 'Alex Example', 'alex@cedar.test', 'cc1');",
+        )
+        .unwrap();
+        // A CC's token is unique, like a recipient's: it names a page.
+        assert!(conn
+            .execute_batch(
+                "INSERT INTO document_cc_recipients (version_id, name, email, token)
+                     VALUES (1, 'Lee Example', 'lee@cedar.test', 'cc1');",
+            )
+            .is_err());
+    }
+
+    /// The deploy checks open migrated books with the previous release. That
+    /// binary knows migrations up to 27, so it applies nothing, and every
+    /// statement it runs touches tables v28 left as they were.
+    #[test]
+    fn books_at_v28_still_open_with_the_migrations_a_v27_binary_ships() {
+        let (_dir, conn) = test_db();
+        assert_eq!(get_schema_version(&conn).unwrap(), 28);
+        let v27 = &MIGRATIONS[..27];
+        assert_eq!(v27.last().unwrap().version, 27);
+        apply_migrations(&conn, v27).unwrap();
+        assert_eq!(get_schema_version(&conn).unwrap(), 28);
+        let recipient_columns: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('document_recipients')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(recipient_columns, 7, "document_recipients is unchanged");
+        let role_check: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'document_recipients'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(role_check.contains("role IN ('signer', 'collaborator')"));
     }
 
     #[test]

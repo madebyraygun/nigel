@@ -150,6 +150,8 @@ nigel document preview 3                          # Write the recipient pages an
 nigel document preview 3 --output-dir /tmp        # Write it to /tmp/document-3/ instead
 nigel document send 3                             # Confirm, then publish and email the signer a link of their own
 nigel document send 3 --signer "Pat Example <pat@cedar.example.test>" --collaborator "Sam Example <sam@cedar.example.test>"  # Name the recipients
+nigel document send 3 --cc "Alex Example <alex@cedar.example.test>"  # Copy someone on the signing: a read-only link and every update (repeatable)
+nigel document send 3 --no-cc                     # Copy nobody, not even the CCs the last sent version had
 nigel document send 3 --message "Here is the SOW."   # Open each email with this greeting instead of the saved default
 nigel document send 3 --no-message                # Send with no greeting
 nigel document send 3 --yes                       # Skip the confirmation (required when stdin is not a terminal); the emails are still printed

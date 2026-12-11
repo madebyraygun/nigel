@@ -20,6 +20,16 @@ const WITH_COLLABORATORS: RecipientEditorValue = {
     { name: 'Sam Example', email: 'sam@cedar.test' },
     { name: 'Harbor & Vale counsel', email: 'counsel@harborvale.test' },
   ],
+  cc: [],
+};
+
+const WITH_CC: RecipientEditorValue = {
+  signer: { name: 'Pat Example', email: 'pat@cedar.test' },
+  collaborators: [],
+  cc: [
+    { name: 'Alex Example', email: 'alex@cedar.test' },
+    { name: 'Lee Example', email: 'lee@acme.test' },
+  ],
 };
 
 const INVALID: RecipientEditorValue = {
@@ -28,6 +38,7 @@ const INVALID: RecipientEditorValue = {
     { name: 'Sam Example', email: 'sam.cedar.test' },
     { name: 'Pat again', email: 'PAT@cedar.test' },
   ],
+  cc: [{ name: 'Alex Example', email: 'alex.cedar.test' }],
 };
 
 const preview: Preview = {
@@ -35,7 +46,7 @@ const preview: Preview = {
   title: 'Recipient editor',
   group: 'Documents',
   description:
-    'Who a document goes to: exactly one signer, defaulting to the billing contact, and any number of collaborators picked from the client’s contacts or typed in.',
+    'Who a document goes to: exactly one signer, defaulting to the billing contact, any number of collaborators picked from the client’s contacts or typed in, and any number of CCs who follow the signing read-only.',
   layout: 'stack',
   states: [
     {
@@ -54,6 +65,12 @@ const preview: Preview = {
           .value=${WITH_COLLABORATORS}
           .contacts=${CONTACTS}
         ></wc-recipient-editor>
+      `,
+    },
+    {
+      name: 'with-cc',
+      render: () => html`
+        <wc-recipient-editor .value=${WITH_CC} .contacts=${CONTACTS}></wc-recipient-editor>
       `,
     },
     {

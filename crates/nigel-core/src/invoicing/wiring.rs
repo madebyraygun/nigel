@@ -607,6 +607,28 @@ pub fn document_mailer_setup(
     })
 }
 
+/// Tell the people copied on a document that it was declined or withdrawn,
+/// with the clients this configuration provides. A document nobody is copied
+/// on needs neither client and earns no warning.
+pub fn notify_ccs_configured(
+    conn: &Connection,
+    id: i64,
+    company: &str,
+    closing: crate::documents::render::CcClosing,
+    cfg: &DocumentsConfig,
+) -> Vec<String> {
+    let publisher = optional_document_publisher(cfg);
+    let mailer = document_mailer_setup(cfg, company);
+    crate::documents::lifecycle::notify_ccs_of_closing(
+        conn,
+        id,
+        company,
+        closing,
+        publisher.as_ref(),
+        mailer.as_ref().map(|(mail, _)| mail),
+    )
+}
+
 /// What follows a countersignature, with the clients this configuration
 /// provides: the signing record, the pages and the signed-copy email.
 pub fn complete_execution_configured(

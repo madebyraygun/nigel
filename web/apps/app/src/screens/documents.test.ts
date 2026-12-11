@@ -634,6 +634,44 @@ describe('nigel-documents-screen', () => {
     );
   });
 
+  it('lists a revised document’s CCs even when the contacts fail to load, and refuses to send', async () => {
+    const base = documentDetail();
+    const sentV1 = {
+      ...base.versions[0],
+      sentAt: '2026-10-01',
+      ccs: [
+        {
+          id: 1,
+          versionId: 40,
+          role: 'cc' as const,
+          name: 'Alex Example',
+          email: 'alex@cedar.test',
+          position: 0,
+          pageUrl: null,
+        },
+      ],
+    };
+    const draftV2 = { ...base.versions[0], id: 41, number: 2, ccs: [] };
+    const fake = withDetail(documentDetail({ versions: [sentV1, draftV2] }));
+    fake.clientError = new ApiError({
+      code: 'internal',
+      rawCode: 'internal',
+      message: 'The server could not read the client.',
+      status: 500,
+    });
+    const { el } = await mount('id=12', fake);
+
+    find(el, '[data-action="send"]').click();
+    await settle(el);
+
+    const editor = find<WcRecipientEditor>(el, 'wc-send-dialog > wc-recipient-editor');
+    expect(editor.value.cc).toEqual([{ name: 'Alex Example', email: 'alex@cedar.test' }]);
+    expect(sendDialog(el)?.blocked).toContain('cannot be sent');
+    sendDialog(el)?.dispatchEvent(new CustomEvent('nc-send-confirm'));
+    await settle(el);
+    expect(fake.calls.some((call) => call.startsWith('sendDocument'))).toBe(false);
+  });
+
   it('send posts the recipient editor’s value', async () => {
     const fake = withDetail(documentDetail());
     fake.clientContacts[1] = CEDAR_CONTACTS;
@@ -650,6 +688,7 @@ describe('nigel-documents-screen', () => {
     expect(editor.value).toEqual({
       signer: { name: 'Pat Example', email: 'pat@cedar.test' },
       collaborators: [],
+      cc: [],
     });
     expect(dialog?.blocked).toBe('');
 
@@ -683,6 +722,7 @@ describe('nigel-documents-screen', () => {
       `sendDocument:12:${JSON.stringify({
         signer: { name: 'Pat Example', email: 'pat@cedar.test' },
         collaborators: [{ name: 'Sam Example', email: 'sam@cedar.test' }],
+        cc: [],
         greeting: '',
       })}`,
     );
@@ -733,6 +773,7 @@ describe('nigel-documents-screen', () => {
         `documentEmailPreview:12:${JSON.stringify({
           signer: { name: 'Pat Example', email: 'pat@cedar.test' },
           collaborators: [],
+          cc: [],
           greeting: GREETING,
         })}`,
       );
@@ -827,6 +868,7 @@ describe('nigel-documents-screen', () => {
         `sendDocument:12:${JSON.stringify({
           signer: { name: 'Pat Example', email: 'pat@cedar.test' },
           collaborators: [],
+          cc: [],
           greeting: 'Hi Pat.',
         })}`,
       );

@@ -537,7 +537,8 @@ impl From<DocumentSendFailure> for ApiError {
             | DocumentSendStep::Load
             | DocumentSendStep::Render
             | DocumentSendStep::Freeze
-            | DocumentSendStep::Record => None,
+            | DocumentSendStep::Record
+            | DocumentSendStep::Cc => None,
         };
 
         let database_failed = matches!(source, NigelError::Db(_));
@@ -553,9 +554,10 @@ impl From<DocumentSendFailure> for ApiError {
             {
                 None
             }
-            DocumentSendStep::Render | DocumentSendStep::Freeze | DocumentSendStep::Record => {
-                Some(ApiErrorCode::Internal)
-            }
+            DocumentSendStep::Render
+            | DocumentSendStep::Freeze
+            | DocumentSendStep::Record
+            | DocumentSendStep::Cc => Some(ApiErrorCode::Internal),
             DocumentSendStep::Config | DocumentSendStep::Load => None,
         };
 

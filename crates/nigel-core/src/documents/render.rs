@@ -18,6 +18,56 @@ pub struct PageContext<'a> {
     /// The letterhead logo's `<img src>`: the address invoices published it
     /// at, or the image inline as a `data:` URI. `None` draws no image.
     pub logo_src: Option<&'a str>,
+    /// The signer's name, which a CC's page and email say the document went
+    /// to. Empty when there is none to name.
+    pub signer: &'a str,
+    /// Everyone copied on the version, listed on every page and in every sent
+    /// email the way a mail client shows Cc.
+    pub cc: &'a [Copied],
+}
+
+/// Someone copied on a version, as pages and emails list them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Copied {
+    pub name: String,
+    pub email: String,
+}
+
+/// Whether a CC's page quotes a change request's note, or only says that
+/// changes were requested and by whom. The signer and collaborators always see
+/// the note.
+pub const CC_SEES_CHANGE_REQUEST_TEXT: bool = false;
+
+/// Whether the Cc row on a published page gives each CC's address beside
+/// their name. Off, pages list names only, and a CC named only by their
+/// address is `CC <n>`, their place among the CCs. Emails always give the
+/// addresses.
+pub const CC_PAGES_SHOW_ADDRESSES: bool = false;
+
+/// Whether a CC was given no name of their own: a send stores a nameless CC
+/// under their address.
+fn nameless(name: &str, email: &str) -> bool {
+    name.trim().is_empty() || name.trim().eq_ignore_ascii_case(email.trim())
+}
+
+/// How a page names a CC, the `index`th of the version's CCs.
+fn cc_on_page(cc: &Copied, index: usize, show_addresses: bool) -> String {
+    if show_addresses {
+        cc_line(&cc.name, &cc.email)
+    } else if nameless(&cc.name, &cc.email) {
+        format!("CC {}", index + 1)
+    } else {
+        cc.name.trim().to_string()
+    }
+}
+
+/// `Name <address>`, the way a page and an email body list a CC.
+pub fn cc_line(name: &str, email: &str) -> String {
+    if name.trim().is_empty() || name.trim() == email.trim() {
+        email.trim().to_string()
+    } else {
+        format!("{} <{}>", name.trim(), email.trim())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -333,7 +383,10 @@ fn when(at: &str) -> Option<(String, bool)> {
     ))
 }
 
-fn changes_requested(requests: &[RequestedChange]) -> String {
+/// The change requests on a page. A CC's page quotes no note unless
+/// [`CC_SEES_CHANGE_REQUEST_TEXT`] is set, and carries no script, so its
+/// times stay in UTC rather than being localized.
+fn changes_requested(requests: &[RequestedChange], quote_notes: bool, script: bool) -> String {
     let mut out = String::from(
         "<div class=\"notice\"><p><strong>Changes have been requested. A new document will be sent.</strong></p>\n",
     );
@@ -341,16 +394,27 @@ fn changes_requested(requests: &[RequestedChange]) -> String {
     for request in requests {
         let on = match when(&request.at) {
             Some((text, is_time)) => {
-                timed |= is_time;
-                format!(" on {text}")
+                timed |= is_time && script;
+                if is_time && !script {
+                    format!(" on {}", strip_time_tag(&text))
+                } else {
+                    format!(" on {text}")
+                }
             }
             None => String::new(),
         };
-        out.push_str(&format!(
-            "<p>{} said <q class=\"request\">{}</q>{on}.</p>\n",
-            esc(&request.name),
-            esc(&request.note)
-        ));
+        if quote_notes {
+            out.push_str(&format!(
+                "<p>{} said <q class=\"request\">{}</q>{on}.</p>\n",
+                esc(&request.name),
+                esc(&request.note)
+            ));
+        } else {
+            out.push_str(&format!(
+                "<p>{} asked for changes{on}.</p>\n",
+                esc(&request.name)
+            ));
+        }
     }
     out.push_str("</div>\n");
     if timed {
@@ -359,23 +423,53 @@ fn changes_requested(requests: &[RequestedChange]) -> String {
     out
 }
 
+/// What a CC's page says while the version is open: no form, only who was
+/// asked to sign.
+fn cc_open(ctx: &PageContext<'_>) -> String {
+    let asked = if ctx.signer.is_empty() {
+        "The signer has been asked to sign it".to_string()
+    } else {
+        format!("{} has been asked to sign it", esc(ctx.signer))
+    };
+    format!(
+        "<p class=\"notice\">You have been copied on this document for your records. {asked}; this page shows where signing stands, and you will be emailed when it is complete.</p>\n"
+    )
+}
+
+/// The text of a `<time>` element `when` built, without the element.
+fn strip_time_tag(html: &str) -> &str {
+    html.split_once('>')
+        .and_then(|(_, rest)| rest.strip_suffix("</time>"))
+        .unwrap_or(html)
+}
+
 fn state_section(
     ctx: &PageContext<'_>,
     recipient: &PageRecipient<'_>,
     state: &PageState<'_>,
 ) -> String {
+    let cc = recipient.role == RecipientRole::Cc;
     match state {
+        PageState::Open { .. } if cc => cc_open(ctx),
         PageState::Open {
             response_url: Some(url),
         } => forms(ctx, recipient, url),
         PageState::Open { response_url: None } => format!("<p class=\"notice\">{REPLY_BY_EMAIL}</p>\n"),
+        PageState::Revising if cc => {
+            "<p class=\"notice\">This document is being revised. You will be copied on the new version when it is sent.</p>\n".into()
+        }
         PageState::Revising => {
             "<p class=\"notice\">This document is being revised. A new version will be sent to you.</p>\n".into()
         }
+        PageState::Superseded { latest } if cc => format!(
+            "<p class=\"notice\">This version has been superseded by version {latest}.</p>\n"
+        ),
         PageState::Superseded { latest } => format!(
             "<p class=\"notice\">This version has been superseded by version {latest} and no longer takes responses.</p>\n"
         ),
-        PageState::ChangesRequested { requests } => changes_requested(requests),
+        PageState::ChangesRequested { requests } => {
+            changes_requested(requests, !cc || CC_SEES_CHANGE_REQUEST_TEXT, !cc)
+        }
         PageState::Accepted(client) => format!(
             "<p class=\"notice success\">Accepted by {}.</p>\n",
             client.by(Some(ctx.client_name))
@@ -398,11 +492,28 @@ pub fn render_recipient_page(
     recipient: &PageRecipient<'_>,
     state: &PageState<'_>,
 ) -> String {
+    render_page(ctx, recipient, state, CC_PAGES_SHOW_ADDRESSES)
+}
+
+/// [`render_recipient_page`] with the CC address setting passed in, so both
+/// settings are tested.
+fn render_page(
+    ctx: &PageContext<'_>,
+    recipient: &PageRecipient<'_>,
+    state: &PageState<'_>,
+    cc_addresses: bool,
+) -> String {
+    let own_name = match ctx.cc.iter().position(|c| c.name == recipient.name) {
+        Some(index) if recipient.role == RecipientRole::Cc && !cc_addresses => {
+            cc_on_page(&ctx.cc[index], index, false)
+        }
+        _ => recipient.name.to_string(),
+    };
     let body = format!(
         "<header class=\"letterhead\">{logo}<p class=\"company\">{company}</p></header>\n\
 <p class=\"eyebrow\">{kind} &middot; Version {version}</p>\n<h1>{title}</h1>\n\
-<table class=\"meta\"><tr><th>Prepared for</th><td>{name}</td></tr>\
-<tr><th>Client</th><td>{client}</td></tr>\
+<table class=\"meta\"><tr><th>{for_label}</th><td>{name}</td></tr>{signer_row}\
+<tr><th>Client</th><td>{client}</td></tr>{cc_row}\
 <tr><th>Checksum</th><td class=\"mono\">{checksum}</td></tr></table>\n\
 <div class=\"doc\"><object data=\"{href}\" type=\"application/pdf\"><p><a href=\"{href}\">Download the PDF</a></p></object></div>\n\
 <p class=\"download\">{executed}<a class=\"button secondary\" href=\"{href}\">Download the PDF</a>{record}</p>\n\
@@ -416,7 +527,28 @@ pub fn render_recipient_page(
             .logo_src
             .map(|src| format!("<img class=\"logo\" src=\"{}\" alt=\"\">", esc(src)))
             .unwrap_or_default(),
-        name = esc(recipient.name),
+        name = esc(&own_name),
+        for_label = if recipient.role == RecipientRole::Cc {
+            "Copy for"
+        } else {
+            "Prepared for"
+        },
+        signer_row = if recipient.role == RecipientRole::Cc && !ctx.signer.is_empty() {
+            format!("<tr><th>Signer</th><td>{}</td></tr>", esc(ctx.signer))
+        } else {
+            String::new()
+        },
+        cc_row = if ctx.cc.is_empty() {
+            String::new()
+        } else {
+            let listed: Vec<String> = ctx
+                .cc
+                .iter()
+                .enumerate()
+                .map(|(i, c)| cc_on_page(c, i, cc_addresses))
+                .collect();
+            format!("<tr><th>Cc</th><td>{}</td></tr>", esc(&listed.join(", ")))
+        },
         href = esc(ctx.pdf_href),
         executed = match state {
             PageState::Executed {
@@ -478,6 +610,7 @@ pub fn email_subject(company: &str, title: &str, role: RecipientRole) -> String 
     let ask = match role {
         RecipientRole::Signer => "Please review and sign",
         RecipientRole::Collaborator => "Please review",
+        RecipientRole::Cc => "Sent for signature",
     };
     if company.is_empty() {
         format!("{ask}: {title}")
@@ -496,9 +629,16 @@ pub fn render_document_email_text(
     greeting: Option<&str>,
 ) -> String {
     let ask = match recipient.role {
-        RecipientRole::Signer => "Please review the attached document and respond using the link below.",
-        RecipientRole::Collaborator => "The attached document is shared for your review. You can request changes using the link below.",
+        RecipientRole::Signer => "Please review the attached document and respond using the link below.".to_string(),
+        RecipientRole::Collaborator => "The attached document is shared for your review. You can request changes using the link below.".to_string(),
+        RecipientRole::Cc => format!(
+            "The attached document has been sent to {} for signature, and you are copied for your records. There is nothing for you to sign; the link below shows where signing stands, and you will be emailed when it is complete.",
+            if ctx.signer.is_empty() { "the signer" } else { ctx.signer }
+        ),
     };
+    // The operator's greeting is written to the people asked to respond; a CC
+    // gets a plain salutation.
+    let greeting = greeting.filter(|_| recipient.role != RecipientRole::Cc);
     let opening = match greeting {
         Some(greeting) => fill_placeholders(
             greeting,
@@ -512,11 +652,62 @@ pub fn render_document_email_text(
         ),
         None => format!("Hello {},", recipient.name),
     };
+    let cc = if ctx.cc.is_empty() {
+        String::new()
+    } else {
+        let listed: Vec<String> = ctx.cc.iter().map(|c| cc_line(&c.name, &c.email)).collect();
+        format!("Cc: {}\n", listed.join(", "))
+    };
     format!(
-        "{opening}\n\n{ask}\n\n{title} (version {version})\n{url}\n",
+        "{opening}\n\n{ask}\n\n{title} (version {version})\n{cc}{url}\n",
         title = ctx.title,
         version = ctx.version,
     )
+}
+
+/// The end a CC is told about when it is not an execution: the signing
+/// stopped, so nobody waits on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CcClosing {
+    Declined,
+    Withdrawn,
+}
+
+pub fn cc_closing_subject(company: &str, title: &str, closing: CcClosing) -> String {
+    let what = match closing {
+        CcClosing::Declined => "Declined",
+        CcClosing::Withdrawn => "Withdrawn",
+    };
+    if company.is_empty() {
+        format!("{what}: {title}")
+    } else {
+        format!("{what}: {title} for {company}")
+    }
+}
+
+/// The plain-text email a CC gets when the document they were copied on is
+/// declined or withdrawn. `url` is their page, when it is published.
+pub fn render_cc_closing_email_text(
+    name: &str,
+    company: &str,
+    title: &str,
+    version: i64,
+    closing: CcClosing,
+    url: Option<&str>,
+) -> String {
+    let sender = if company.is_empty() {
+        "The sender"
+    } else {
+        company
+    };
+    let what = match closing {
+        CcClosing::Declined => "This document was declined, so it will not be signed.".to_string(),
+        CcClosing::Withdrawn => {
+            format!("{sender} has withdrawn this document, so it will not be signed.")
+        }
+    };
+    let link = url.map(|u| format!("{u}\n")).unwrap_or_default();
+    format!("Hello {name},\n\n{what} Nothing further is needed from you.\n\n{title} (version {version})\n{link}")
 }
 
 /// The confirmation's subject once a document is executed.
@@ -617,6 +808,8 @@ mod tests {
             checksum: "sha256:ab",
             pdf_href: "../v2/document.pdf",
             logo_src: None,
+            signer: "Pat Example",
+            cc: &[],
         }
     }
     const SIGNER: PageRecipient<'static> = PageRecipient {
@@ -983,6 +1176,54 @@ mod tests {
     }
 
     #[test]
+    fn with_addresses_off_no_page_lists_a_cc_address() {
+        let cc = [
+            Copied {
+                name: "Alex Example".into(),
+                email: "alex@cedar.test".into(),
+            },
+            Copied {
+                name: "lee@cedar.test".into(),
+                email: "lee@cedar.test".into(),
+            },
+        ];
+        let ctx = PageContext { cc: &cc, ..ctx() };
+        let lee = PageRecipient {
+            token: "rlee",
+            role: RecipientRole::Cc,
+            name: "lee@cedar.test",
+        };
+        let alex = PageRecipient {
+            token: "ralex",
+            role: RecipientRole::Cc,
+            name: "Alex Example",
+        };
+        let open = PageState::Open { response_url: URL };
+        for (who, page) in [
+            ("signer", render_page(&ctx, &SIGNER, &open, false)),
+            ("collaborator", render_page(&ctx, &COLLAB, &open, false)),
+            ("named CC", render_page(&ctx, &alex, &open, false)),
+            ("nameless CC", render_page(&ctx, &lee, &open, false)),
+        ] {
+            assert!(
+                page.contains("<tr><th>Cc</th><td>Alex Example, CC 2</td></tr>"),
+                "{who}: {page}"
+            );
+            assert!(!page.contains("@cedar.test"), "{who} shows an address");
+        }
+        let lee_page = render_page(&ctx, &lee, &open, false);
+        assert!(lee_page.contains("<tr><th>Copy for</th><td>CC 2</td></tr>"));
+
+        let on = render_page(&ctx, &SIGNER, &open, true);
+        assert!(
+            on.contains(
+                "<tr><th>Cc</th><td>Alex Example &lt;alex@cedar.test&gt;, lee@cedar.test</td></tr>"
+            ),
+            "{on}"
+        );
+    }
+
+    #[test]
     fn one_page_per_recipient() {
         let pages = render_document_pages(&ctx(), &[SIGNER, COLLAB], &PageState::Revising);
         assert_eq!(
@@ -996,6 +1237,18 @@ mod tests {
         assert!(notice(PageState::Superseded { latest: 3 }).contains(
             "This version has been superseded by version 3 and no longer takes responses."
         ));
+        let cc = PageRecipient {
+            token: "rcc",
+            role: RecipientRole::Cc,
+            name: "Alex Example",
+        };
+        let watched = |state| render_recipient_page(&ctx(), &cc, &state);
+        let revising = watched(PageState::Revising);
+        assert!(revising.contains("You will be copied on the new version when it is sent."));
+        assert!(!revising.contains("sent to you"));
+        let superseded = watched(PageState::Superseded { latest: 3 });
+        assert!(superseded.contains("This version has been superseded by version 3."));
+        assert!(!superseded.contains("responses"));
         let requests = [
             RequestedChange {
                 name: "Pat Example".into(),

@@ -820,7 +820,8 @@ which publish, charge and email nothing.
 
 One sign-off closes every email a client receives from Nigel: the invoice
 email, each document email (the request to review or sign, and the signed copy
-that follows), and every payment reminder. It is **Email sign-off** in the web
+that follows, and every email to a [CC](#ccs), including the ones saying it was
+declined or withdrawn), and every payment reminder. It is **Email sign-off** in the web
 UI's Settings → Letterhead, stored as the `email_sign_off` metadata key, with
 the greeting's limits: plain text, at most 2,000 characters, trimmed. It goes
 after the email's last line, with a blank line before it:
@@ -839,8 +840,9 @@ setting. Its only placeholder is `${companyName}`, since one sign-off closes
 every email alike. Any other placeholder, or one opened with `${` and never
 closed, is refused when it is saved; a saved value that fails that check
 refuses an invoice or document send, and a reminder run, before anything goes
-out. A signed-copy email goes without it, since the signature is already
-recorded, and the run warns once a copy has gone. The send previews print the
+out. A signed-copy email, or a CC's email that a document was declined or
+withdrawn, goes without it, since what it reports is already recorded, and a
+warning says so once an email has gone. The send previews print the
 sign-off too.
 
 ### Who the email is from
@@ -2071,6 +2073,9 @@ page; a collaborator can only ask for changes. You can revise it, record a
 response that arrived by email, and countersign it once it is accepted. There is
 no payment in a document, so **Stripe is not needed**.
 
+A send can also **copy** (CC) any number of people. A CC follows the signing but
+takes no part in it; see [CCs](#ccs).
+
 An acceptance is a **simple electronic signature with an audit trail**: the
 signer's typed name, their consent to sign electronically, the time, their IP
 address and browser, bound to the SHA-256 checksum of the exact PDF they were
@@ -2248,8 +2253,10 @@ stand-in, and the PDF at `v<n>/document.pdf`. It is the page a recipient will
 receive, rendered by the code `send` publishes with.
 
 `send` defaults the signer to the client's billing contact; `--signer
-"Name <email>"` names someone else, and `--collaborator "Name <email>"` (repeat
-it) adds collaborators. Each email opens with the saved document greeting;
+"Name <email>"` names someone else, `--collaborator "Name <email>"` (repeat
+it) adds collaborators, and `--cc "Name <email>"` (repeat it) copies someone.
+With no `--cc`, the send copies whoever the last sent version copied, so a
+revised document goes to the same CCs; `--no-cc` copies nobody. Each email opens with the saved document greeting;
 `--message` replaces it for this send and `--no-message` leaves it out (see
 [The email greeting](#the-email-greeting)). It checks the configuration first,
 so a missing key is named before anything is asked, then prints each recipient's
@@ -2258,6 +2265,55 @@ email as it will go out — with `[link created when sent]` for the personal lin
 emails, and is required when stdin is not a terminal. A document can be sent
 once, from `draft`, and not for an archived client.
 
+### CCs
+
+A CC is someone copied on the signing: they see the document and where signing
+stands, and hear when it ends, but cannot accept, decline, comment or request
+changes. CCs are named at send, in the web app's send dialog, with `--cc`, or as
+`cc` in the API, and are stored with the version beside its signer. A version
+copies at most 10 people (`record::MAX_CCS`); more is refused before anything is
+published. A send with none named copies the people the last sent version
+copied, so a revised document carries them over; a carried-over CC who is now
+the signer or a collaborator is left out of the copies, and the send says so.
+The web app's send dialog starts with them listed, from the document itself, and
+refuses to send if the client's contacts could not be loaded.
+
+Each CC gets:
+
+| When | Subject | What it carries |
+|---|---|---|
+| The version is sent, once the send is recorded | `Sent for signature: <title> for <company>` | That it went to the signer for signature, their read-only link and the PDF. The saved greeting is not used: it is written to the people asked to respond. A CC who cannot be emailed is a warning in the send's result, with their link; the send stands |
+| It is executed | `Signed: <title> for <company>` | The confirmation every recipient gets, with the executed copy carrying the **redacted** signing record, as a collaborator's does |
+| It is declined | `Declined: <title> for <company>` | That it will not be signed, and their link. The decline note is not quoted |
+| It is withdrawn | `Withdrawn: <title> for <company>` | The same, saying it was withdrawn |
+
+A change request sends a CC no email; their page shows it.
+
+The **read-only page** has the same letterhead, PDF, downloads and status as the
+signer's, names the signer, and has no form, no buttons and no script, so the
+time of an online change request shows in UTC rather than the reader's zone.
+While the version is open it says who was asked to sign. Once changes are
+requested it says that they were and by whom, **without the request's text**:
+`render::CC_SEES_CHANGE_REQUEST_TEXT` turns the quote on. Revise, supersede,
+withdraw and execution rewrite a CC's page with everyone else's, worded for
+someone who only follows along.
+
+Every page and every sent email lists the CCs, the way an email shows its Cc
+line. Pages list **names only**: a CC given no name shows as `CC <n>`, their
+place in the list, so no CC's address is on a published page. Emails give each
+CC's name and address. `render::CC_PAGES_SHOW_ADDRESSES` set to `true` puts the
+addresses on the pages too. Each CC is
+emailed separately; nobody is put on another person's message, because that
+message carries a personal link.
+
+A CC's **token** is their own, generated at send like a recipient's, and is the
+only thing their page is published under. CCs live in their own table,
+`document_cc_recipients`, never in `document_recipients`, so a CC's token is
+never written to the response manifest and the Worker refuses any response
+posted with it (`403`), and `sync` only fetches responses for the version's
+recipients, so a response stored under a CC's token would never be read. The
+CC's page names neither the signer's nor a collaborator's token.
+
 A send runs these steps in order and reports the one that failed:
 
 1. **load** the document and its latest version;
@@ -2265,10 +2321,15 @@ A send runs these steps in order and reports the one that failed:
 3. **freeze** the recipients for this version;
 4. **publish** the PDF and each page to the public bucket;
 5. **manifest** — write the `open` manifest to the private bucket;
-6. **email** each recipient their own link with the PDF attached;
-7. **record** the version as sent, with the greeting its emails carried.
+6. **email** the signer and each collaborator their own link with the PDF attached;
+7. **record** the version as sent, with the greeting its emails carried;
+8. **cc** — email each CC their read-only link.
 
-A failure anywhere before the last step **rolls back**: the recipients it froze
+CCs are emailed after the record step, so the send never depends on a CC's
+mailbox: a CC email that fails is a warning, not a rollback, and a failure
+before it means no CC was emailed.
+
+A failure anywhere up to the record step **rolls back**: the recipients it froze
 are removed, the manifest is written back as `closed`, and the version stays an
 unsent draft that can be sent again. Anything the rollback could not undo is
 printed. If emails had already gone out, the addresses are listed and their
@@ -2320,7 +2381,7 @@ signed in; `countersign` takes `--title` too. `decline` is terminal.
    `Signed: <title>` when no business name is set), a short plain-text body
    naming who signed, with their page link, and the executed copy attached —
    the one with the full record for the signer, the redacted one for each
-   collaborator. When no executed copy could be made, the signed PDF and the
+   collaborator and each CC. When no executed copy could be made, the signed PDF and the
    signing record are attached as two files instead. It needs `mailgun_api_key`, `mailgun_domain` and `from_email`, and
    nothing from R2 except for the page link, which is left out when R2 is not
    configured.

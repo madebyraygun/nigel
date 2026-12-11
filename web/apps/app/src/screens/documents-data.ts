@@ -112,7 +112,7 @@ export function timelineVersions(detail: DocumentDetail): TimelineVersion[] {
       checksum: version.checksum,
       sentAt: version.sentAt,
       createdAt: version.createdAt,
-      recipients: version.recipients.map((r) => ({
+      recipients: [...version.recipients, ...(version.ccs ?? [])].map((r) => ({
         role: r.role,
         name: r.name,
         email: r.email,
@@ -138,7 +138,16 @@ export function sendRequestFrom(value: RecipientEditorValue): DocumentSendReques
   return {
     signer: trimmed(value.signer),
     collaborators: value.collaborators.map(trimmed),
+    cc: (value.cc ?? []).map(trimmed),
   };
+}
+
+/**
+ * The people the last sent version copied: the send dialog starts with them,
+ * so a revised document copies the same people unless they are removed.
+ */
+export function carriedOverCcs(detail: DocumentDetail): { name: string; email: string }[] {
+  return (latestSentVersion(detail)?.ccs ?? []).map((r) => ({ name: r.name, email: r.email }));
 }
 
 /**
@@ -164,10 +173,11 @@ export function previewRequestFrom(
   value: RecipientEditorValue,
   greeting: string | undefined,
 ): DocumentEmailPreviewRequest {
-  const { signer, collaborators } = sendRequestFrom(value);
+  const { signer, collaborators, cc } = sendRequestFrom(value);
   return {
     ...(usableRecipient(signer) ? { signer } : {}),
     collaborators: collaborators.filter(usableRecipient),
+    cc: (cc ?? []).filter((r) => isRecipientAddress(r.email)),
     ...(greeting === undefined ? {} : { greeting }),
   };
 }
@@ -178,7 +188,9 @@ export function previewRecipientNotes(value: RecipientEditorValue): string[] {
   if (!usableRecipient(value.signer)) {
     notes.push('The signer row is incomplete, so the preview uses the default signer.');
   }
-  const left = value.collaborators.filter((r) => !usableRecipient(r)).length;
+  const left =
+    value.collaborators.filter((r) => !usableRecipient(r)).length +
+    (value.cc ?? []).filter((r) => !isRecipientAddress(r.email.trim())).length;
   if (left > 0) {
     notes.push(
       `The preview leaves out ${left} incomplete ${left === 1 ? 'recipient' : 'recipients'}.`,
@@ -197,6 +209,7 @@ export const DOCUMENT_SEND_STEP_LABELS: Record<DocumentSendStep, string> = {
   manifest: 'Opening the response manifest',
   email: 'Emailing the recipients',
   record: 'Recording the send',
+  cc: 'Emailing the people copied',
 };
 
 /**

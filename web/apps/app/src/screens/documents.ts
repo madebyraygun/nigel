@@ -7,6 +7,7 @@ import '@awesome.me/webawesome/dist/components/option/option.js';
 import '@awesome.me/webawesome/dist/components/textarea/textarea.js';
 import '@nigel/ui';
 import {
+  ccOf,
   confirmDialog,
   defaultRecipients,
   validateRecipients,
@@ -47,6 +48,7 @@ import {
   latestSentVersion,
   previewRequestFrom,
   previewRecipientNotes,
+  carriedOverCcs,
   recipientContacts,
   sendRequestFrom,
   timelineVersions,
@@ -69,6 +71,7 @@ const SIGNER_TITLE_LIMIT = 200;
 const BLANK_RECIPIENTS: RecipientEditorValue = {
   signer: { name: '', email: '' },
   collaborators: [],
+  cc: [],
 };
 
 const KIND_COLUMNS: ManagerColumn[] = [{ key: 'name', label: 'Kind' }];
@@ -299,6 +302,8 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
   @state() private sendFailure: SendFailureView | null = null;
   @state() private sendLinks: RecipientLink[] = [];
   @state() private sendCautions: string[] = [];
+  /** Something the send dialog needs could not be loaded; sending is refused until it is. */
+  @state() private sendLoadError = '';
   @state() private recipients: RecipientEditorValue = BLANK_RECIPIENTS;
   @state() private contacts: RecipientContactOption[] = [];
 
@@ -897,8 +902,13 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
     this.sendWarnings = [];
     this.sendLinks = [];
     this.sendCautions = [];
+    this.sendLoadError = '';
     this.contacts = [];
-    this.recipients = BLANK_RECIPIENTS;
+    // The CCs come from the document itself, so they are listed whether or
+    // not the client's contacts load.
+    const carried = carriedOverCcs(detail);
+    const initial: RecipientEditorValue = { ...BLANK_RECIPIENTS, cc: carried };
+    this.recipients = initial;
     void this.loadPreview();
     void this.emailDraft.open();
 
@@ -906,20 +916,20 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
       const client = await this.client.getClient(detail.clientId);
       if (!this.sendOpen || this.detail?.id !== detail.id) return;
       this.contacts = recipientContacts(client);
-      if (this.recipients === BLANK_RECIPIENTS) {
-        this.recipients = defaultRecipients(this.contacts);
+      if (this.recipients === initial) {
+        this.recipients = defaultRecipients(this.contacts, carried);
         this.emailDraft.schedule();
       }
     } catch (error) {
+      if (!this.sendOpen || this.detail?.id !== detail.id) return;
       const reason = error instanceof ApiError ? ` ${error.message}` : '';
-      this.sendCautions = [
-        `Could not load ${detail.clientName}’s contacts, so no recipient is filled in.${reason}`,
-      ];
+      this.sendLoadError = `Could not load ${detail.clientName}’s contacts, so this document cannot be sent until they load. Close and try again.${reason}`;
     }
   };
 
   private handleRecipients = (event: Event): void => {
-    this.recipients = (event as CustomEvent<NcRecipientsChangeDetail>).detail.value;
+    const value = (event as CustomEvent<NcRecipientsChangeDetail>).detail.value;
+    this.recipients = { ...value, cc: ccOf(value) };
     this.emailDraft.schedule();
   };
 
@@ -930,7 +940,7 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
   private handleSend = async (): Promise<void> => {
     const detail = this.detail;
     if (!detail || this.sendPhase === 'sending') return;
-    if (hasRecipientErrors(validateRecipients(this.recipients))) return;
+    if (this.sendLoadError || hasRecipientErrors(validateRecipients(this.recipients))) return;
 
     this.sendPhase = 'sending';
     this.sendWarnings = [];
@@ -1485,7 +1495,9 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
     if (!this.sendOpen) return nothing;
 
     const errors = validateRecipients(this.recipients);
-    const blocked = hasRecipientErrors(errors) ? 'Fix the recipients below before sending.' : '';
+    const blocked =
+      this.sendLoadError ||
+      (hasRecipientErrors(errors) ? 'Fix the recipients below before sending.' : '');
 
     return html`
       <wc-send-dialog
@@ -1493,7 +1505,7 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
         mode="document"
         .documentTitle=${detail.title}
         .responseForm=${this.documentsStatus?.responseForm ?? false}
-        .recipientCount=${1 + this.recipients.collaborators.length}
+        .recipientCount=${1 + this.recipients.collaborators.length + ccOf(this.recipients).length}
         .previewHtml=${this.previewHtml}
         .previewError=${this.previewError}
         .previewLoading=${this.previewLoading}

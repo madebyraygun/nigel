@@ -118,6 +118,7 @@ const STEP_HEADLINES: Record<DocumentSendStep, (service: string) => string> = {
   email: (service) =>
     `The pages were published, but ${service || 'the mail gateway'} would not send every email.`,
   record: () => 'The send could not be recorded.',
+  cc: () => 'The send is recorded, but the people copied could not all be emailed.',
 };
 
 /**

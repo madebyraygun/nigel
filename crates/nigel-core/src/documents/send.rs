@@ -7,11 +7,11 @@ use serde::{Serialize, Serializer};
 
 use super::guards::{ensure_allowed, ensure_client_active_for_documents, Action};
 use super::lifecycle::supersede_earlier_versions;
-use super::model::{gen_document_token, DocumentStatus, NewRecipient, RecipientRole};
+use super::model::{gen_document_token, DocumentStatus, NewRecipient, Recipient, RecipientRole};
 use super::record::{freeze_recipients, mark_sent, unfreeze, validate_recipient_set};
 use super::render::{
     attachment_name, email_subject, relative_pdf_href, render_document_email_text,
-    render_document_pages, PageContext, PageRecipient, PageState,
+    render_document_pages, Copied, PageContext, PageRecipient, PageState,
 };
 use super::store::{get_document, latest_version, read_version_pdf};
 use super::wire::{manifest_for, Manifest, ManifestState};
@@ -37,7 +37,8 @@ pub struct PreviewFiles {
 }
 
 /// The pages a preview stands in for: the client's billing contact as the
-/// signer, and a placeholder collaborator so both page shapes are visible.
+/// signer, and a placeholder collaborator and CC so every page shape is
+/// visible.
 pub fn preview_recipients(
     conn: &Connection,
     client_id: i64,
@@ -55,6 +56,7 @@ pub fn preview_recipients(
             RecipientRole::Collaborator,
             "Collaborator".into(),
         ),
+        ("cc".into(), RecipientRole::Cc, "CC".into()),
     ]
 }
 
@@ -72,6 +74,11 @@ pub fn write_preview(
     let client = get_client(conn, document.client_id)?;
     let href = relative_pdf_href(version.number);
     let logo = page_logo_src(conn, None);
+    let stand_ins = preview_recipients(conn, document.client_id);
+    let cc = vec![Copied {
+        name: "CC".into(),
+        email: "cc@example.test".into(),
+    }];
     let ctx = PageContext {
         company,
         client_name: &client.name,
@@ -82,8 +89,9 @@ pub fn write_preview(
         checksum: &version.checksum,
         pdf_href: &href,
         logo_src: logo.as_deref(),
+        signer: &stand_ins[0].2,
+        cc: &cc,
     };
-    let stand_ins = preview_recipients(conn, document.client_id);
     let recipients: Vec<PageRecipient<'_>> = stand_ins
         .iter()
         .map(|(label, role, name)| PageRecipient {
@@ -124,10 +132,13 @@ pub enum DocumentSendStep {
     Manifest,
     Email,
     Record,
+    /// Emailing the people copied, once the send is recorded. A CC who cannot
+    /// be emailed is a warning, never a failure of the send.
+    Cc,
 }
 
 impl DocumentSendStep {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Config,
         Self::Load,
         Self::Render,
@@ -136,6 +147,7 @@ impl DocumentSendStep {
         Self::Manifest,
         Self::Email,
         Self::Record,
+        Self::Cc,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -148,6 +160,7 @@ impl DocumentSendStep {
             Self::Manifest => "manifest",
             Self::Email => "email",
             Self::Record => "record",
+            Self::Cc => "cc",
         }
     }
 }
@@ -261,10 +274,9 @@ pub fn preview_document_email(
 
     let set: Vec<NewRecipient> = recipients.iter().map(trimmed).collect();
     validate_recipient_set(&set)?;
-    let ordered = set
-        .iter()
-        .filter(|r| r.role == RecipientRole::Signer)
-        .chain(set.iter().filter(|r| r.role != RecipientRole::Signer));
+    let ordered = in_send_order(&set, |r| r.role);
+    let cc = cc_lines(&set, |r| r);
+    let signer = signer_name(&set, |r| r);
 
     let href = relative_pdf_href(version.number);
     let page_ctx = PageContext {
@@ -277,8 +289,11 @@ pub fn preview_document_email(
         checksum: &version.checksum,
         pdf_href: &href,
         logo_src: None,
+        signer,
+        cc: &cc,
     };
     let emails = ordered
+        .into_iter()
         .map(|r| {
             let recipient = PageRecipient {
                 token: "",
@@ -289,6 +304,7 @@ pub fn preview_document_email(
                 role: match r.role {
                     RecipientRole::Signer => PreviewRole::Signer,
                     RecipientRole::Collaborator => PreviewRole::Collaborator,
+                    RecipientRole::Cc => PreviewRole::Cc,
                 },
                 to: format_address(Some(&r.name), &r.email),
                 cc: Vec::new(),
@@ -310,6 +326,60 @@ pub fn preview_document_email(
         emails,
         link_placeholders: vec![PREVIEW_LINK_PLACEHOLDER.into()],
     })
+}
+
+/// The signer first, then collaborators, then CCs: the order a send freezes,
+/// publishes and emails in, so a CC is told the document went out only after
+/// the signer has it.
+fn in_send_order<T>(set: &[T], role: impl Fn(&T) -> RecipientRole) -> Vec<&T> {
+    let mut ordered: Vec<&T> = set.iter().collect();
+    ordered.sort_by_key(|r| match role(r) {
+        RecipientRole::Signer => 0,
+        RecipientRole::Collaborator => 1,
+        RecipientRole::Cc => 2,
+    });
+    ordered
+}
+
+/// Each CC in `set` as a page and an email list it.
+fn cc_lines<T>(set: &[T], recipient: impl Fn(&T) -> &NewRecipient) -> Vec<Copied> {
+    set.iter()
+        .map(&recipient)
+        .filter(|r| r.role == RecipientRole::Cc)
+        .map(|r| Copied {
+            name: r.name.clone(),
+            email: r.email.clone(),
+        })
+        .collect()
+}
+
+fn signer_name<T>(set: &[T], recipient: impl Fn(&T) -> &NewRecipient) -> &str {
+    set.iter()
+        .map(recipient)
+        .find(|r| r.role == RecipientRole::Signer)
+        .map_or("", |r| r.name.as_str())
+}
+
+/// `named` with the CCs carried over from the last sent version appended,
+/// leaving out any whose address the send already names: the operator named
+/// nobody twice, so it is not refused. Each one left out comes back as a note.
+pub fn with_carried_ccs(
+    mut named: Vec<NewRecipient>,
+    carried: Vec<NewRecipient>,
+) -> (Vec<NewRecipient>, Vec<String>) {
+    let mut notes = Vec::new();
+    for cc in carried {
+        let key = cc.email.trim().to_lowercase();
+        match named.iter().find(|r| r.email.trim().to_lowercase() == key) {
+            Some(already) => notes.push(format!(
+                "{} was copied on the last version and is the {} on this one, so is not copied as well.",
+                format_address(Some(&cc.name), &cc.email),
+                already.role.as_str()
+            )),
+            None => named.push(cc),
+        }
+    }
+    (named, notes)
 }
 
 /// A recipient as a send records it: name and address trimmed.
@@ -384,8 +454,8 @@ impl Trace {
     }
 }
 
-/// Send a document's latest version to one signer and any collaborators,
-/// reporting what each step did. Any failure before the send is recorded is
+/// Send a document's latest version to one signer, any collaborators and any
+/// CCs, reporting what each step did. Any failure before the send is recorded is
 /// rolled back.
 #[allow(clippy::result_large_err)]
 pub fn send_document_traced<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
@@ -481,6 +551,8 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
         .iter()
         .map(|r| (trimmed(r), gen_document_token()))
         .collect();
+    let cc = cc_lines(&set, |(r, _)| r);
+    let signer = signer_name(&set, |(r, _)| r);
     let href = relative_pdf_href(version.number);
     let logo = page_logo_src(conn, Some(publisher.public_base()));
     let page_ctx = PageContext {
@@ -493,6 +565,8 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
         checksum: &version.checksum,
         pdf_href: &href,
         logo_src: logo.as_deref(),
+        signer,
+        cc: &cc,
     };
     let page_recipients: Vec<PageRecipient<'_>> = set
         .iter()
@@ -543,6 +617,8 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
     }
     trace.done(Step::Publish);
 
+    // `manifest_for` leaves the CCs out: their tokens are never ones the
+    // Worker takes a response on.
     let manifest = manifest_for(&version, &frozen, ManifestState::Open);
     source
         .put_manifest(&document.token, &manifest)
@@ -550,7 +626,7 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
     trace.open_manifest = Some((document.token.clone(), manifest));
     trace.done(Step::Manifest);
 
-    for (r, link) in frozen.iter().zip(&links) {
+    let send_one = |r: &Recipient, url: &str| {
         let recipient = PageRecipient {
             token: &r.token,
             role: r.role,
@@ -559,22 +635,30 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
         let to = format_address(Some(&r.name), &r.email);
         let subject = email_subject(ctx.company, &document.title, r.role);
         let text = append_sign_off(
-            render_document_email_text(&page_ctx, &recipient, &link.url, ctx.greeting),
+            render_document_email_text(&page_ctx, &recipient, url, ctx.greeting),
             sign_off.as_deref(),
         );
-        mailer
-            .send(&OutgoingMail {
-                to: &to,
-                cc: &[],
-                subject: &subject,
-                text: &text,
-                attachments: &[Attachment {
-                    filename: &filename,
-                    content_type: "application/pdf",
-                    bytes: &pdf,
-                }],
-            })
-            .map_err(|e| (Step::Email, e))?;
+        mailer.send(&OutgoingMail {
+            to: &to,
+            cc: &[],
+            subject: &subject,
+            text: &text,
+            attachments: &[Attachment {
+                filename: &filename,
+                content_type: "application/pdf",
+                bytes: &pdf,
+            }],
+        })
+    };
+    // The people who respond are emailed before the send is recorded, and a
+    // failure rolls it back. CCs follow the record, so the signer's send never
+    // depends on a CC's mailbox; a CC that cannot be emailed is a warning.
+    let (copied, responding): (Vec<_>, Vec<_>) = frozen
+        .iter()
+        .zip(&links)
+        .partition(|(r, _)| r.role == RecipientRole::Cc);
+    for (r, link) in responding {
+        send_one(r, &link.url).map_err(|e| (Step::Email, e))?;
         trace.emailed.push(r.email.clone());
     }
     trace.done(Step::Email);
@@ -583,8 +667,25 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
         .map_err(|e| (Step::Record, e))?;
     trace.done(Step::Record);
 
-    let warnings =
-        supersede_earlier_versions(conn, &document, version.number, ctx.company, publisher);
+    let mut warnings = Vec::new();
+    for (r, link) in copied {
+        if let Err(e) = send_one(r, &link.url) {
+            warnings.push(format!(
+                "Warning: the document is sent, but {} could not be emailed their copy ({e}). Send them their link yourself: {}",
+                format_address(Some(&r.name), &r.email),
+                link.url
+            ));
+        }
+    }
+    trace.done(Step::Cc);
+
+    warnings.extend(supersede_earlier_versions(
+        conn,
+        &document,
+        version.number,
+        ctx.company,
+        publisher,
+    ));
     Ok(DocumentSendOutcome {
         version: version.number,
         links,
@@ -850,9 +951,11 @@ mod tests {
         );
         let out = tempfile::tempdir().unwrap();
         let files = write_preview(&conn, dir.path(), id, "", None, out.path()).unwrap();
-        assert_eq!(files.pages.len(), 2);
+        assert_eq!(files.pages.len(), 3);
         let signer = std::fs::read_to_string(&files.pages[0]).unwrap();
         assert!(signer.contains("../v1/document.pdf") && !signer.contains("<form"));
+        let cc = std::fs::read_to_string(&files.pages[2]).unwrap();
+        assert!(cc.contains("Copy for") && !cc.contains("<form"));
         assert!(files.pdf.ends_with("document-1/v1/document.pdf"));
         assert!(files.pdf.exists());
     }

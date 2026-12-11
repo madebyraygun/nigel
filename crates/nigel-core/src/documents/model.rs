@@ -54,6 +54,10 @@ impl DocumentStatus {
 pub enum RecipientRole {
     Signer,
     Collaborator,
+    /// Copied on the signing: follows it on a read-only page and is emailed
+    /// at each turn, but never responds. Stored in `document_cc_recipients`,
+    /// never in `document_recipients`, so no manifest or sync carries one.
+    Cc,
 }
 
 impl RecipientRole {
@@ -61,13 +65,21 @@ impl RecipientRole {
         match self {
             RecipientRole::Signer => "signer",
             RecipientRole::Collaborator => "collaborator",
+            RecipientRole::Cc => "cc",
         }
+    }
+
+    /// Whether this role may answer the document online or be named in its
+    /// response manifest.
+    pub fn responds(self) -> bool {
+        !matches!(self, RecipientRole::Cc)
     }
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "signer" => Some(RecipientRole::Signer),
             "collaborator" => Some(RecipientRole::Collaborator),
+            "cc" => Some(RecipientRole::Cc),
             _ => None,
         }
     }
@@ -232,6 +244,8 @@ pub struct VersionRecord {
     #[serde(flatten)]
     pub version: DocumentVersion,
     pub recipients: Vec<Recipient>,
+    /// The people the version was copied to, each with a read-only page.
+    pub ccs: Vec<Recipient>,
     pub signatures: Vec<Signature>,
     pub change_requests: Vec<ChangeRequest>,
 }
@@ -267,12 +281,12 @@ pub struct NewRecipient {
 }
 
 impl NewRecipient {
-    /// Trims both parts. A collaborator with no name is named by their address;
-    /// a signer is left unnamed, which `validate_recipient` refuses.
+    /// Trims both parts. A collaborator or CC with no name is named by their
+    /// address; a signer is left unnamed, which `validate_recipient` refuses.
     pub fn new(role: RecipientRole, name: &str, email: &str) -> Self {
         let email = email.trim().to_string();
         let name = match (name.trim(), role) {
-            ("", RecipientRole::Collaborator) => email.clone(),
+            ("", RecipientRole::Collaborator | RecipientRole::Cc) => email.clone(),
             (name, _) => name.to_string(),
         };
         NewRecipient { role, name, email }
@@ -347,6 +361,7 @@ pub fn validate_recipient(r: &NewRecipient) -> Result<()> {
             RecipientRole::Collaborator => {
                 NigelError::Invalid(format!("The collaborator {email} needs a name."))
             }
+            RecipientRole::Cc => NigelError::Invalid(format!("The CC {email} needs a name.")),
         });
     }
     Ok(())

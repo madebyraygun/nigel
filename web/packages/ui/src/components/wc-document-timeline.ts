@@ -2,7 +2,7 @@ import { LitElement, html, css, nothing } from "lit";
 import { customElement, property } from "lit/decorators.js";
 
 export interface TimelineRecipient {
-  role: "signer" | "collaborator";
+  role: "signer" | "collaborator" | "cc";
   name: string;
   email: string;
 }

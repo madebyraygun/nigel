@@ -6,6 +6,7 @@ import {
   documentListParams,
   documentSendStepViews,
   documentTableRows,
+  carriedOverCcs,
   latestSentVersion,
   recipientContacts,
   previewRequestFrom,
@@ -225,10 +226,12 @@ describe('sendRequestFrom', () => {
       sendRequestFrom({
         signer: { name: ' Pat Example ', email: ' pat@cedar.test ' },
         collaborators: [{ name: ' Sam Example', email: 'sam@cedar.test ' }],
+        cc: [{ name: ' Alex Example ', email: ' alex@cedar.test' }],
       }),
     ).toEqual({
       signer: { name: 'Pat Example', email: 'pat@cedar.test' },
       collaborators: [{ name: 'Sam Example', email: 'sam@cedar.test' }],
+      cc: [{ name: 'Alex Example', email: 'alex@cedar.test' }],
     });
   });
 });
@@ -270,7 +273,7 @@ describe('documentSendStepViews', () => {
       details: { step: 'email', completed: ['config', 'load', 'render', 'freeze', 'publish', 'manifest'] },
     });
     const states = documentSendStepViews({ running: false, error }).map((v) => v.state);
-    expect(states).toEqual(['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'failed', 'pending']);
+    expect(states).toEqual(['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'failed', 'pending', 'pending']);
   });
 });
 
@@ -289,6 +292,26 @@ describe('latestSentVersion', () => {
   });
 });
 
+describe('carriedOverCcs', () => {
+  it('takes the CCs of the latest sent version, not of a newer draft', () => {
+    const alex = {
+      id: 1,
+      versionId: 1,
+      role: 'cc' as const,
+      name: 'Alex Example',
+      email: 'alex@cedar.test',
+      position: 0,
+      pageUrl: null,
+    };
+    const d = detail([
+      version({ id: 1, number: 1, sentAt: '2026-10-02T09:00:00Z', ccs: [alex] }),
+      version({ id: 2, number: 2, sentAt: null, ccs: [] }),
+    ]);
+    expect(carriedOverCcs(d)).toEqual([{ name: 'Alex Example', email: 'alex@cedar.test' }]);
+    expect(carriedOverCcs(detail([version({})]))).toEqual([]);
+  });
+});
+
 describe('previewRequestFrom', () => {
   it('sends the recipients that are ready and the greeting', () => {
     expect(
@@ -299,20 +322,28 @@ describe('previewRequestFrom', () => {
             { name: 'Sam Example', email: 'sam@cedar.test' },
             { name: 'Half typed', email: 'half@' },
           ],
+          cc: [
+            { name: 'Alex Example', email: 'alex@cedar.test' },
+            { name: '', email: 'lee@' },
+          ],
         },
         '',
       ),
     ).toEqual({
       signer: { name: 'Pat Example', email: 'pat@cedar.test' },
       collaborators: [{ name: 'Sam Example', email: 'sam@cedar.test' }],
+      cc: [{ name: 'Alex Example', email: 'alex@cedar.test' }],
       greeting: '',
     });
   });
 
   it('leaves out a signer still being typed, and a greeting nobody has set', () => {
     expect(
-      previewRequestFrom({ signer: { name: '', email: 'pat@cedar.test' }, collaborators: [] }, undefined),
-    ).toEqual({ collaborators: [] });
+      previewRequestFrom(
+        { signer: { name: '', email: 'pat@cedar.test' }, collaborators: [], cc: [] },
+        undefined,
+      ),
+    ).toEqual({ collaborators: [], cc: [] });
   });
 });
 
@@ -332,6 +363,7 @@ describe('previewRecipientNotes', () => {
       previewRecipientNotes({
         signer: { name: 'Pat Example', email: 'pat@initech.test' },
         collaborators: [{ name: 'Sam Example', email: 'sam@initech.test' }],
+        cc: [],
       }),
     ).toEqual([]);
   });
@@ -344,6 +376,7 @@ describe('previewRecipientNotes', () => {
           { name: 'Sam Example', email: 'sam@initech.test' },
           { name: 'Half typed', email: 'half@' },
         ],
+        cc: [],
       }),
     ).toEqual([
       'The signer row is incomplete, so the preview uses the default signer.',
@@ -359,6 +392,7 @@ describe('previewRecipientNotes', () => {
           { name: '', email: '' },
           { name: 'Half typed', email: 'half@acme' },
         ],
+        cc: [],
       }),
     ).toEqual(['The preview leaves out 2 incomplete recipients.']);
   });

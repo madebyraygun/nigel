@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import './wc-recipient-editor.js';
 import {
   defaultRecipients,
+  MAX_CCS,
   validateRecipients,
   type NcRecipientsChangeDetail,
   type RecipientContactOption,
@@ -21,6 +22,7 @@ const CONTACTS: RecipientContactOption[] = [
 const SIGNED: RecipientEditorValue = {
   signer: { name: 'Pat Example', email: 'pat@cedar.test' },
   collaborators: [{ name: 'Sam Example', email: 'sam@cedar.test' }],
+  cc: [],
 };
 
 async function mount(props: Partial<WcRecipientEditor> = {}): Promise<WcRecipientEditor> {
@@ -53,6 +55,7 @@ describe('defaultRecipients', () => {
     expect(defaultRecipients(CONTACTS)).toEqual({
       signer: { name: 'Pat Example', email: 'pat@cedar.test' },
       collaborators: [],
+      cc: [],
     });
   });
 
@@ -60,7 +63,13 @@ describe('defaultRecipients', () => {
     expect(defaultRecipients([])).toEqual({
       signer: { name: '', email: '' },
       collaborators: [],
+      cc: [],
     });
+  });
+
+  it('starts with the CCs it is given, carried over from the last send', () => {
+    const cc = [{ name: 'Alex Example', email: 'alex@cedar.test' }];
+    expect(defaultRecipients(CONTACTS, cc).cc).toEqual(cc);
   });
 });
 
@@ -85,6 +94,26 @@ describe('validateRecipients', () => {
       collaborators: [...SIGNED.collaborators, { name: 'Legal', email: 'legal.cedar.test' }],
     });
     expect(Object.keys(errors.collaborators ?? {})).toEqual(['1']);
+  });
+
+  it('refuses a CC address with no @, and a CC repeating the signer', () => {
+    expect(
+      Object.keys(
+        validateRecipients({ ...SIGNED, cc: [{ name: 'Alex', email: 'alex.cedar.test' }] }).cc ?? {},
+      ),
+    ).toEqual(['0']);
+    expect(
+      validateRecipients({ ...SIGNED, cc: [{ name: 'Pat', email: 'pat@cedar.test' }] }).duplicate,
+    ).toBeTruthy();
+  });
+
+  it('refuses more CCs than one send can copy', () => {
+    const many = Array.from({ length: MAX_CCS + 1 }, (_, i) => ({
+      name: `CC ${i}`,
+      email: `cc${i}@cedar.test`,
+    }));
+    expect(validateRecipients({ ...SIGNED, cc: many }).ccLimit).toBeTruthy();
+    expect(validateRecipients({ ...SIGNED, cc: many.slice(0, MAX_CCS) }).ccLimit).toBeUndefined();
   });
 
   it('refuses the same address twice, ignoring case', () => {
@@ -133,6 +162,20 @@ describe('wc-recipient-editor', () => {
     const el = await mount();
     const next = await emitted(el, () => all(el, '[data-remove-collaborator]')[0].click());
     expect(next).toEqual({ ...SIGNED, collaborators: [] });
+  });
+
+  it('adds, edits and removes a CC', async () => {
+    const el = await mount();
+    expect(all(el, '[data-cc]')).toHaveLength(0);
+    const added = await emitted(el, () => all(el, '[data-add-cc]')[0].click());
+    expect(added).toEqual({ ...SIGNED, cc: [{ name: '', email: '' }] });
+
+    const withCc = await mount({
+      value: { ...SIGNED, cc: [{ name: 'Alex Example', email: 'alex@cedar.test' }] },
+    });
+    expect(all(withCc, '[data-cc]')).toHaveLength(1);
+    const removed = await emitted(withCc, () => all(withCc, '[data-remove-cc]')[0].click());
+    expect(removed).toEqual({ ...SIGNED, cc: [] });
   });
 
   it('never offers a control to remove the signer', async () => {
@@ -189,3 +232,25 @@ describe('wc-recipient-editor', () => {
 describePreviewA11y(preview);
 
 describeControlsAdoption(WcRecipientEditor);
+
+describe('a value built without cc', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  const legacy = {
+    signer: { name: 'Pat Example', email: 'pat@cedar.test' },
+    collaborators: [],
+  } as unknown as RecipientEditorValue;
+
+  it('validates as copying nobody', () => {
+    expect(validateRecipients(legacy)).toEqual({});
+  });
+
+  it('renders with no CC rows and adds one', async () => {
+    const el = await mount({ value: legacy });
+    expect(all(el, '[data-cc]')).toHaveLength(0);
+    const next = await emitted(el, () => all(el, '[data-add-cc]')[0].click());
+    expect(next?.cc).toEqual([{ name: '', email: '' }]);
+  });
+});

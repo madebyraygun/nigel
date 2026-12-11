@@ -12,6 +12,8 @@ export interface RecipientValue {
 export interface RecipientEditorValue {
   signer: RecipientValue;
   collaborators: RecipientValue[];
+  /** People copied on the signing: a read-only link and every update, no response. */
+  cc: RecipientValue[];
 }
 
 export interface RecipientContactOption {
@@ -25,8 +27,23 @@ export interface RecipientErrors {
   signerEmail?: string;
   /** Keyed by collaborator index, so a refusal lands beside its row. */
   collaborators?: Record<number, string>;
+  /** Keyed by CC index. */
+  cc?: Record<number, string>;
+  /** More CCs than one send can copy. */
+  ccLimit?: string;
   duplicate?: string;
 }
+
+/**
+ * The CCs of a value, empty when a caller built the value without them, so
+ * an older caller or fixture renders as copying nobody instead of throwing.
+ */
+export function ccOf(value: Pick<RecipientEditorValue, 'cc'>): RecipientValue[] {
+  return Array.isArray(value.cc) ? value.cc : [];
+}
+
+/** The most people one send can copy; the server refuses more. */
+export const MAX_CCS = 10;
 
 export interface NcRecipientsChangeDetail {
   value: RecipientEditorValue;
@@ -34,12 +51,19 @@ export interface NcRecipientsChangeDetail {
 
 const BLANK: RecipientValue = { name: '', email: '' };
 
-/** The billing contact as signer, and nobody else. */
-export function defaultRecipients(contacts: RecipientContactOption[]): RecipientEditorValue {
+/**
+ * The billing contact as signer, and `cc` — the people the last sent version
+ * copied, so a revised document copies them again unless they are removed.
+ */
+export function defaultRecipients(
+  contacts: RecipientContactOption[],
+  cc: RecipientValue[] = [],
+): RecipientEditorValue {
   const billing = contacts.find((contact) => contact.isBilling);
   return {
     signer: billing ? { name: billing.name ?? '', email: billing.email } : { ...BLANK },
     collaborators: [],
+    cc: cc.map((r) => ({ name: r.name, email: r.email })),
   };
 }
 
@@ -60,15 +84,24 @@ export function validateRecipients(value: RecipientEditorValue): RecipientErrors
   const signerEmail = emailProblem(value.signer.email);
   if (signerEmail) errors.signerEmail = signerEmail;
 
-  const collaborators: Record<number, string> = {};
-  value.collaborators.forEach((collaborator, index) => {
-    const problem = emailProblem(collaborator.email);
-    if (problem) collaborators[index] = problem;
-  });
+  const problems = (list: RecipientValue[]): Record<number, string> => {
+    const found: Record<number, string> = {};
+    list.forEach((recipient, index) => {
+      const problem = emailProblem(recipient.email);
+      if (problem) found[index] = problem;
+    });
+    return found;
+  };
+  const collaborators = problems(value.collaborators);
   if (Object.keys(collaborators).length > 0) errors.collaborators = collaborators;
+  const cc = problems(ccOf(value));
+  if (Object.keys(cc).length > 0) errors.cc = cc;
+  if (ccOf(value).length > MAX_CCS) {
+    errors.ccLimit = `A document can copy at most ${MAX_CCS} people; remove ${ccOf(value).length - MAX_CCS}.`;
+  }
 
   const seen = new Set<string>();
-  for (const recipient of [value.signer, ...value.collaborators]) {
+  for (const recipient of [value.signer, ...value.collaborators, ...ccOf(value)]) {
     const key = recipient.email.trim().toLowerCase();
     if (key === '') continue;
     if (seen.has(key)) {
@@ -82,8 +115,9 @@ export function validateRecipients(value: RecipientEditorValue): RecipientErrors
 }
 
 /**
- * Who a document is sent to: exactly one signer, never removable, and any
- * number of collaborators, typed in or picked from the client's contacts.
+ * Who a document is sent to: exactly one signer, never removable, any number
+ * of collaborators, typed in or picked from the client's contacts, and any
+ * number of CCs, who follow the signing on a read-only page.
  *
  * Controlled, like the other form components: it renders `value` and emits
  * the whole value on every edit.
@@ -153,7 +187,7 @@ export class WcRecipientEditor extends LitElement {
   ];
 
   @property({ attribute: false })
-  value: RecipientEditorValue = { signer: { name: '', email: '' }, collaborators: [] };
+  value: RecipientEditorValue = { signer: { name: '', email: '' }, collaborators: [], cc: [] };
 
   @property({ attribute: false })
   contacts: RecipientContactOption[] = [];
@@ -167,7 +201,7 @@ export class WcRecipientEditor extends LitElement {
   private emit(next: Partial<RecipientEditorValue>): void {
     this.dispatchEvent(
       new CustomEvent<NcRecipientsChangeDetail>('nc-recipients-change', {
-        detail: { value: { ...this.value, ...next } },
+        detail: { value: { ...this.value, cc: ccOf(this.value), ...next } },
         bubbles: true,
         composed: true,
       }),
@@ -213,9 +247,30 @@ export class WcRecipientEditor extends LitElement {
     };
   }
 
+  private handleCc(index: number, field: keyof RecipientValue) {
+    return (event: Event) => {
+      const input = event.target as HTMLInputElement;
+      this.emit({
+        cc: ccOf(this.value).map((cc, i) => (i === index ? { ...cc, [field]: input.value } : cc)),
+      });
+    };
+  }
+
+  private addCc = (): void => {
+    this.emit({ cc: [...ccOf(this.value), { ...BLANK }] });
+  };
+
+  private removeCc(index: number) {
+    return (): void => {
+      this.emit({ cc: ccOf(this.value).filter((_, i) => i !== index) });
+    };
+  }
+
   private unlistedContacts(): RecipientContactOption[] {
     const listed = new Set(
-      [this.value.signer, ...this.value.collaborators].map((r) => r.email.trim().toLowerCase()),
+      [this.value.signer, ...this.value.collaborators, ...ccOf(this.value)].map((r) =>
+        r.email.trim().toLowerCase(),
+      ),
     );
     return this.contacts.filter((contact) => !listed.has(contact.email.trim().toLowerCase()));
   }
@@ -262,8 +317,46 @@ export class WcRecipientEditor extends LitElement {
     `;
   }
 
+  private renderCc(cc: RecipientValue, index: number) {
+    const label = cc.name.trim() || cc.email.trim() || `CC ${index + 1}`;
+    return html`
+      <div class="row" data-cc=${index}>
+        <wa-input
+          data-cc-name
+          label=${`CC ${index + 1} name`}
+          autocomplete="off"
+          spellcheck="false"
+          value=${cc.name}
+          ?disabled=${this.disabled}
+          @input=${this.handleCc(index, 'name')}
+        ></wa-input>
+        <wa-input
+          data-cc-email
+          label=${`CC ${index + 1} email`}
+          type="email"
+          autocomplete="off"
+          spellcheck="false"
+          value=${cc.email}
+          ?disabled=${this.disabled}
+          @input=${this.handleCc(index, 'email')}
+        ></wa-input>
+        <wa-button
+          data-remove-cc
+          size="s"
+          appearance="plain"
+          variant="danger"
+          ?disabled=${this.disabled}
+          @click=${this.removeCc(index)}
+          >Remove<span class="sr-only"> ${label}</span></wa-button
+        >
+      </div>
+      ${this.renderError(this.errors.cc?.[index])}
+    `;
+  }
+
   render() {
     const { signer, collaborators } = this.value;
+    const cc = ccOf(this.value);
     const unlisted = this.unlistedContacts();
 
     return html`
@@ -329,6 +422,28 @@ export class WcRecipientEditor extends LitElement {
               `,
             )}
           </div>
+        </fieldset>
+
+        <fieldset data-ccs>
+          <legend>CC</legend>
+          ${cc.length === 0
+            ? html`<p class="hint">
+                Nobody copied. A CC sees the document and where signing stands, and is emailed
+                when it is signed, declined or withdrawn, but cannot respond.
+              </p>`
+            : nothing}
+          ${cc.map((copied, index) => this.renderCc(copied, index))}
+          <div class="actions">
+            <wa-button
+              data-add-cc
+              size="s"
+              appearance="outlined"
+              ?disabled=${this.disabled || cc.length >= MAX_CCS}
+              @click=${this.addCc}
+              >Add CC</wa-button
+            >
+          </div>
+          ${this.renderError(this.errors.ccLimit)}
         </fieldset>
 
         ${this.renderError(this.errors.duplicate)}
