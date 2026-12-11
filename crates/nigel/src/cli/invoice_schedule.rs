@@ -382,6 +382,15 @@ pub fn run(today: &str) -> Result<()> {
     };
 
     print_report(&report);
+    if let Some(problem) = &report.template_problem {
+        eprintln!(
+            "notice: autosends were left as drafts, because the saved invoice email template cannot be used: {problem}"
+        );
+    }
+    if let Some(alert) = report.held_back_alert() {
+        let outcome = nigel_core::notices::alert_configured(&conn, &alert);
+        eprintln!("notice: {}", outcome.line());
+    }
     if report.has_failures() {
         return Err(NigelError::Other(incomplete_run_message(&report)));
     }
@@ -466,6 +475,7 @@ mod tests {
         let sent_failure = ScheduleRunReport {
             generated: vec![generated(Some("client 'Harbor & Vale' has no email"))],
             failures: vec![],
+            template_problem: None,
         };
         assert_eq!(
             incomplete_run_message(&sent_failure),
@@ -475,6 +485,7 @@ mod tests {
         let generation_failure = ScheduleRunReport {
             generated: vec![generated(None)],
             failures: vec![stopped()],
+            template_problem: None,
         };
         assert_eq!(
             incomplete_run_message(&generation_failure),
@@ -484,6 +495,7 @@ mod tests {
         let both = ScheduleRunReport {
             generated: vec![generated(Some("no email"))],
             failures: vec![stopped()],
+            template_problem: None,
         };
         assert_eq!(
             incomplete_run_message(&both),

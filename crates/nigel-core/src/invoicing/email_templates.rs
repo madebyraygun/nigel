@@ -2,19 +2,21 @@
 //! templates the operator may edit under Settings → Emails.
 //!
 //! A template uses the greetings' `${name}` syntax and checks: an unknown
-//! name or an unclosed `${` is refused, and so is anything over
-//! [`EMAIL_GREETING_MAX_CHARS`]. A subject may not hold a line break, and a
-//! body must carry the link its email exists to deliver.
+//! name or an unclosed `${` is refused, and so is a subject over
+//! [`SUBJECT_MAX_CHARS`] or a body over [`BODY_MAX_CHARS`]. A subject may not
+//! hold a line break or another control character, and a body must carry the
+//! link its email exists to deliver.
 //!
 //! The built-in wording is the default and is not stored: only a subject or
 //! body that differs from it is saved, in the `metadata` table. An email with
-//! nothing saved is rendered by the same functions that rendered it before
-//! templates existed, so it reads exactly as it always has. [`EmailKind::default_body`]
-//! is that wording written as a template, the text the editor starts from.
+//! nothing saved is rendered by the built-in renderers, and
+//! [`EmailKind::default_body`] is their wording written as a template, the
+//! text the editor starts from; the two read the same.
 //!
-//! Filling a body follows two rules, so a block with nothing to say leaves no
-//! gap: a paragraph whose placeholders all come out empty is left out, and so
-//! is a line that holds nothing but placeholders that all come out empty.
+//! Filling a body leaves out a block with nothing to say. A paragraph that is
+//! only placeholders, perhaps after a short label such as `Notes:`, is left out
+//! when they all come out empty; so is a line of nothing but empty
+//! placeholders. Any other words the operator wrote stay.
 
 use std::collections::BTreeMap;
 
@@ -24,8 +26,15 @@ use serde::Serialize;
 use crate::error::{NigelError, Result};
 use crate::invoicing::greeting::{
     check_names, placeholder_tokens, refused, GreetingProblem, GreetingValues,
-    EMAIL_GREETING_MAX_CHARS,
 };
+
+/// The longest subject template, in characters.
+pub const SUBJECT_MAX_CHARS: usize = 200;
+/// The longest body template, in characters.
+pub const BODY_MAX_CHARS: usize = 10_000;
+/// The longest label a paragraph of placeholders may open with and still be
+/// left out when they are all empty, such as `Notes:` or `Pay now:`.
+const LABEL_MAX_CHARS: usize = 40;
 
 /// One email a client receives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -259,6 +268,20 @@ impl EmailKind {
         }
     }
 
+    /// What happens to this email while its saved template cannot be used.
+    pub fn while_unusable(self) -> &'static str {
+        match self {
+            EmailKind::Invoice => "Until it is fixed or reset, invoices cannot be sent, and a schedule's autosends are left as drafts.",
+            EmailKind::Reminder => "Until it is fixed or reset, no payment reminder is sent.",
+            EmailKind::DocumentSigner | EmailKind::DocumentCollaborator | EmailKind::DocumentCc => {
+                "Until it is fixed or reset, documents cannot be sent."
+            }
+            EmailKind::CcDeclined | EmailKind::CcWithdrawn | EmailKind::Signed => {
+                "Until it is fixed or reset, this email goes out in the built-in wording."
+            }
+        }
+    }
+
     /// The default for one part.
     pub fn default_text(self, part: Part) -> &'static str {
         match part {
@@ -386,17 +409,54 @@ fn only_empty_placeholders(text: &str, values: &TemplateValues) -> bool {
             .all(|(_, _, name)| values.get(name).is_some_and(|v| v.trim().is_empty()))
 }
 
-/// Whether a line holds nothing but placeholders that all come out empty.
-fn empty_placeholder_line(line: &str, values: &TemplateValues) -> bool {
-    let tokens = placeholder_tokens(line);
+/// `text` with every placeholder taken out: the operator's own words.
+fn own_words(text: &str) -> String {
     let mut rest = String::new();
     let mut last = 0;
-    for (start, end, _) in &tokens {
-        rest.push_str(&line[last..*start]);
-        last = *end;
+    for (start, end, _) in placeholder_tokens(text) {
+        rest.push_str(&text[last..start]);
+        last = end;
     }
-    rest.push_str(&line[last..]);
-    rest.trim().is_empty() && only_empty_placeholders(line, values)
+    rest.push_str(&text[last..]);
+    rest
+}
+
+/// Whether a line holds nothing but placeholders that all come out empty.
+fn empty_placeholder_line(line: &str, values: &TemplateValues) -> bool {
+    own_words(line).trim().is_empty() && only_empty_placeholders(line, values)
+}
+
+/// Whether a paragraph has nothing to say: its placeholders all come out
+/// empty and its own words are none, or one short label ending in a colon.
+fn empty_paragraph(text: &str, values: &TemplateValues) -> bool {
+    if !only_empty_placeholders(text, values) {
+        return false;
+    }
+    let words = own_words(text);
+    let lines: Vec<&str> = words
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    match lines.as_slice() {
+        [] => true,
+        [label] => label.ends_with(':') && label.chars().count() <= LABEL_MAX_CHARS,
+        _ => false,
+    }
+}
+
+/// One line filled. Where a placeholder came out empty, the space it leaves
+/// at either end of the line is trimmed.
+fn fill_line(line: &str, values: &TemplateValues) -> String {
+    let filled = substitute(line, values);
+    let left_empty = placeholder_tokens(line)
+        .iter()
+        .any(|(_, _, name)| values.get(name).is_some_and(|v| v.is_empty()));
+    if !left_empty {
+        return filled;
+    }
+    let indent = &line[..line.len() - line.trim_start().len()];
+    format!("{indent}{}", filled.trim())
 }
 
 /// A subject template filled: one line, trimmed.
@@ -409,9 +469,9 @@ pub fn fill_subject(template: &str, values: &TemplateValues) -> String {
         .join(" ")
 }
 
-/// A body template filled. Paragraphs are separated by blank lines; one whose
-/// placeholders all come out empty is left out, and within the rest so is a
-/// line of nothing but empty placeholders.
+/// A body template filled. Paragraphs are separated by blank lines; one with
+/// nothing to say ([`empty_paragraph`]) is left out, and within the rest so is
+/// a line of nothing but empty placeholders.
 pub fn fill_body(kind: EmailKind, template: &str, values: &TemplateValues) -> String {
     let template = template.replace("\r\n", "\n");
     let mut paragraphs: Vec<Vec<&str>> = vec![Vec::new()];
@@ -427,12 +487,12 @@ pub fn fill_body(kind: EmailKind, template: &str, values: &TemplateValues) -> St
     let mut out = paragraphs
         .into_iter()
         .filter(|lines| !lines.is_empty())
-        .filter(|lines| !only_empty_placeholders(&lines.join("\n"), values))
+        .filter(|lines| !empty_paragraph(&lines.join("\n"), values))
         .map(|lines| {
             lines
                 .into_iter()
                 .filter(|line| !empty_placeholder_line(line, values))
-                .map(|line| substitute(line, values))
+                .map(|line| fill_line(line, values))
                 .collect::<Vec<_>>()
                 .join("\n")
         })
@@ -455,12 +515,14 @@ pub fn check_template(kind: EmailKind, part: Part, text: &str) -> Result<String>
         ));
     }
     let chars = trimmed.chars().count();
-    if chars > EMAIL_GREETING_MAX_CHARS {
+    let max = match part {
+        Part::Subject => SUBJECT_MAX_CHARS,
+        Part::Body => BODY_MAX_CHARS,
+    };
+    if chars > max {
         return Err(refused(
-            format!(
-                "{what} can be at most {EMAIL_GREETING_MAX_CHARS} characters; this one is {chars}."
-            ),
-            GreetingProblem::TooLong,
+            format!("{what} can be at most {max} characters; this one is {chars}."),
+            GreetingProblem::TemplateTooLong(max),
         ));
     }
     if part == Part::Subject
@@ -471,6 +533,12 @@ pub fn check_template(kind: EmailKind, part: Part, text: &str) -> Result<String>
         return Err(refused(
             format!("{what} must be one line."),
             GreetingProblem::LineBreak,
+        ));
+    }
+    if part == Part::Subject && trimmed.chars().any(char::is_control) {
+        return Err(refused(
+            format!("{what} cannot hold a control character, such as a tab."),
+            GreetingProblem::ControlCharacter,
         ));
     }
     check_names(trimmed, &kind.placeholders(part))?;
@@ -527,11 +595,19 @@ impl SavedTemplate {
     }
 
     /// The subject: the saved template filled, or `built_in` when none is
-    /// saved.
-    pub fn subject(&self, values: &TemplateValues, built_in: impl FnOnce() -> String) -> String {
+    /// saved. A saved one that fills to nothing gives way to `built_in` too,
+    /// and the flag says so.
+    pub fn subject(
+        &self,
+        values: &TemplateValues,
+        built_in: impl FnOnce() -> String,
+    ) -> (String, bool) {
         match &self.subject {
-            Some(template) => fill_subject(template, values),
-            None => built_in(),
+            Some(template) => match fill_subject(template, values) {
+                filled if filled.is_empty() => (built_in(), true),
+                filled => (filled, false),
+            },
+            None => (built_in(), false),
         }
     }
 
@@ -626,6 +702,10 @@ pub struct EmailTemplateView {
     pub default_subject: &'static str,
     pub default_body: &'static str,
     pub placeholders: Vec<PlaceholderView>,
+    /// Why the saved template cannot be used, when it cannot. The subject and
+    /// body are then the saved text as it stands, for the operator to fix.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 impl EmailTemplateView {
@@ -656,22 +736,84 @@ impl EmailTemplateView {
                     in_subject: subject_names.contains(&name),
                 })
                 .collect(),
+            problem: None,
         }
+    }
+
+    /// `kind` as saved. A saved part that fails its check is shown as
+    /// written, with the reason in [`Self::problem`], so it can be fixed or
+    /// reset rather than hiding every email behind one refusal.
+    pub fn load(conn: &Connection, kind: EmailKind) -> Result<Self> {
+        let raw = |part| crate::db::read_metadata(conn, &kind.metadata_key(part));
+        let saved = SavedTemplate {
+            subject: raw(Part::Subject)?,
+            body: raw(Part::Body)?,
+        };
+        let problem = [(Part::Subject, &saved.subject), (Part::Body, &saved.body)]
+            .into_iter()
+            .find_map(|(part, text)| {
+                text.as_deref()
+                    .and_then(|t| check_template(kind, part, t).err())
+            })
+            .map(|e| format!("{e} {}", kind.while_unusable()));
+        Ok(Self {
+            problem,
+            ..Self::of(kind, &saved)
+        })
     }
 }
 
 /// Every email, in the order the list shows them. A saved template that
-/// fails its check is shown as an error rather than hidden.
+/// fails its check is listed with its problem, beside the others.
 pub fn list(conn: &Connection) -> Result<Vec<EmailTemplateView>> {
     EmailKind::ALL
         .into_iter()
-        .map(|kind| {
-            Ok(EmailTemplateView::of(
-                kind,
-                &SavedTemplate::load(conn, kind)?,
-            ))
-        })
+        .map(|kind| EmailTemplateView::load(conn, kind))
         .collect()
+}
+
+/// The sentence a run or a send adds when a saved subject filled to nothing
+/// and the built-in subject went instead.
+pub fn subject_fallback_note(kind: EmailKind) -> String {
+    format!(
+        "The saved {} subject came out empty for this email, so the built-in subject was used. Check it in Settings \u{2192} Emails.",
+        kind.label().to_lowercase()
+    )
+}
+
+/// An email to the operator about client emails that a run left unsent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperatorAlert {
+    pub subject: String,
+    pub text: String,
+}
+
+impl OperatorAlert {
+    /// `items`, each `what`, were not sent because the saved template for
+    /// `kind` fails its check with `problem`; `then` says what happens once
+    /// it is fixed.
+    pub fn template_blocked(
+        kind: EmailKind,
+        what: &str,
+        items: &[String],
+        problem: &str,
+        then: &str,
+    ) -> Self {
+        let label = kind.label();
+        let key = kind.key();
+        let list: String = items.iter().map(|item| format!("  - {item}\n")).collect();
+        Self {
+            subject: format!(
+                "Nigel: {} {what} not sent; the {} email needs fixing",
+                items.len(),
+                label.to_lowercase()
+            ),
+            text: format!(
+                "Nigel did not send {} {what}, because the saved \u{201c}{label}\u{201d} email template cannot be used.\n\n{list}\nWhy: {problem}\n\nFix it in Settings \u{2192} Emails, or with `nigel email show {key}` and `nigel email set {key}`. {then}\n",
+                items.len()
+            ),
+        }
+    }
 }
 
 #[cfg(test)]

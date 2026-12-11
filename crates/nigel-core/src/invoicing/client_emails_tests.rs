@@ -333,25 +333,26 @@ fn every_email_kind_renders_an_edited_template() {
     let (_dir, conn) = test_conn();
     for kind in EmailKind::ALL {
         let preview = sample(&conn, kind, &template(kind)).unwrap();
-        let [email] = &preview.emails[..] else {
-            panic!("{kind:?}: one email");
-        };
-        assert!(
-            email.subject.starts_with("Edited "),
-            "{kind:?} {}",
-            email.subject
-        );
-        assert!(
-            email.body.starts_with("Edited for "),
-            "{kind:?} {}",
-            email.body
-        );
-        if !kind.required().is_empty() {
+        let expected = if kind == EmailKind::Reminder { 2 } else { 1 };
+        assert_eq!(preview.emails.len(), expected, "{kind:?}");
+        for email in &preview.emails {
             assert!(
-                email.body.contains(PREVIEW_LINK_PLACEHOLDER),
+                email.subject.starts_with("Edited "),
+                "{kind:?} {}",
+                email.subject
+            );
+            assert!(
+                email.body.starts_with("Edited for "),
                 "{kind:?} {}",
                 email.body
             );
+            if !kind.required().is_empty() {
+                assert!(
+                    email.body.contains(PREVIEW_LINK_PLACEHOLDER),
+                    "{kind:?} {}",
+                    email.body
+                );
+            }
         }
         let default = sample(&conn, kind, &SavedTemplate::default()).unwrap();
         assert!(!default.emails[0].body.contains("${"), "{kind:?}");
@@ -431,4 +432,63 @@ fn a_test_goes_to_the_operator_alone_and_says_it_is_a_test() {
         );
     }
     assert_eq!(mailer.0.borrow().len(), 1, "a refused test sends nothing");
+}
+
+#[test]
+fn the_reminder_sample_shows_the_heads_up_and_the_overdue_chase() {
+    let (_dir, conn) = test_conn();
+    let template = SavedTemplate {
+        subject: Some("Invoice ${invoiceNumber} is ${dueStatus}".into()),
+        body: None,
+    };
+    let preview = sample(&conn, EmailKind::Reminder, &template).unwrap();
+    let labels: Vec<_> = preview.emails.iter().map(|e| e.label.as_deref()).collect();
+    assert_eq!(
+        labels,
+        [Some("3 days before the due date"), Some("3 days overdue")]
+    );
+    assert_eq!(preview.emails[0].subject, "Invoice 1001 is due in 3 days");
+    assert_eq!(preview.emails[1].subject, "Invoice 1001 is 3 days overdue");
+    assert_ne!(preview.emails[0].body, preview.emails[1].body);
+    let json = serde_json::to_value(&preview).unwrap();
+    assert_eq!(json["emails"][0]["label"], "3 days before the due date");
+    let invoice = sample(&conn, EmailKind::Invoice, &SavedTemplate::default()).unwrap();
+    assert!(serde_json::to_value(&invoice).unwrap()["emails"][0]
+        .get("label")
+        .is_none());
+}
+
+#[test]
+fn a_send_notes_when_the_saved_subject_filled_to_nothing() {
+    let (mut invoice, items) = sample_invoice();
+    invoice.due_date = None;
+    let money = MoneySummary::of(&invoice, 0.0);
+    let email = |template: &SavedTemplate| {
+        invoice_email(
+            template,
+            &InvoiceEmail {
+                invoice: &invoice,
+                items: &items,
+                money: &money,
+                payment_instructions: "",
+                company: "Initech",
+                client_name: "Cedar Systems",
+                recipient_name: None,
+                page_url: "https://pay.example/p",
+                greeting: None,
+                sign_off: None,
+            },
+        )
+    };
+    let built_in = email(&SavedTemplate::default());
+    assert_eq!(built_in.note, None);
+    let composed = email(&SavedTemplate {
+        subject: Some("${dueDate}".into()),
+        body: None,
+    });
+    assert_eq!(composed.subject, built_in.subject);
+    assert_eq!(
+        composed.note.as_deref(),
+        Some(subject_fallback_note(EmailKind::Invoice).as_str())
+    );
 }

@@ -370,6 +370,9 @@ pub enum EmailCommands {
     Reset { email: String },
     /// Print the email filled from a sample record, as a client would read it.
     Preview { email: String },
+    /// Email yourself the sample, marked as a test, at notify_email. Nobody
+    /// else receives it.
+    Test { email: String },
 }
 
 #[derive(Subcommand)]

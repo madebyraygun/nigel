@@ -659,6 +659,7 @@ fn dispatch(command: Commands) -> error::Result<()> {
             } => cli::email::set(&email, subject, body, body_file),
             EmailCommands::Reset { email } => cli::email::reset(&email),
             EmailCommands::Preview { email } => cli::email::preview(&email),
+            EmailCommands::Test { email } => cli::email::test(&email),
         },
         Commands::User { command } => match command {
             UserCommands::Add {

@@ -367,17 +367,45 @@ pub fn build_test_mailer(cfg: &InvoicingConfig, company: &str) -> Result<Mailgun
 /// A recipient with no way to reach it (Mailgun unconfigured, or an address
 /// that cannot go in a header) is a failure per pending notice, which stays
 /// queued: the operator asked for these emails and is told why none arrived.
-pub fn deliver_notices(
+/// The operator's address checked and a mailer to reach it, or why not;
+/// `None` when no address is set.
+fn operator_mailer(
     conn: &Connection,
     notice: &NoticeConfig,
     cfg: &InvoicingConfig,
-    max_sends: Option<usize>,
-) -> Result<NoticeReport> {
-    let web_url = notice.web_url.as_deref();
-    let Some(to) = notice.recipient.as_deref() else {
-        return deliver_pending(conn, &Outlet::<MailgunClient>::Off, web_url, max_sends);
-    };
-    let checked = validate_header_value(to, "notify_email")
+) -> Option<(String, Result<MailgunClient>)> {
+    let to = notice.recipient.as_deref()?;
+    Some((to.to_string(), checked_operator_mailer(conn, to, cfg)))
+}
+
+/// Send `alert` to the operator now, with the notices' recipient and mailer.
+pub fn alert_operator(
+    conn: &Connection,
+    notice: &NoticeConfig,
+    cfg: &InvoicingConfig,
+    alert: &crate::invoicing::email_templates::OperatorAlert,
+) -> crate::notices::AlertOutcome {
+    match operator_mailer(conn, notice, cfg) {
+        None => crate::notices::send_alert(&Outlet::<MailgunClient>::Off, alert),
+        Some((to, Ok(mailer))) => crate::notices::send_alert(
+            &Outlet::Mail {
+                to: &to,
+                mailer: &mailer,
+            },
+            alert,
+        ),
+        Some((_, Err(e))) => {
+            crate::notices::send_alert(&Outlet::<MailgunClient>::Unavailable(e.to_string()), alert)
+        }
+    }
+}
+
+fn checked_operator_mailer(
+    conn: &Connection,
+    to: &str,
+    cfg: &InvoicingConfig,
+) -> Result<MailgunClient> {
+    validate_header_value(to, "notify_email")
         .and_then(|()| validate_bare_address(to, "notify_email"))
         .and_then(|()| {
             if to.contains('@') {
@@ -397,9 +425,23 @@ pub fn deliver_notices(
                 cfg.reply_to_email.clone(),
                 &company_name(conn),
             )
-        });
+        })
+        .map(|(mailer, _)| mailer)
+}
+
+pub fn deliver_notices(
+    conn: &Connection,
+    notice: &NoticeConfig,
+    cfg: &InvoicingConfig,
+    max_sends: Option<usize>,
+) -> Result<NoticeReport> {
+    let web_url = notice.web_url.as_deref();
+    let Some(to) = notice.recipient.as_deref() else {
+        return deliver_pending(conn, &Outlet::<MailgunClient>::Off, web_url, max_sends);
+    };
+    let checked = checked_operator_mailer(conn, to, cfg);
     match checked {
-        Ok((mailer, _)) => deliver_pending(
+        Ok(mailer) => deliver_pending(
             conn,
             &Outlet::Mail {
                 to,

@@ -51,6 +51,11 @@ pub enum GreetingProblem {
     /// An email template without a placeholder its email must carry; this is
     /// the first such name.
     MissingPlaceholder(String),
+    /// An email template longer than its part allows; the limit.
+    TemplateTooLong(usize),
+    /// An email subject template holding a control character, such as a tab
+    /// or NUL.
+    ControlCharacter,
 }
 
 /// A refused greeting: the sentence to show, what was wrong, and the settings
@@ -444,6 +449,10 @@ impl PreviewRole {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewEmail {
+    /// What sets this message apart from the others in the preview, when the
+    /// role alone does not, such as a reminder's stage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub role: PreviewRole,
     /// The `To` header, as `Name <email>` or a bare address.
     pub to: String,
@@ -741,6 +750,7 @@ mod tests {
     fn the_terminal_preview_neutralises_control_characters() {
         let preview = EmailPreview {
             emails: vec![PreviewEmail {
+                label: None,
                 role: PreviewRole::Client,
                 to: "Acme\x1b[2J <ap@acme.example>".into(),
                 cc: vec!["Ops\u{202E} <ops@acme.example>".into()],
@@ -784,6 +794,7 @@ mod tests {
     fn the_terminal_preview_prints_headers_attachments_body_and_the_placeholder_note() {
         let preview = EmailPreview {
             emails: vec![PreviewEmail {
+                label: None,
                 role: PreviewRole::Client,
                 to: "Juniper Labs <ap@juniper.example>".into(),
                 cc: vec!["ops@juniper.example".into()],

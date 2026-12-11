@@ -1152,3 +1152,60 @@ fn a_bad_saved_closing_template_still_tells_the_ccs_in_the_built_in_wording() {
         "{warnings:?}"
     );
 }
+
+#[test]
+fn a_closing_email_still_goes_to_the_ccs_of_a_version_with_no_client_name() {
+    let (dir, conn) = test_conn();
+    let s = sent_with_cc(&conn, dir.path());
+    record_decline(&conn, s.id, None, "2026-10-06").unwrap();
+    conn.execute("UPDATE document_versions SET client_name = NULL", [])
+        .unwrap();
+    let mailer = FakeMailer::default();
+    let warnings = notify_ccs_of_closing(
+        &conn,
+        s.id,
+        "Initech",
+        CcClosing::Declined,
+        Some(&s.publisher),
+        Ok(&mailer),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let mail = mailer.sent.borrow();
+    assert_eq!(mail.len(), 1);
+    assert!(mail[0].text.contains("was declined"));
+}
+
+#[test]
+fn a_bad_saved_signed_template_still_emails_the_signed_copies_in_the_built_in_wording() {
+    use crate::invoicing::email_templates::{EmailKind, Part};
+    let (dir, conn) = test_conn();
+    let s = sent_with_cc(&conn, dir.path());
+    record_manual_accept(&conn, s.id, "Pat Example", None, "2026-10-06").unwrap();
+    record_countersign(&conn, s.id, "Lee Example", None, "2026-10-07").unwrap();
+    crate::db::set_metadata(
+        &conn,
+        &EmailKind::Signed.metadata_key(Part::Body),
+        "Done: ${nope}",
+    )
+    .unwrap();
+    let mailer = FakeMailer::default();
+    let warnings = complete_execution(
+        &conn,
+        dir.path(),
+        s.id,
+        "Initech",
+        Ok(&s.publisher),
+        Some(&s.source),
+        Ok(&mailer),
+    );
+    let mail = mailer.sent.borrow();
+    assert_eq!(mail.len(), 3, "every recipient still gets the signed copy");
+    assert!(mail.iter().all(|m| m.text.contains("fully signed")));
+    assert!(mail.iter().all(|m| !m.text.contains("${")));
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("signed copies were emailed in the built-in wording")),
+        "{warnings:?}"
+    );
+}

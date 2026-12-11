@@ -163,8 +163,13 @@ async fn a_preview_fills_the_draft_from_a_sample_and_writes_nothing() {
 }
 
 #[tokio::test]
-async fn a_test_takes_no_recipient_and_without_mail_set_up_sends_nothing() {
+async fn a_test_takes_no_recipient_and_without_mail_set_up_is_refused_as_such() {
     let (_config, _dir, db_path) = fixture();
+    crate::settings::save_settings(&crate::settings::Settings {
+        notify_email: Some("owner@initech.example".into()),
+        ..crate::settings::load_settings()
+    })
+    .unwrap();
     let (app, token) = app_for(&db_path);
     let kind = EmailKind::Invoice;
 
@@ -190,6 +195,82 @@ async fn a_test_takes_no_recipient_and_without_mail_set_up_sends_nothing() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        body["error"]["details"]["reason"], "mail_not_configured",
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_test_with_no_address_of_yours_is_refused_as_such() {
+    let (_config, _dir, db_path) = fixture();
+    let (app, token) = app_for(&db_path);
+    let kind = EmailKind::Invoice;
+    let (status, body) = post_json(
+        &app,
+        "/api/settings/emails/invoice/test",
+        &token,
+        &json!({ "subject": kind.default_subject(), "body": kind.default_body() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["details"]["reason"], "no_operator_address");
+}
+
+#[tokio::test]
+async fn one_broken_saved_template_is_listed_with_its_problem_and_the_rest_load() {
+    let (_config, _dir, db_path) = fixture();
+    {
+        let conn = crate::db::get_connection(&db_path).unwrap();
+        crate::db::set_metadata(
+            &conn,
+            &EmailKind::Reminder.metadata_key(Part::Body),
+            "Please pay.",
+        )
+        .unwrap();
+    }
+    let (app, token) = app_for(&db_path);
+    let body = ok_json(&app, "/api/settings/emails", &token).await;
+    let emails = body["emails"].as_array().unwrap();
+    assert_eq!(emails.len(), EmailKind::ALL.len());
+    let reminder = emails.iter().find(|e| e["key"] == "reminder").unwrap();
+    assert_eq!(reminder["body"], "Please pay.");
+    assert!(
+        reminder["problem"].as_str().unwrap().contains("${payLink}"),
+        "{reminder}"
+    );
+    assert!(emails
+        .iter()
+        .filter(|e| e["key"] != "reminder")
+        .all(|e| e.get("problem").is_none()));
+
+    let (status, reset) = delete_json(&app, "/api/settings/emails/reminder", &token).await;
+    assert_eq!(status, StatusCode::OK, "{reset}");
+    assert!(reset.get("problem").is_none());
+    let (status, saved) = put_json(
+        &app,
+        "/api/settings/emails/reminder",
+        &token,
+        &json!({ "subject": "Reminder", "body": "Please pay: ${payLink}" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+}
+
+#[tokio::test]
+async fn a_subject_with_a_control_character_is_refused_on_its_field() {
+    let (_config, _dir, db_path) = fixture();
+    let (app, token) = app_for(&db_path);
+    let (status, body) = put_json(
+        &app,
+        "/api/settings/emails/invoice",
+        &token,
+        &json!({ "subject": "Invoice\t${invoiceNumber}", "body": EmailKind::Invoice.default_body() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"]["field"], "subject");
+    assert_eq!(body["error"]["details"]["controlCharacter"], true);
 }
 
 fn user(email: &str) -> Principal {

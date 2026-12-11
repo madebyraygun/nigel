@@ -425,6 +425,10 @@ impl From<NigelError> for ApiError {
                     GreetingProblem::MissingPlaceholder(name) => {
                         serde_json::json!({ "required": name })
                     }
+                    GreetingProblem::TemplateTooLong(max) => serde_json::json!({ "maxChars": max }),
+                    GreetingProblem::ControlCharacter => {
+                        serde_json::json!({ "controlCharacter": true })
+                    }
                 };
                 if let Some(field) = refusal.field {
                     details["field"] = field.into();

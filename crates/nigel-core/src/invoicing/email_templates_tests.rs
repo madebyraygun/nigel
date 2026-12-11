@@ -55,20 +55,50 @@ fn unknown_and_unclosed_placeholders_are_refused() {
 }
 
 #[test]
-fn the_greeting_length_limit_applies_and_empty_is_refused() {
-    let long = format!("${{payLink}}{}", "a".repeat(EMAIL_GREETING_MAX_CHARS));
+fn the_subject_and_body_have_their_own_length_limits_and_empty_is_refused() {
+    let long = format!("${{payLink}}{}", "a".repeat(BODY_MAX_CHARS));
     assert_eq!(
         problem(check_template(EmailKind::Invoice, Part::Body, &long).unwrap_err()),
-        GreetingProblem::TooLong
+        GreetingProblem::TemplateTooLong(BODY_MAX_CHARS)
     );
     let at_limit = format!(
         "${{payLink}}{}",
-        "a".repeat(EMAIL_GREETING_MAX_CHARS - "${payLink}".len())
+        "a".repeat(BODY_MAX_CHARS - "${payLink}".len())
     );
     assert!(check_template(EmailKind::Invoice, Part::Body, &at_limit).is_ok());
+    assert!(
+        check_template(EmailKind::Signed, Part::Body, &"a".repeat(5_000)).is_ok(),
+        "a document body has room past the greetings' 2,000"
+    );
+    let subject = "a".repeat(SUBJECT_MAX_CHARS + 1);
+    assert_eq!(
+        problem(check_template(EmailKind::Invoice, Part::Subject, &subject).unwrap_err()),
+        GreetingProblem::TemplateTooLong(SUBJECT_MAX_CHARS)
+    );
+    assert!(check_template(EmailKind::Invoice, Part::Subject, &subject[1..]).is_ok());
     assert_eq!(
         problem(check_template(EmailKind::Signed, Part::Subject, "  \n ").unwrap_err()),
         GreetingProblem::Empty
+    );
+}
+
+#[test]
+fn a_subject_refuses_a_control_character() {
+    for text in [
+        "Invoice\t${invoiceNumber}",
+        "Invoice\0",
+        "Invoice \u{7}bell",
+        "Invoice\u{1b}[31m",
+    ] {
+        assert_eq!(
+            problem(check_template(EmailKind::Invoice, Part::Subject, text).unwrap_err()),
+            GreetingProblem::ControlCharacter,
+            "{text:?}"
+        );
+    }
+    assert!(
+        check_template(EmailKind::Invoice, Part::Body, "Pay:\t${payLink}").is_ok(),
+        "a body may hold a tab"
     );
 }
 
@@ -262,4 +292,125 @@ fn the_list_shows_every_email_with_its_placeholders() {
         .find(|p| p.name == "lineItems")
         .unwrap();
     assert!(!items.required && !items.in_subject);
+}
+
+#[test]
+fn the_operators_own_words_stay_when_their_placeholders_are_empty() {
+    let bare = TemplateValues::from_greeting(
+        &GreetingValues {
+            client_name: "Cedar Systems".into(),
+            ..GreetingValues::default()
+        },
+        None,
+        None,
+    )
+    .with("notes", "")
+    .with("payLink", "https://pay.example/1");
+    let body = fill_body(
+        EmailKind::Invoice,
+        "Late fees of 1.5% apply. ${notes}\n\nPay: ${payLink}\n\nKind regards,\n${signOff}",
+        &bare,
+    );
+    assert_eq!(
+        body,
+        "Late fees of 1.5% apply.\n\nPay: https://pay.example/1\n\nKind regards,"
+    );
+}
+
+#[test]
+fn a_paragraph_of_a_short_label_and_empty_placeholders_is_left_out() {
+    let v = values().with("payLink", "").with("terms", "");
+    let body = fill_body(
+        EmailKind::Invoice,
+        "Hi ${firstName},\n\nNotes:\n${notes}\n\nPay now: ${payLink}\n\nTerms: ${terms} ${notes}\n\nThese notes are about the work we did this month:\n${notes}",
+        &v,
+    );
+    assert_eq!(
+        body, "Hi Pat,\n\nThese notes are about the work we did this month:",
+        "a label is one short line ending in a colon; a longer sentence is the operator's"
+    );
+}
+
+#[test]
+fn a_subject_that_fills_to_nothing_gives_way_to_the_built_in_one() {
+    let saved = SavedTemplate {
+        subject: Some("${dueDate}".into()),
+        body: None,
+    };
+    let v = values().with("dueDate", "");
+    assert_eq!(
+        saved.subject(&v, || "Built in".into()),
+        ("Built in".to_string(), true)
+    );
+    let v = values().with("dueDate", "2026-12-02");
+    assert_eq!(
+        saved.subject(&v, || "Built in".into()),
+        ("2026-12-02".to_string(), false)
+    );
+    assert_eq!(
+        SavedTemplate::default().subject(&v, || "Built in".into()),
+        ("Built in".to_string(), false)
+    );
+}
+
+#[test]
+fn a_broken_saved_template_is_listed_with_its_problem_beside_the_others() {
+    let conn = metadata_conn();
+    crate::db::set_metadata(
+        &conn,
+        &EmailKind::Reminder.metadata_key(Part::Body),
+        "Please pay ${amountDue}.",
+    )
+    .unwrap();
+    crate::db::set_metadata(
+        &conn,
+        &EmailKind::Signed.metadata_key(Part::Subject),
+        "Signed ${nope}",
+    )
+    .unwrap();
+    let list = list(&conn).expect("one bad template does not fail the list");
+    assert_eq!(list.len(), EmailKind::ALL.len());
+    let reminder = list.iter().find(|v| v.key == "reminder").unwrap();
+    assert!(reminder.edited);
+    assert_eq!(reminder.body, "Please pay ${amountDue}.", "shown as saved");
+    let problem = reminder.problem.as_deref().unwrap();
+    assert!(problem.contains("${payLink}"), "{problem}");
+    assert!(problem.contains("no payment reminder is sent"), "{problem}");
+    let signed = list.iter().find(|v| v.key == "signed").unwrap();
+    assert!(signed
+        .problem
+        .as_deref()
+        .unwrap()
+        .contains("built-in wording"));
+    assert!(list
+        .iter()
+        .filter(|v| !matches!(v.key, "reminder" | "signed"))
+        .all(|v| v.problem.is_none()));
+    let json = serde_json::to_value(reminder).unwrap();
+    assert!(json["problem"].is_string());
+    let fine = serde_json::to_value(list.iter().find(|v| v.key == "invoice").unwrap()).unwrap();
+    assert!(fine.get("problem").is_none());
+}
+
+#[test]
+fn an_operator_alert_says_what_did_not_go_why_and_where_to_fix_it() {
+    let alert = OperatorAlert::template_blocked(
+        EmailKind::Reminder,
+        "payment reminder(s)",
+        &["#1001 for Cedar Systems".into(), "#1002 for Globex".into()],
+        "The body must include ${payLink}.",
+        "The next run sends them.",
+    );
+    assert_eq!(
+        alert.subject,
+        "Nigel: 2 payment reminder(s) not sent; the payment reminder email needs fixing"
+    );
+    assert!(alert
+        .text
+        .contains("  - #1001 for Cedar Systems\n  - #1002 for Globex\n"));
+    assert!(alert
+        .text
+        .contains("Why: The body must include ${payLink}."));
+    assert!(alert.text.contains("Settings \u{2192} Emails"));
+    assert!(alert.text.contains("nigel email show reminder"));
 }

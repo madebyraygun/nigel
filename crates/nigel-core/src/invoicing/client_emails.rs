@@ -13,7 +13,9 @@ use crate::documents::render::{
 };
 use crate::error::{NigelError, Result};
 use crate::invoicing::document::{money, MoneySummary};
-use crate::invoicing::email_templates::{EmailKind, SavedTemplate, TemplateValues};
+use crate::invoicing::email_templates::{
+    subject_fallback_note, EmailKind, SavedTemplate, TemplateValues,
+};
 use crate::invoicing::gateway::{Mailer, OutgoingMail};
 use crate::invoicing::greeting::{
     append_sign_off, fill_placeholders, saved_sign_off, EmailPreview, GreetingKind, GreetingValues,
@@ -31,6 +33,9 @@ use crate::models::{Invoice, InvoiceLineItem};
 pub struct Composed {
     pub subject: String,
     pub body: String,
+    /// What the send should say about how the email was written: the saved
+    /// subject filled to nothing and the built-in one was used.
+    pub note: Option<String>,
 }
 
 /// What an invoice email is made from.
@@ -80,7 +85,7 @@ pub fn invoice_email(template: &SavedTemplate, e: &InvoiceEmail<'_>) -> Composed
         .with("invoiceNumber", names.invoice_number.clone())
         .with("amountDue", names.amount_due.clone())
         .with("dueDate", names.due_date.clone());
-    let subject = template.subject(&values, || {
+    let (subject, fell_back) = template.subject(&values, || {
         invoice_email_subject(e.company, e.invoice.number)
     });
     let blocks = InvoiceBlocks::of(e.invoice, e.items, e.money, e.payment_instructions);
@@ -107,7 +112,11 @@ pub fn invoice_email(template: &SavedTemplate, e: &InvoiceEmail<'_>) -> Composed
             e.sign_off,
         )
     });
-    Composed { subject, body }
+    Composed {
+        subject,
+        body,
+        note: fell_back.then(|| subject_fallback_note(EmailKind::Invoice)),
+    }
 }
 
 /// What a payment reminder is made from.
@@ -149,7 +158,7 @@ pub fn reminder_email(template: &SavedTemplate, e: &ReminderEmail<'_>) -> Compos
         .with("dueStatus", names.due_status.clone())
         .with("dueSummary", due_summary(e.invoice, e.days_past_due))
         .with("payLink", e.page_url);
-    let subject = template.subject(&values, || reminder_subject(e.invoice.number));
+    let (subject, fell_back) = template.subject(&values, || reminder_subject(e.invoice.number));
     let body = template.body(EmailKind::Reminder, &values, || {
         append_sign_off(
             render_reminder_text(
@@ -162,7 +171,11 @@ pub fn reminder_email(template: &SavedTemplate, e: &ReminderEmail<'_>) -> Compos
             sign_off,
         )
     });
-    Composed { subject, body }
+    Composed {
+        subject,
+        body,
+        note: fell_back.then(|| subject_fallback_note(EmailKind::Reminder)),
+    }
 }
 
 /// The template a document email to `role` uses.
@@ -234,7 +247,7 @@ pub fn document_email(
         .with("signerName", signer_or_default(ctx.signer))
         .with("ccLine", cc_email_line(ctx.cc))
         .with(link, url);
-    let subject = template.subject(&values, || {
+    let (subject, fell_back) = template.subject(&values, || {
         email_subject(ctx.company, ctx.title, recipient.role)
     });
     let body = template.body(kind, &values, || {
@@ -243,7 +256,11 @@ pub fn document_email(
             sign_off,
         )
     });
-    Composed { subject, body }
+    Composed {
+        subject,
+        body,
+        note: fell_back.then(|| subject_fallback_note(kind)),
+    }
 }
 
 /// What a CC's closing note is made from.
@@ -276,7 +293,7 @@ pub fn cc_closing_email(template: &SavedTemplate, e: &CcClosingEmail<'_>) -> Com
         .with("documentTitle", e.title)
         .with("version", e.version.to_string())
         .with("ccLink", e.url.unwrap_or_default());
-    let subject = template.subject(&values, || {
+    let (subject, fell_back) = template.subject(&values, || {
         cc_closing_subject(e.company, e.title, e.closing)
     });
     let body = template.body(closing_kind(e.closing), &values, || {
@@ -285,7 +302,11 @@ pub fn cc_closing_email(template: &SavedTemplate, e: &CcClosingEmail<'_>) -> Com
             e.sign_off,
         )
     });
-    Composed { subject, body }
+    Composed {
+        subject,
+        body,
+        note: fell_back.then(|| subject_fallback_note(closing_kind(e.closing))),
+    }
 }
 
 /// What a signed copy's email is made from.
@@ -314,14 +335,18 @@ pub fn signed_email(template: &SavedTemplate, e: &SignedEmail<'_>) -> Composed {
         .with("attached", e.attached.clause())
         .with("signedBy", e.signed_by.join("\n"))
         .with("documentLink", e.url.unwrap_or_default());
-    let subject = template.subject(&values, || signed_subject(e.company, e.title));
+    let (subject, fell_back) = template.subject(&values, || signed_subject(e.company, e.title));
     let body = template.body(EmailKind::Signed, &values, || {
         append_sign_off(
             render_signed_email_text(e.name, e.title, e.version, e.signed_by, e.url, e.attached),
             e.sign_off,
         )
     });
-    Composed { subject, body }
+    Composed {
+        subject,
+        body,
+        note: fell_back.then(|| subject_fallback_note(EmailKind::Signed)),
+    }
 }
 
 // -- the sample record ------------------------------------------------------
@@ -373,7 +398,8 @@ fn sample_invoice() -> (Invoice, Vec<InvoiceLineItem>) {
 
 const SAMPLE_DOCUMENT: &str = "Website rebuild proposal";
 
-/// Days past due the sample reminder is written for: an overdue chase.
+/// Days from the due date the sample reminders are written for: one this
+/// many days before it, a heads-up, and one this many days after, a chase.
 const SAMPLE_DAYS_PAST_DUE: i64 = 3;
 
 /// `kind` with `subject` and `body` as its template, filled from a sample
@@ -390,6 +416,7 @@ pub fn sample(
     let sign_off = sign_off.as_deref();
     let to = crate::invoicing::mailgun::format_address(Some(SAMPLE_CONTACT), SAMPLE_ADDRESS);
     let link = PREVIEW_LINK_PLACEHOLDER;
+    let mut heads_up: Option<Composed> = None;
     let (role, composed, attachments) = match kind {
         EmailKind::Invoice => {
             let (invoice, items) = sample_invoice();
@@ -426,20 +453,23 @@ pub fn sample(
             let (invoice, _) = sample_invoice();
             let money = MoneySummary::of(&invoice, 0.0);
             let wording = ReminderWording::saved(conn)?;
-            let composed = reminder_email(
-                template,
-                &ReminderEmail {
-                    invoice: &invoice,
-                    money: &money,
-                    days_past_due: SAMPLE_DAYS_PAST_DUE,
-                    company,
-                    client_name: SAMPLE_CLIENT,
-                    recipient_name: Some(SAMPLE_CONTACT),
-                    page_url: link,
-                    wording: &wording,
-                },
-            );
-            (PreviewRole::Client, composed, Vec::new())
+            let at = |days_past_due| {
+                reminder_email(
+                    template,
+                    &ReminderEmail {
+                        invoice: &invoice,
+                        money: &money,
+                        days_past_due,
+                        company,
+                        client_name: SAMPLE_CLIENT,
+                        recipient_name: Some(SAMPLE_CONTACT),
+                        page_url: link,
+                        wording: &wording,
+                    },
+                )
+            };
+            heads_up = Some(at(-SAMPLE_DAYS_PAST_DUE));
+            (PreviewRole::Client, at(SAMPLE_DAYS_PAST_DUE), Vec::new())
         }
         EmailKind::DocumentSigner | EmailKind::DocumentCollaborator | EmailKind::DocumentCc => {
             let role = match kind {
@@ -564,15 +594,30 @@ pub fn sample(
     } else {
         to
     };
+    let email = |label: Option<String>, composed: Composed| PreviewEmail {
+        label,
+        role,
+        to: to.clone(),
+        cc: Vec::new(),
+        subject: composed.subject,
+        body: composed.body,
+        attachments: attachments.clone(),
+    };
+    let emails = match heads_up {
+        Some(before) => vec![
+            email(
+                Some(format!("{SAMPLE_DAYS_PAST_DUE} days before the due date")),
+                before,
+            ),
+            email(
+                Some(format!("{SAMPLE_DAYS_PAST_DUE} days overdue")),
+                composed,
+            ),
+        ],
+        None => vec![email(None, composed)],
+    };
     Ok(EmailPreview {
-        emails: vec![PreviewEmail {
-            role,
-            to,
-            cc: Vec::new(),
-            subject: composed.subject,
-            body: composed.body,
-            attachments,
-        }],
+        emails,
         link_placeholders: vec![PREVIEW_LINK_PLACEHOLDER.into()],
     })
 }
@@ -601,7 +646,7 @@ pub fn send_test<M: Mailer>(
     let sample = preview
         .emails
         .into_iter()
-        .next()
+        .last()
         .ok_or_else(|| NigelError::Other("The sample email was not built.".into()))?;
     let subject = format!("{TEST_SUBJECT_PREFIX}{}", sample.subject);
     let body = format!(
@@ -617,6 +662,7 @@ pub fn send_test<M: Mailer>(
         attachments: &[],
     })?;
     Ok(PreviewEmail {
+        label: None,
         role: sample.role,
         to: operator.to_string(),
         cc: Vec::new(),

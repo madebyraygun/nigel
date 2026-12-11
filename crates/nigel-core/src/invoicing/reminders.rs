@@ -487,6 +487,14 @@ pub struct ReminderRunReport {
     pub skipped: Vec<Skipped>,
     /// The payment sync a live run does first. `None` on a dry run.
     pub sync: Option<SyncReport>,
+    /// Why the saved reminder template cannot be used, when it cannot. The
+    /// run still syncs payments, and every reminder due is reported unsent
+    /// with this reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template_problem: Option<String>,
+    /// What the run has to say about how its emails were written, once each.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 impl ReminderRunReport {
@@ -597,10 +605,18 @@ pub fn run_reminders<M: Mailer, G: PaymentGateway>(
         Delivery::Send(_) if !policy.enabled => return Ok(report),
         Delivery::Send(senders) => (Some(senders), None),
     };
-    // Read once, before anything is sent: a saved value that fails its check
-    // refuses the run rather than reach a client half-filled.
+    // Read once, before anything is sent: a saved greeting that fails its
+    // check refuses the run rather than reach a client half-filled. A saved
+    // template that fails holds back every reminder, and the sync still runs.
     let wording = ReminderWording::saved(conn)?;
-    let template = SavedTemplate::load(conn, EmailKind::Reminder)?;
+    let template = match SavedTemplate::load(conn, EmailKind::Reminder) {
+        Ok(template) => template,
+        Err(e) => {
+            report.template_problem = Some(e.to_string());
+            SavedTemplate::default()
+        }
+    };
+    let held_back = report.template_problem.as_deref().map(template_held_back);
     let company = crate::invoicing::wiring::company_name(conn);
     let unsynced: HashMap<i64, String> = match senders {
         Some(senders) => {
@@ -666,7 +682,9 @@ pub fn run_reminders<M: Mailer, G: PaymentGateway>(
         let days_past_due = (today - due).num_days();
 
         let Some(senders) = senders else {
-            if plan.send.is_some() {
+            if let (Some(_), Some(reason)) = (plan.send, &held_back) {
+                reminded.state = SendState::NotSent(reason.clone());
+            } else if plan.send.is_some() {
                 reminded.state = match require_recipients(conn, &client) {
                     Ok(recipients) => {
                         let page_url = preview_base
@@ -683,7 +701,11 @@ pub fn run_reminders<M: Mailer, G: PaymentGateway>(
                             &wording,
                             &template,
                         );
+                        if let Some(note) = message.note {
+                            push_once(&mut report.notes, note);
+                        }
                         reminded.email = Some(PreviewEmail {
+                            label: None,
                             role: PreviewRole::Client,
                             subject: message.subject,
                             body: message.body,
@@ -717,6 +739,11 @@ pub fn run_reminders<M: Mailer, G: PaymentGateway>(
             report.reminders.push(reminded);
             continue;
         };
+        if let Some(reason) = &held_back {
+            reminded.state = SendState::NotSent(reason.clone());
+            report.reminders.push(reminded);
+            continue;
+        }
         let recipients = match require_recipients(conn, &client) {
             Ok(recipients) => recipients,
             Err(e) => {
@@ -755,6 +782,9 @@ pub fn run_reminders<M: Mailer, G: PaymentGateway>(
             &wording,
             &template,
         );
+        if let Some(note) = message.note.clone() {
+            push_once(&mut report.notes, note);
+        }
         let sent = senders.mailer.send(&OutgoingMail {
             to: &recipients.to,
             cc: &recipients.cc,
@@ -779,6 +809,51 @@ pub fn run_reminders<M: Mailer, G: PaymentGateway>(
     }
 
     Ok(report)
+}
+
+/// Why a reminder due was not sent when the saved template cannot be used.
+fn template_held_back(problem: &str) -> String {
+    format!("the saved payment reminder template cannot be used ({problem}); fix it in Settings \u{2192} Emails")
+}
+
+fn push_once(notes: &mut Vec<String>, note: String) {
+    if !notes.contains(&note) {
+        notes.push(note);
+    }
+}
+
+/// The email that tells the operator a run held reminders back because the
+/// saved template cannot be used, or `None` when nothing was held back.
+pub fn held_back_alert(
+    report: &ReminderRunReport,
+) -> Option<crate::invoicing::email_templates::OperatorAlert> {
+    let problem = report.template_problem.as_deref()?;
+    let items: Vec<String> = report
+        .reminders
+        .iter()
+        .filter(|r| r.offset_days.is_some() && matches!(r.state, SendState::NotSent(_)))
+        .map(|r| {
+            format!(
+                "#{} for {}, {} due {}",
+                r.number,
+                r.client_name,
+                crate::invoicing::document::money(r.balance, &r.currency),
+                r.due_date
+            )
+        })
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    Some(
+        crate::invoicing::email_templates::OperatorAlert::template_blocked(
+            EmailKind::Reminder,
+            "payment reminder(s)",
+            &items,
+            problem,
+            "The next reminder run sends them once it is fixed.",
+        ),
+    )
 }
 
 /// Whether a failed send certainly left no email behind: Mailgun answered
@@ -1603,26 +1678,88 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_template_that_fails_its_check_refuses_the_run_before_any_email() {
+    fn a_saved_template_that_fails_its_check_holds_back_every_reminder_and_still_syncs() {
         let (_d, conn) = test_conn();
         seed(&conn);
-        crate::db::set_metadata(
-            &conn,
-            &EmailKind::Reminder.metadata_key(crate::invoicing::email_templates::Part::Body),
-            "No link at all",
-        )
-        .unwrap();
+        let key = EmailKind::Reminder.metadata_key(crate::invoicing::email_templates::Part::Body);
+        crate::db::set_metadata(&conn, &key, "No link at all").unwrap();
         let mail = FakeMail::default();
-        let err = run_with(
+        let report = run_with(
             &conn,
             "2026-08-16",
             &default_policy(),
             &mail,
             &FakeStripe::default(),
         )
-        .unwrap_err();
-        assert!(err.to_string().contains("${payLink}"), "{err}");
-        assert!(mail.sent.borrow().is_empty());
+        .expect("a bad template does not stop the run");
+        assert!(mail.sent.borrow().is_empty(), "no client was emailed");
+        let sync = report.sync.as_ref().expect("the payment sync still ran");
+        assert_eq!(sync.invoices_checked, 1);
+        assert!(report
+            .template_problem
+            .as_deref()
+            .unwrap()
+            .contains("${payLink}"));
+        let [reminded] = &report.reminders[..] else {
+            panic!("{:?}", report.reminders)
+        };
+        assert!(
+            matches!(&reminded.state, SendState::NotSent(why) if why.contains("Settings \u{2192} Emails")),
+            "{:?}",
+            reminded.state
+        );
+        assert!(
+            report.has_failures(),
+            "a scheduled job sees it in the exit status"
+        );
+
+        let alert = held_back_alert(&report).expect("the operator is told");
+        assert!(
+            alert.subject.contains("1 payment reminder(s) not sent"),
+            "{}",
+            alert.subject
+        );
+        assert!(
+            alert.text.contains("#1248 for Cedar Systems"),
+            "{}",
+            alert.text
+        );
+        assert!(alert.text.contains("${payLink}"), "{}", alert.text);
+        let operator = FakeMail::default();
+        assert_eq!(
+            crate::notices::send_alert(
+                &crate::notices::Outlet::Mail {
+                    to: "owner@initech.example",
+                    mailer: &operator,
+                },
+                &alert,
+            ),
+            crate::notices::AlertOutcome::Sent("owner@initech.example".into())
+        );
+        assert_eq!(operator.sent.borrow()[0].0, "owner@initech.example");
+
+        crate::invoicing::email_templates::reset(&conn, EmailKind::Reminder).unwrap();
+        let report = run(&conn, "2026-08-16", &default_policy(), &mail);
+        assert!(
+            report.reminders.iter().any(|r| r.state.sent()),
+            "nothing was claimed, so the next run sends it once fixed"
+        );
+        assert!(held_back_alert(&report).is_none());
+    }
+
+    #[test]
+    fn a_dry_run_with_a_bad_template_shows_what_it_holds_back() {
+        let (_d, conn) = test_conn();
+        seed(&conn);
+        let key = EmailKind::Reminder.metadata_key(crate::invoicing::email_templates::Part::Body);
+        crate::db::set_metadata(&conn, &key, "No link at all").unwrap();
+        let report =
+            preview_reminder_emails(&conn, "2026-08-16", &default_policy(), Some(BASE)).unwrap();
+        assert!(report.template_problem.is_some());
+        assert!(report
+            .reminders
+            .iter()
+            .all(|r| r.offset_days.is_none() || matches!(r.state, SendState::NotSent(_))));
     }
 
     #[test]

@@ -214,7 +214,7 @@ pub fn preview_invoice_email(
     let template = SavedTemplate::load(conn, EmailKind::Invoice)?;
 
     let (items, money) = invoice_figures(conn, &invoice)?;
-    let Composed { subject, body } = invoice_email(
+    let Composed { subject, body, .. } = invoice_email(
         &template,
         &InvoiceEmail {
             invoice: &invoice,
@@ -231,6 +231,7 @@ pub fn preview_invoice_email(
     );
     Ok(EmailPreview {
         emails: vec![PreviewEmail {
+            label: None,
             role: PreviewRole::Client,
             to: recipients.to,
             cc: recipients.cc,
@@ -402,7 +403,11 @@ fn run<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
     // The message a client reads is plain text: the same figures the page and
     // the PDF draw, the link to the published page, the PDF attached. The page
     // HTML goes to the bucket and nowhere else.
-    let Composed { subject, body } = invoice_email(
+    let Composed {
+        subject,
+        body,
+        note,
+    } = invoice_email(
         &template,
         &InvoiceEmail {
             invoice: &invoice,
@@ -434,7 +439,7 @@ fn run<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
         payment_link_url: pay_url,
         status,
         steps: std::mem::take(&mut trace.steps),
-        warnings: logo_warning.into_iter().collect(),
+        warnings: logo_warning.into_iter().chain(note).collect(),
     })
 }
 
@@ -1494,6 +1499,90 @@ mod tests {
             steps(&again)
         );
         assert_eq!(*gw.create_calls.borrow(), 1);
+    }
+
+    #[test]
+    fn a_bad_saved_template_stops_the_send_before_stripe_r2_or_mail() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        crate::db::set_metadata(
+            &conn,
+            &EmailKind::Invoice.metadata_key(crate::invoicing::email_templates::Part::Body),
+            "Here is your invoice.",
+        )
+        .unwrap();
+        let gw = FakeGw {
+            create_calls: RefCell::new(0),
+        };
+        let mail = FakeMail::default();
+
+        let failure = send_invoice_traced(
+            &conn,
+            id,
+            "2026-08-04",
+            &brand("billing@example.test"),
+            None,
+            &gw,
+            &ForbiddenPub,
+            &mail,
+        )
+        .unwrap_err();
+
+        assert_eq!(failure.step, SendStep::Precheck);
+        assert_eq!(failure.completed, vec![SendStep::Load]);
+        assert!(!failure.email_sent);
+        assert!(
+            failure.source.to_string().contains("${payLink}"),
+            "{}",
+            failure.source
+        );
+        assert_eq!(*gw.create_calls.borrow(), 0, "no payment link was made");
+        assert_eq!(*mail.sent.borrow(), 0);
+        assert_eq!(get_invoice(&conn, id).unwrap().status, "draft");
+    }
+
+    #[test]
+    fn a_send_says_when_the_saved_subject_filled_to_nothing() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        conn.execute("UPDATE invoices SET due_date = NULL WHERE id = ?1", [id])
+            .unwrap();
+        crate::db::set_metadata(
+            &conn,
+            &EmailKind::Invoice.metadata_key(crate::invoicing::email_templates::Part::Subject),
+            "${dueDate}",
+        )
+        .unwrap();
+        let gw = FakeGw {
+            create_calls: RefCell::new(0),
+        };
+        let mail = FakeMail::default();
+        let outcome = send_invoice_traced(
+            &conn,
+            id,
+            "2026-08-04",
+            &brand("billing@example.test"),
+            None,
+            &gw,
+            &FakePub,
+            &mail,
+        )
+        .expect("sends");
+        let number = get_invoice(&conn, id).unwrap().number;
+        assert!(
+            mail.subject.borrow().contains(&number.to_string()),
+            "the built-in subject went: {}",
+            mail.subject.borrow()
+        );
+        assert!(
+            outcome
+                .warnings
+                .contains(&crate::invoicing::email_templates::subject_fallback_note(
+                    EmailKind::Invoice
+                )),
+            "{:?}",
+            outcome.warnings
+        );
     }
 
     #[test]

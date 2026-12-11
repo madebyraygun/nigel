@@ -307,7 +307,7 @@ pub fn preview_document_email(
                 role: r.role,
                 name: &r.name,
             };
-            let Composed { subject, body } = document_email(
+            let Composed { subject, body, .. } = document_email(
                 &templates,
                 &page_ctx,
                 &recipient,
@@ -316,6 +316,7 @@ pub fn preview_document_email(
                 sign_off.as_deref(),
             );
             PreviewEmail {
+                label: None,
                 role: match r.role {
                     RecipientRole::Signer => PreviewRole::Signer,
                     RecipientRole::Collaborator => PreviewRole::Collaborator,
@@ -658,6 +659,7 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
         let Composed {
             subject,
             body: text,
+            note,
         } = document_email(
             &templates,
             &page_ctx,
@@ -666,17 +668,19 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
             ctx.greeting,
             sign_off.as_deref(),
         );
-        mailer.send(&OutgoingMail {
-            to: &to,
-            cc: &[],
-            subject: &subject,
-            text: &text,
-            attachments: &[Attachment {
-                filename: &filename,
-                content_type: "application/pdf",
-                bytes: &pdf,
-            }],
-        })
+        mailer
+            .send(&OutgoingMail {
+                to: &to,
+                cc: &[],
+                subject: &subject,
+                text: &text,
+                attachments: &[Attachment {
+                    filename: &filename,
+                    content_type: "application/pdf",
+                    bytes: &pdf,
+                }],
+            })
+            .map(|()| note)
     };
     // The people who respond are emailed before the send is recorded, and a
     // failure rolls it back. CCs follow the record, so the signer's send never
@@ -685,8 +689,10 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
         .iter()
         .zip(&links)
         .partition(|(r, _)| r.role == RecipientRole::Cc);
+    let mut notes: Vec<String> = Vec::new();
     for (r, link) in responding {
-        send_one(r, &link.url).map_err(|e| (Step::Email, e))?;
+        let note = send_one(r, &link.url).map_err(|e| (Step::Email, e))?;
+        notes.extend(note);
         trace.emailed.push(r.email.clone());
     }
     trace.done(Step::Email);
@@ -705,15 +711,20 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
 
     let mut warnings = Vec::new();
     for (r, link) in copied {
-        if let Err(e) = send_one(r, &link.url) {
-            warnings.push(format!(
+        match send_one(r, &link.url) {
+            Ok(note) => notes.extend(note),
+            Err(e) => {
+                warnings.push(format!(
                 "Warning: the document is sent, but {} could not be emailed their copy ({e}). Send them their link yourself: {}",
                 format_address(Some(&r.name), &r.email),
                 link.url
             ));
+            }
         }
     }
     trace.done(Step::Cc);
+    notes.dedup();
+    warnings.extend(notes);
 
     warnings.extend(supersede_earlier_versions(
         conn,

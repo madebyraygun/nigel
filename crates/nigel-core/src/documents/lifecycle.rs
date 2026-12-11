@@ -402,7 +402,7 @@ pub fn notify_ccs_of_closing<P: DocumentPublisher, M: Mailer>(
             return Ok(None);
         };
         let ccs = cc_recipients(conn, version.id)?;
-        let client = version_client_name(&document, &version)?;
+        let client = version.client_name.clone().unwrap_or_default();
         Ok(Some((document, version, ccs, client)))
     };
     let (document, version, ccs, client) = match load() {
@@ -438,11 +438,13 @@ pub fn notify_ccs_of_closing<P: DocumentPublisher, M: Mailer>(
     let (template, template_error) = load_or_built_in(conn, closing_kind(closing));
     let mut warnings = Vec::new();
     let mut missed = 0;
+    let mut subject_note = None;
     for r in &ccs {
         let url = publisher.map(|p| document_page_url(p.public_base(), &document.token, &r.token));
         let Composed {
             subject,
             body: text,
+            note,
         } = cc_closing_email(
             &template,
             &CcClosingEmail {
@@ -456,6 +458,7 @@ pub fn notify_ccs_of_closing<P: DocumentPublisher, M: Mailer>(
                 sign_off: sign_off.as_deref(),
             },
         );
+        subject_note = subject_note.or(note);
         let to = format_address(Some(&r.name), &r.email);
         if let Err(e) = mailer.send(&OutgoingMail {
             to: &to,
@@ -480,6 +483,7 @@ pub fn notify_ccs_of_closing<P: DocumentPublisher, M: Mailer>(
             "Warning: the people copied were emailed in the built-in wording ({e})."
         ));
     }
+    warnings.extend(subject_note.filter(|_| missed < ccs.len()));
     warnings
 }
 

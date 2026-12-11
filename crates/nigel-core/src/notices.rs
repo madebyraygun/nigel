@@ -155,6 +155,70 @@ impl NoticeReport {
     }
 }
 
+/// What became of an alert: an email to the operator sent at once rather than
+/// queued, about client emails a run could not send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AlertOutcome {
+    /// Sent to this address.
+    Sent(String),
+    /// No `notify_email` is set, so there was nobody to tell.
+    NoRecipient,
+    /// It could not be sent, and why.
+    Failed(String),
+}
+
+impl AlertOutcome {
+    /// The `notice:` sentence a run prints for it.
+    pub fn line(&self) -> String {
+        match self {
+            AlertOutcome::Sent(to) => format!("emailed {to} about it"),
+            AlertOutcome::NoRecipient => {
+                "set notify_email to be emailed about this when a scheduled run hits it".into()
+            }
+            AlertOutcome::Failed(why) => format!("could not email you about it: {why}"),
+        }
+    }
+}
+
+/// Send `alert` through `outlet` now. Never fails the run that calls it.
+pub fn send_alert<M: Mailer>(
+    outlet: &Outlet<'_, M>,
+    alert: &crate::invoicing::email_templates::OperatorAlert,
+) -> AlertOutcome {
+    match outlet {
+        Outlet::Off => AlertOutcome::NoRecipient,
+        Outlet::Unavailable(why) => AlertOutcome::Failed(why.clone()),
+        Outlet::Mail { to, mailer } => match mailer.send(&OutgoingMail {
+            to,
+            cc: &[],
+            subject: &one_line(&alert.subject),
+            text: &alert.text,
+            attachments: &[],
+        }) {
+            Ok(()) => AlertOutcome::Sent((*to).to_string()),
+            Err(e) => AlertOutcome::Failed(e.to_string()),
+        },
+    }
+}
+
+/// [`send_alert`] with the settings in effect, the way [`deliver_configured`]
+/// reads them.
+pub fn alert_configured(
+    conn: &Connection,
+    alert: &crate::invoicing::email_templates::OperatorAlert,
+) -> AlertOutcome {
+    use crate::settings::{invoicing_config_from, notice_config_from, try_load_settings};
+    match try_load_settings() {
+        Ok(s) => crate::invoicing::wiring::alert_operator(
+            conn,
+            &notice_config_from(&s),
+            &invoicing_config_from(&s),
+            alert,
+        ),
+        Err(e) => AlertOutcome::Failed(e.to_string()),
+    }
+}
+
 /// A claim older than this belongs to a run that died mid-send and may be
 /// taken over.
 const STALE_CLAIM: &str = "-10 minutes";
