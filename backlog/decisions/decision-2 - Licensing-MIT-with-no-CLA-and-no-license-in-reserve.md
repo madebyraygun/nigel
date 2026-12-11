@@ -37,9 +37,11 @@ Nigel is MIT, without qualification.
 3. **The name is the one thing reserved.** `TRADEMARK.md` at the repository root says a
    package that builds an unmodified release may keep the name, and that a host or a
    modified build may state that it runs Nigel or is built from it, and does not call
-   itself Nigel or Nigel Cloud or use the icon. No registration is filed. One is filed when
-   the first of three things happens: Nigel Cloud takes money, the Mac app goes on the
-   store, or a look-alike appears.
+   itself Nigel or Nigel Cloud or use the icon. No registration is filed for now. One is
+   filed when the first of three things happens: Nigel Cloud takes money, the Mac app goes
+   on the store, or a look-alike appears. National Instruments has a live US application
+   for NIGEL for test and measurement software, so a filing starts with a trademark lawyer,
+   not with a form.
 
 ## Consequences
 
