@@ -8,9 +8,11 @@ fn default_true() -> bool {
     true
 }
 
-/// `reminder_offsets` as written, except the former default: every save of
-/// settings.json wrote that back whether or not anyone chose it, so it reads
-/// as unset and the books' own cadence, or the current default, applies.
+/// `reminder_offsets` as written, except [`FORMER_DEFAULT_OFFSETS`], which a
+/// settings.json carries whether or not anyone chose it: it reads as unset,
+/// and the books' own cadence, or the default, applies.
+///
+/// [`FORMER_DEFAULT_OFFSETS`]: crate::invoicing::cadence::FORMER_DEFAULT_OFFSETS
 fn chosen_reminder_offsets<'de, D>(
     deserializer: D,
 ) -> std::result::Result<Option<Vec<i64>>, D::Error>

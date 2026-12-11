@@ -1248,7 +1248,8 @@ export type ReminderStop =
   | 'no_due_date'
   | 'no_payment_link'
   | 'invoice_off'
-  | 'global_off';
+  | 'global_off'
+  | 'finished';
 
 export interface InvoiceReminders {
   /** The per-invoice switch, set with `setInvoiceReminders`. */
@@ -1997,4 +1998,6 @@ export interface ReminderFirstRun {
     problem?: string;
   }[];
   skipped: { number: number; clientName: string; reason: string }[];
+  /** Open invoices that had every reminder of a cadence that did not repeat, and are not restarted. */
+  finished: { number: number; clientName: string; reason: string }[];
 }

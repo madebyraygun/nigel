@@ -2,14 +2,17 @@ use rusqlite::Connection;
 
 use nigel_core::db::get_connection;
 use nigel_core::error::{NigelError, Result};
-use nigel_core::invoicing::cadence::{sample_dates, save_cadence, Cadence, CadenceSource};
+use nigel_core::invoicing::cadence::{
+    sample_dates, save_cadence, Cadence, CadenceSource, PassOver,
+};
 use nigel_core::invoicing::document::money;
 use nigel_core::invoicing::greeting::{format_email_preview, EmailPreview};
 use nigel_core::invoicing::invoices::get_invoice_by_number;
 use nigel_core::invoicing::reminders::{
     held_back_alert, preview_reminder_emails, preview_reminders, reminder_policy,
-    reminders_switched_on, run_reminders, set_reminders_enabled, switch_reminders, Delivery,
-    Reminded, ReminderRunReport, ReminderSenders, SendState, Skipped,
+    reminder_policy_turning_on, reminders_switched_on, run_reminders, set_reminders_enabled,
+    switch_reminders_off, switch_reminders_on, Delivery, Reminded, ReminderRunReport,
+    ReminderSenders, SendState, Skipped,
 };
 use nigel_core::invoicing::stripe::StripeClient;
 use nigel_core::invoicing::sync::SyncReport;
@@ -147,6 +150,67 @@ pub fn run(today: &str, dry_run: bool, show_email: bool) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// `nigel invoice remind run --dry-run --through`: each day's run from `from`
+/// through `through`, simulated on a copy of the books.
+pub fn simulate(from: &str, through: &str) -> Result<()> {
+    let settings = try_load_settings()?;
+    let conn = open_books()?;
+    let scratch = std::env::temp_dir().join(format!(
+        "nigel-remind-simulation-{}-{}.db",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let days = nigel_core::invoicing::reminders::simulate_reminders(
+        &conn,
+        &scratch,
+        from,
+        through,
+        settings.reminder_offsets.as_deref(),
+    );
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", scratch.display()));
+    }
+    print!("{}", simulation_text(from, through, &days?));
+    Ok(())
+}
+
+/// The days of a simulation, as `simulate` prints them.
+fn simulation_text(from: &str, through: &str, days: &[(String, ReminderRunReport)]) -> String {
+    let mut out = format!(
+        "Runs simulated each day from {from} through {through}, going by the payments recorded \
+         so far. Nothing was sent and the books are unchanged.\n"
+    );
+    let mut count = 0;
+    for (day, report) in days {
+        let lines: Vec<String> = report
+            .reminders
+            .iter()
+            .filter(|r| r.state != SendState::NothingToSend)
+            .map(|r| {
+                let mut shown = r.clone();
+                if shown.state == SendState::Sent {
+                    count += 1;
+                    shown.state = SendState::WouldSend;
+                }
+                line(&shown)
+            })
+            .collect();
+        if !lines.is_empty() {
+            out.push_str(&format!("{day}\n{}\n", lines.join("\n")));
+        }
+    }
+    if let Some((_, first)) = days.first() {
+        if !first.skipped.is_empty() {
+            out.push_str("Not reminded:\n");
+            for skipped in &first.skipped {
+                out.push_str(&format!("{}\n", skipped_line(skipped)));
+            }
+        }
+    }
+    out.push_str(&format!("{count} reminder(s) in {} day(s).\n", days.len()));
+    out
 }
 
 /// What the payment sync before a live run did, as `notice:` lines.
@@ -292,7 +356,7 @@ pub fn set_for_invoice(number: i64, enabled: bool) -> Result<()> {
 pub fn set_global(enabled: bool, yes: bool, today: &str) -> Result<()> {
     let conn = open_books()?;
     if !enabled {
-        switch_reminders(&conn, false)?;
+        switch_reminders_off(&conn)?;
         println!("Reminders are off. `nigel invoice remind run` sends nothing.");
         return Ok(());
     }
@@ -301,8 +365,8 @@ pub fn set_global(enabled: bool, yes: bool, today: &str) -> Result<()> {
         return Ok(());
     }
     let settings = try_load_settings()?;
-    let mut policy = reminder_policy(&conn, settings.reminder_offsets.as_deref())?;
-    policy.enabled = true;
+    let legacy = settings.reminder_offsets.as_deref();
+    let policy = reminder_policy_turning_on(&conn, legacy)?;
     if policy.is_empty() {
         println!(
             "`reminder_offsets` in settings.json is empty, so there is nothing to send. \
@@ -328,7 +392,7 @@ pub fn set_global(enabled: bool, yes: bool, today: &str) -> Result<()> {
         println!("Reminders stay off.");
         return Ok(());
     }
-    switch_reminders(&conn, true)?;
+    switch_reminders_on(&conn, legacy, today)?;
     println!("Reminders are on. `nigel invoice remind run` sends what is due; schedule it daily.");
     Ok(())
 }
@@ -408,10 +472,16 @@ pub fn set_cadence(cadence: Cadence, today: &str) -> Result<()> {
     let settings = try_load_settings()?;
     let conn = open_books()?;
     let legacy = settings.reminder_offsets.as_deref();
-    let (before, _) = nigel_core::invoicing::cadence::resolve_cadence(&conn, legacy)?;
+    let before = nigel_core::invoicing::cadence::resolve_cadence(&conn, legacy)
+        .ok()
+        .map(|(cadence, _)| cadence);
     let saved = save_cadence(&conn, cadence, legacy, today)?;
     println!("Cadence saved: {}.", saved.summary());
-    if saved != before {
+    let took_effect_today = matches!(
+        reminder_policy(&conn, legacy)?.pass_over(),
+        PassOver::Before(day) if day.format("%Y-%m-%d").to_string() == today
+    );
+    if before.as_ref() != Some(&saved) && took_effect_today {
         println!(
             "Steps that already fell for open invoices are passed over, not sent late: the next \
              run sends at most one reminder per invoice."

@@ -15,10 +15,11 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::invoicing::cadence::{
-    resolve_cadence, sample_dates, save_cadence, Cadence, CadenceSource, SampleDate,
+    resolve_cadence_for_display, sample_dates, save_cadence, Cadence, CadenceSource, SampleDate,
 };
 use crate::invoicing::reminders::{
-    preview_reminders, reminder_policy, reminders_switched_on, switch_reminders, SendState,
+    preview_reminders, reminder_policy_turning_on, reminders_switched_on, switch_reminders_off,
+    switch_reminders_on, SendState, FINISHED,
 };
 
 use super::super::error::{ApiError, ApiResult};
@@ -76,9 +77,36 @@ pub struct ReminderSettings {
     #[serde(flatten)]
     preview: CadencePreview,
     /// Present when settings.json could not be read, so its deprecated
-    /// `reminder_offsets` were not.
+    /// `reminder_offsets` were not, or when the cadence saved in the books
+    /// cannot be read and `cadence` is the one that would apply without it.
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
+}
+
+/// A cadence as a request carries it. A field this version does not know is
+/// refused here, where it is a typo, though a stored cadence tolerates one.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CadenceBody {
+    #[serde(default)]
+    before: Vec<i64>,
+    #[serde(default)]
+    after: Vec<i64>,
+    #[serde(default)]
+    every: Option<i64>,
+    #[serde(default)]
+    stop_after_days: Option<i64>,
+}
+
+impl From<CadenceBody> for Cadence {
+    fn from(body: CadenceBody) -> Self {
+        Self {
+            before: body.before,
+            after: body.after,
+            every: body.every,
+            stop_after_days: body.stop_after_days,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -134,7 +162,11 @@ fn settings_of(
     warning: Option<String>,
     due: NaiveDate,
 ) -> crate::error::Result<ReminderSettings> {
-    let (cadence, source) = resolve_cadence(conn, legacy)?;
+    let (cadence, source, unreadable) = resolve_cadence_for_display(conn, legacy)?;
+    let warning = match (warning, unreadable) {
+        (Some(a), Some(b)) => Some(format!("{a} {b}")),
+        (a, b) => a.or(b),
+    };
     Ok(ReminderSettings {
         enabled: reminders_switched_on(conn)?,
         preview: preview_of(&cadence, due),
@@ -164,8 +196,9 @@ async fn get_reminders(
 /// never sent late.
 async fn put_cadence(
     State(state): State<AppState>,
-    ApiJson(cadence): ApiJson<Cadence>,
+    ApiJson(cadence): ApiJson<CadenceBody>,
 ) -> ApiResult<Json<ReminderSettings>> {
+    let cadence = Cadence::from(cadence);
     let due = sample_due(None)?;
     let (legacy, warning) = legacy_offsets();
     let today = crate::clock::today();
@@ -180,7 +213,7 @@ async fn put_cadence(
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PreviewRequest {
-    cadence: Cadence,
+    cadence: CadenceBody,
     due: Option<String>,
 }
 
@@ -190,9 +223,10 @@ struct PreviewRequest {
 async fn post_preview(
     ApiJson(request): ApiJson<PreviewRequest>,
 ) -> ApiResult<Json<CadencePreview>> {
-    request.cadence.validate()?;
+    let cadence = Cadence::from(request.cadence);
+    cadence.validate()?;
     let due = sample_due(request.due.as_deref())?;
-    Ok(Json(preview_of(&request.cadence, due)))
+    Ok(Json(preview_of(&cadence, due)))
 }
 
 /// One invoice the first run would remind.
@@ -229,15 +263,17 @@ pub struct FirstRun {
     summary: String,
     reminders: Vec<FirstRunReminder>,
     skipped: Vec<FirstRunSkipped>,
+    /// Open invoices that had every reminder of a cadence that did not
+    /// repeat, and that the cadence in effect does not restart.
+    finished: Vec<FirstRunSkipped>,
 }
 
 async fn get_first_run(State(state): State<AppState>) -> ApiResult<Json<FirstRun>> {
     let (legacy, _) = legacy_offsets();
     let today = crate::clock::today();
     let first_run = with_conn(&state, move |conn| {
-        let mut policy = reminder_policy(conn, legacy.as_deref())?;
-        let enabled = policy.enabled;
-        policy.enabled = true;
+        let enabled = reminders_switched_on(conn)?;
+        let policy = reminder_policy_turning_on(conn, legacy.as_deref())?;
         let report = preview_reminders(conn, &today, &policy)?;
         Ok(FirstRun {
             enabled,
@@ -260,9 +296,20 @@ async fn get_first_run(State(state): State<AppState>) -> ApiResult<Json<FirstRun
                     })
                 })
                 .collect(),
+            finished: report
+                .skipped
+                .iter()
+                .filter(|s| s.reason == FINISHED)
+                .map(|s| FirstRunSkipped {
+                    number: s.number,
+                    client_name: s.client_name.clone(),
+                    reason: s.reason,
+                })
+                .collect(),
             skipped: report
                 .skipped
                 .into_iter()
+                .filter(|s| s.reason != FINISHED)
                 .map(|s| FirstRunSkipped {
                     number: s.number,
                     client_name: s.client_name,
@@ -284,22 +331,27 @@ struct EnabledRequest {
 /// `PUT /api/settings/reminders/enabled`: turn reminders on or off for these
 /// books. Settles on the state asked for, so a repeat is a no-op. Turning them
 /// on under a cadence with nothing in it is refused: there would be nothing to
-/// send.
+/// send. Books that have sent reminders before pass over what fell while they
+/// were off.
 async fn put_enabled(
     State(state): State<AppState>,
     ApiJson(request): ApiJson<EnabledRequest>,
 ) -> ApiResult<Json<ReminderSettings>> {
     let due = sample_due(None)?;
     let (legacy, warning) = legacy_offsets();
+    let today = crate::clock::today();
     let settings = with_conn(&state, move |conn| {
-        if request.enabled && reminder_policy(conn, legacy.as_deref())?.is_empty() {
+        if !request.enabled {
+            switch_reminders_off(conn)?;
+        } else if reminder_policy_turning_on(conn, legacy.as_deref())?.is_empty() {
             return Err(crate::error::NigelError::Invalid(
                 "The cadence has no reminders in it, so there would be nothing to send. Set a \
                  cadence first."
                     .to_string(),
             ));
+        } else {
+            switch_reminders_on(conn, legacy.as_deref(), &today)?;
         }
-        switch_reminders(conn, request.enabled)?;
         settings_of(conn, legacy.as_deref(), warning, due)
     })
     .await?;

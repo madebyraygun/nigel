@@ -41,7 +41,7 @@ const SOURCE_NOTE: Record<CadenceSource, string> = {
   books: '',
   default: 'This is the default cadence. Save it, or change it, to keep it with these books.',
   settings:
-    'This cadence comes from reminder_offsets in settings.json, which is no longer the place for it. Save it here to keep it with these books.',
+    'This cadence comes from reminder_offsets in settings.json, which is deprecated. Save it here to keep it with these books.',
 };
 
 /**
@@ -281,10 +281,23 @@ export class WcReminderSettings extends LitElement {
   private onDiscard = () => this.emit('nc-cadence-discard');
   private onDefault = () => this.emit('nc-cadence-default');
 
-  private fieldError(field: CadenceField) {
-    return this.errorField === field && this.error
-      ? html`<p class="error" role="alert" data-field-error=${field}>${this.error}</p>`
-      : nothing;
+  private errorFor(field: CadenceField): string {
+    return this.errorField === field ? this.error : '';
+  }
+
+  /**
+   * A field's hint, with its error after it. `wa-input` describes its input by
+   * the hint slot, so the error is read with the field it belongs to.
+   */
+  private hint(field: CadenceField, text: string) {
+    const error = this.errorFor(field);
+    return html`<span slot="hint"
+      >${text}${
+        error
+          ? html`${text ? ' ' : ''}<span class="error" data-field-error=${field}>${error}</span>`
+          : nothing
+      }</span
+    >`;
   }
 
   private renderSwitch() {
@@ -316,27 +329,27 @@ export class WcReminderSettings extends LitElement {
             <wa-input
               data-before
               label="Days before the due date"
-              hint="Separate several with commas, such as 7, 3."
               inputmode="numeric"
               autocomplete="off"
               .value=${live(draft.before)}
+              custom-error=${this.errorFor('before') || nothing}
               ?disabled=${locked}
               @input=${this.onBefore}
-            ></wa-input>
-            ${this.fieldError('before')}
+              >${this.hint('before', 'Separate several with commas, such as 7, 3.')}</wa-input
+            >
           </div>
           <div>
             <wa-input
               data-after
               label="Days after the due date"
-              hint="Such as 7, or 1, 7, 14."
               inputmode="numeric"
               autocomplete="off"
               .value=${live(draft.after)}
+              custom-error=${this.errorFor('after') || nothing}
               ?disabled=${locked}
               @input=${this.onAfter}
-            ></wa-input>
-            ${this.fieldError('after')}
+              >${this.hint('after', 'Such as 7, or 1, 7, 14. 0 is the due date itself.')}</wa-input
+            >
           </div>
         </div>
         <div class="repeat">
@@ -357,11 +370,12 @@ export class WcReminderSettings extends LitElement {
                       inputmode="numeric"
                       autocomplete="off"
                       .value=${live(draft.every)}
+                      custom-error=${this.errorFor('every') || nothing}
                       ?disabled=${locked}
                       @input=${this.onEvery}
-                    ></wa-input>
+                      >${this.hint('every', '')}</wa-input
+                    >
                   </div>
-                  ${this.fieldError('every')}
                   <wa-radio-group
                     data-stop
                     label="Stop"
@@ -381,11 +395,15 @@ export class WcReminderSettings extends LitElement {
                               inputmode="numeric"
                               autocomplete="off"
                               .value=${live(draft.stopAfterDays)}
+                              custom-error=${this.errorFor('stopAfterDays') || nothing}
                               ?disabled=${locked}
                               @input=${this.onStopDays}
-                            ></wa-input>
-                          </div>
-                          ${this.fieldError('stopAfterDays')}`
+                              >${this.hint(
+                                'stopAfterDays',
+                                'A repeat that falls on this day still goes.',
+                              )}</wa-input
+                            >
+                          </div>`
                       : nothing
                   }
                 `
@@ -442,9 +460,9 @@ export class WcReminderSettings extends LitElement {
   private renderSample() {
     const sample = this.sample;
     return html`
-      <section class="card sample" aria-labelledby="sample-heading" aria-live="polite">
+      <section class="card sample" aria-labelledby="sample-heading">
         <h3 id="sample-heading">When reminders go out</h3>
-        <p class="summary" data-summary>
+        <p class="summary" data-summary aria-live="polite">
           ${this.summary ? asSentence(this.summary) : 'Fix the cadence to see when reminders go out.'}
         </p>
         <wa-input

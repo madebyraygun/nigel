@@ -36,23 +36,34 @@ function messageOf(error: unknown, fallback: string): string {
   return error instanceof ApiError ? error.message : fallback;
 }
 
-/** `#1251 Acme Co`, `#1251 Acme Co and #1249 Northwind`, `… and 3 more`. */
+/**
+ * What the first run would send, the cadence it follows, and the open
+ * invoices it does not restart: the question asked before reminders go on.
+ */
 export function firstRunMessage(firstRun: ReminderFirstRun): string {
   const due = firstRun.reminders;
   const cadence = firstRun.summary ? ` They follow: ${firstRun.summary}.` : '';
+  const finished = firstRun.finished;
+  const notRestarted =
+    finished.length === 0
+      ? ''
+      : ` ${namedList(finished)} ${finished.length === 1 ? 'has' : 'have'} had every reminder of the cadence ${finished.length === 1 ? 'it' : 'they'} started on, and ${finished.length === 1 ? 'is' : 'are'} not restarted.`;
   if (due.length === 0) {
-    return `Nothing is due yet, going by the payments recorded so far.${cadence}`;
+    return `Nothing is due yet, going by the payments recorded so far.${cadence}${notRestarted}`;
   }
-  const named = due.slice(0, FIRST_RUN_NAMED).map((r) => `#${r.number} ${r.clientName}`);
-  const rest = due.length - named.length;
-  const list =
-    rest > 0
-      ? `${named.join(', ')} and ${rest} more`
-      : named.length > 1
-        ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}`
-        : named[0];
   const count = due.length === 1 ? '1 reminder' : `${due.length} reminders`;
-  return `The first run would send ${count}, going by the payments recorded so far: ${list}.${cadence}`;
+  return `The first run would send ${count}, going by the payments recorded so far: ${namedList(due)}.${cadence}${notRestarted}`;
+}
+
+/** `#1251 Acme Co`, `#1251 Acme Co and #1252 Globex`, `… and 2 more`. */
+function namedList(invoices: { number: number; clientName: string }[]): string {
+  const named = invoices.slice(0, FIRST_RUN_NAMED).map((r) => `#${r.number} ${r.clientName}`);
+  const rest = invoices.length - named.length;
+  return rest > 0
+    ? `${named.join(', ')} and ${rest} more`
+    : named.length > 1
+      ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}`
+      : named[0];
 }
 
 /**

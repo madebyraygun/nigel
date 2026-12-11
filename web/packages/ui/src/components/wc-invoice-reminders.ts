@@ -44,8 +44,13 @@ const STOPPED: Record<string, string> = {
   no_payment_link:
     'This invoice was not sent from Nigel, so there is no page for a reminder to link to. Send it to start reminders.',
   invoice_off: 'Reminders are off for this invoice. It will not be chased.',
-  global_off: 'Reminders are off for these books. Turn them on in Settings → Reminders.',
+  global_off: 'Reminders are off for these books.',
+  finished:
+    'It had every reminder of the cadence it started on, so the cadence in effect does not restart it.',
 };
+
+/** What the status line adds for someone who can turn reminders on. */
+const GLOBAL_OFF_ADMIN = 'Reminders are off for these books. Turn them on in Settings → Reminders.';
 
 /**
  * Why nothing is pending, or what happens next when something is.
@@ -57,7 +62,9 @@ export function reminderStatusLine(
   stopped: string | null,
   pending: PendingReminderRow[],
   asOf: string,
+  canTurnOn = false,
 ): string {
+  if (stopped === 'global_off' && canTurnOn) return GLOBAL_OFF_ADMIN;
   if (stopped !== null) return STOPPED[stopped] ?? `Reminders are stopped (${stopped}).`;
   const next = pending[0];
   if (!next) return 'Every reminder in the cadence has been dealt with.';
@@ -167,6 +174,13 @@ export class WcInvoiceReminders extends LitElement {
   @property({ type: Boolean, reflect: true })
   busy = false;
 
+  /**
+   * Whoever is looking may turn reminders on for the books — an admin — so
+   * the line that says they are off also says where.
+   */
+  @property({ type: Boolean, attribute: 'can-turn-on' })
+  canTurnOn = false;
+
   private onSwitch = (event: Event): void => {
     event.stopPropagation();
     const { checked } = (event as CustomEvent<NcSwitchChangeDetail>).detail;
@@ -240,7 +254,7 @@ export class WcInvoiceReminders extends LitElement {
     return html`
       <wc-switch-row
         label="Send payment reminders"
-        description=${reminderStatusLine(this.stopped, this.pending, this.asOf)}
+        description=${reminderStatusLine(this.stopped, this.pending, this.asOf, this.canTurnOn)}
         ?checked=${this.enabled}
         ?disabled=${this.busy}
         @nc-switch-change=${this.onSwitch}

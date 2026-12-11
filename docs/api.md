@@ -1115,7 +1115,10 @@ invoice was never sent.
   week until paid` — and `null` when `pending` is all there is.
 - **`stopped`** is why `pending` is empty when something is holding reminders
   back, and `null` otherwise. The first that applies of `void`, `draft`,
-  `paid`, `no_due_date`, `no_payment_link`, `invoice_off`, `global_off`.
+  `paid`, `no_due_date`, `no_payment_link`, `invoice_off`, `global_off`,
+  `finished`. `finished` is an invoice that had every step of a cadence that
+  does not repeat before the cadence in effect took over, and is not
+  restarted.
   `no_payment_link` is an invoice that was never sent from Nigel — an import —
   and so has no published page for a reminder to link to. With `stopped` null
   and `pending` empty, the cadence has run its course.
@@ -2842,18 +2845,21 @@ may read them; only an admin may change them.
   goes on past them (`null` when it does not). `due` is the `?due=` query
   parameter, `YYYY-MM-DD`, or 30 days from today; a malformed one is `400`.
 - **`warning`** is present only when settings.json could not be read, so its
-  `reminder_offsets` were not. The request still succeeds.
+  `reminder_offsets` were not, or when the cadence saved in the books cannot be
+  read; `cadence` is then the one that would apply without it, and a save
+  replaces it. The request still succeeds.
 
 `PUT /api/settings/reminders/cadence` takes a whole cadence — a part left out is
-empty — validates it, stores it, and answers `ReminderSettings`. Every day must
-be a whole number from 1 to 365 and none may be listed twice on one side;
-`every` must be 1 to 365; `stopAfterDays` needs `every`, must be 1 to 365 and
-later than the last `after` day; and the cadence must hold at least one
-reminder. A refusal is `400` with the reason as the message, and nothing is
-written; an unknown field is `400` too. A cadence that differs from the one in
-effect takes effect on the day it is saved: steps that already fell for an
-open invoice are passed over, never sent late (see
-[changing the cadence](invoicing.md#changing-the-cadence)).
+empty — validates it, stores it, and answers `ReminderSettings`. Days `before`
+are whole numbers from 1 to 365, days `after` from 0 (the due date) to 365, and
+none may be listed twice on one side; `every` must be 1 to 365; `stopAfterDays`
+needs `every`, must be 1 to 365 and no earlier than the first repeat (a repeat
+falling on the stop day goes); and the cadence must hold at least one reminder.
+A refusal is `400` with the reason as the message, and nothing is written; an
+unknown field is `400` too. For books that have sent reminders, a cadence that
+differs from the one they last ran under takes effect on the day it is saved:
+steps that already fell for an open invoice are passed over, never sent late
+(see [changing the cadence](invoicing.md#changing-the-cadence)).
 
 `POST /api/settings/reminders/preview` takes `{ "cadence": …, "due"? }` and
 answers `CadencePreview` — `{ summary, sample }`, as above — for a cadence being
@@ -2861,8 +2867,8 @@ edited. It is refused as a save would refuse it and stores nothing.
 
 `GET /api/settings/reminders/first-run` answers what the next run would send
 with reminders on, against the payments already recorded — the preview
-`nigel invoice remind enable` shows before it asks. Nothing is synced, sent or
-recorded:
+`nigel invoice remind enable` shows before it asks, passing over what turning
+them on would pass over. Nothing is synced, sent or recorded:
 
 ```json
 {
@@ -2873,17 +2879,23 @@ recorded:
       "currency": "USD", "offsetDays": 28 }
   ],
   "skipped": [
-    { "number": 1249, "clientName": "Northwind", "reason": "no payment link — …" }
+    { "number": 1249, "clientName": "Globex", "reason": "no payment link — …" }
+  ],
+  "finished": [
+    { "number": 1240, "clientName": "Initech", "reason": "finished — …" }
   ]
 }
 ```
 
 A reminder that would not go carries `problem`, the reason — a client with no
-email address.
+email address. `finished` lists the open invoices the cadence does not restart
+(see `stopped` above).
 
 `PUT /api/settings/reminders/enabled` with `{ "enabled": true }` turns reminders
 on for these books, and `false` turns them off; it answers `ReminderSettings`.
 The body names the state to settle on, so a repeat is a no-op. Turning them on
+for books that have sent reminders before passes over what fell while they
+were off. Turning them on
 under a cadence with no reminders in it — settings.json's `reminder_offsets` set
 to `[]` — is `400`. The SPA reads `first-run` and asks before it sends `true`.
 

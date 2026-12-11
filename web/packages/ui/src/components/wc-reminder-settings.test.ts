@@ -236,6 +236,11 @@ describe('wc-reminder-settings', () => {
       errorField: 'after',
     });
     expect(q(el, '[data-field-error="after"]')?.textContent).toContain('listed twice');
+    // In the field's hint, which the field's input is described by.
+    const after = q(el, '[data-after]')!;
+    expect(q(el, '[data-field-error="after"]')?.closest('[slot="hint"]')?.parentElement).toBe(
+      after,
+    );
     expect(q(el, '[data-error]')).toBeNull();
     expect(q<HTMLButtonElement>(el, '[data-save]')?.disabled).toBe(true);
 
@@ -287,6 +292,12 @@ describe('wc-reminder-settings', () => {
       const el = await mount({ source });
       expect(el.shadowRoot?.textContent ?? '').not.toContain('nigel ');
     }
+  });
+
+  it('announces the summary as it changes without making the date field a live region', async () => {
+    const el = await mount();
+    expect(q(el, '[data-summary]')?.getAttribute('aria-live')).toBe('polite');
+    expect(q(el, '[aria-live] wa-input')).toBeNull();
   });
 });
 

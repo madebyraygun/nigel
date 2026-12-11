@@ -304,6 +304,12 @@ export class NigelInvoicesScreen extends SignalWatcher(LitElement) {
 
   private appStore: AppStore = getAppStore();
 
+  /** Only an admin turns reminders on for the books. */
+  private get canTurnOnReminders(): boolean {
+    const role = this.appStore.session.principal.get()?.role;
+    return role === undefined || role === 'admin';
+  }
+
   /**
    * The route the shown data answers, so a re-render does not refetch.
    *
@@ -996,6 +1002,7 @@ export class NigelInvoicesScreen extends SignalWatcher(LitElement) {
             .pending=${detail.reminders.pending}
             .then=${detail.reminders.then ?? null}
             .stopped=${detail.reminders.stopped}
+            ?can-turn-on=${this.canTurnOnReminders}
             @nc-reminders-change=${this.handleRemindersChange}
           ></wc-invoice-reminders>
         </wc-panel>

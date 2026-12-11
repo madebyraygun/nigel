@@ -765,6 +765,11 @@ pub enum InvoiceRemindCommands {
         /// greeting, body and sign-off
         #[arg(long, requires = "dry_run")]
         show_email: bool,
+        /// With --dry-run, run every day from --today (or today) through this
+        /// date, YYYY-MM-DD, on a copy of the books, and list who would be
+        /// emailed each day. Nothing is sent and the books are not changed
+        #[arg(long, requires = "dry_run", conflicts_with = "show_email")]
+        through: Option<String>,
     },
     /// Put one invoice back in the reminder cadence.
     On {

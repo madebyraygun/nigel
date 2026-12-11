@@ -2033,6 +2033,9 @@ fn reminder_status(state: &ReminderState, today: &str) -> String {
         Some(ReminderStop::GlobalOff) => {
             "off — turn on with `nigel invoice remind enable`".to_string()
         }
+        Some(ReminderStop::Finished) => {
+            "done — had every reminder of the cadence it started on".to_string()
+        }
         None => match state.pending.first() {
             None => "done — the cadence has run its course".to_string(),
             Some(next) if next.due_on.as_str() <= today => {
@@ -2836,6 +2839,10 @@ mod tests {
             (
                 ReminderStop::GlobalOff,
                 "off — turn on with `nigel invoice remind enable`",
+            ),
+            (
+                ReminderStop::Finished,
+                "done — had every reminder of the cadence it started on",
             ),
         ] {
             assert_eq!(reminder_status(&state(Some(stop)), "2026-08-01"), expected);

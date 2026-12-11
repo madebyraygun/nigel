@@ -479,11 +479,18 @@ fn dispatch(command: Commands) -> error::Result<()> {
                     today,
                     dry_run,
                     show_email,
-                } => cli::invoice_remind::run(
-                    today.as_deref().unwrap_or(&cli::today()),
-                    dry_run,
-                    show_email,
-                ),
+                    through,
+                } => match through {
+                    Some(through) => cli::invoice_remind::simulate(
+                        today.as_deref().unwrap_or(&cli::today()),
+                        &through,
+                    ),
+                    None => cli::invoice_remind::run(
+                        today.as_deref().unwrap_or(&cli::today()),
+                        dry_run,
+                        show_email,
+                    ),
+                },
                 InvoiceRemindCommands::On { number } => {
                     cli::invoice_remind::set_for_invoice(number, true)
                 }

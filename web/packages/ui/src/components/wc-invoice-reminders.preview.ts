@@ -129,7 +129,20 @@ const preview: Preview = {
           <wc-invoice-reminders
             enabled
             as-of="2026-08-23"
+            can-turn-on
             .stopped=${'global_off'}
+          ></wc-invoice-reminders>
+        </div>`,
+    },
+    {
+      name: 'finished',
+      render: () =>
+        html`<div style=${width}>
+          <wc-invoice-reminders
+            enabled
+            as-of="2026-12-12"
+            .history=${sentSoFar}
+            .stopped=${'finished'}
           ></wc-invoice-reminders>
         </div>`,
     },

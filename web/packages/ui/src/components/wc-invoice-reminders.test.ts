@@ -77,13 +77,20 @@ describe('reminderStatusLine', () => {
       'no_payment_link',
       'invoice_off',
       'global_off',
+      'finished',
     ]) {
       const line = reminderStatusLine(reason, PENDING, '2026-08-23');
       expect(line, reason).not.toContain('Reminders are stopped (');
       expect(line, reason).not.toContain('next reminder');
     }
-    expect(reminderStatusLine('global_off', [], '')).toContain('Settings → Reminders');
-    expect(reminderStatusLine('global_off', [], '')).not.toContain('nigel');
+    expect(reminderStatusLine('global_off', [], '', true)).toContain('Settings → Reminders');
+    expect(reminderStatusLine('global_off', [], '', true)).not.toContain('nigel');
+  });
+
+  it('tells only someone who can turn reminders on where to do it', async () => {
+    expect(reminderStatusLine('global_off', [], '')).toBe('Reminders are off for these books.');
+    const el = await mount({ stopped: 'global_off', canTurnOn: true });
+    expect(switchRow(el).description).toContain('Turn them on in Settings → Reminders.');
   });
 
   it('shows a reason it does not know rather than hiding that reminders stopped', () => {

@@ -79,6 +79,7 @@ describe('firstRunMessage', () => {
         summary: '3 days before, 7 days after, then every week until paid',
         reminders: [reminder(1251, 'Acme Co'), reminder(1252, 'Globex')],
         skipped: [],
+        finished: [],
       }),
     ).toBe(
       'The first run would send 2 reminders, going by the payments recorded so far: #1251 Acme Co and #1252 Globex. They follow: 3 days before, 7 days after, then every week until paid.',
@@ -93,6 +94,7 @@ describe('firstRunMessage', () => {
         summary: '',
         reminders: many,
         skipped: [],
+        finished: [],
       }),
     ).toContain('#1005 Initech and 2 more.');
     expect(
@@ -101,8 +103,23 @@ describe('firstRunMessage', () => {
         summary: '',
         reminders: [],
         skipped: [],
+        finished: [],
       }),
     ).toBe('Nothing is due yet, going by the payments recorded so far.');
+  });
+
+  it('names the invoices the cadence does not restart', () => {
+    expect(
+      firstRunMessage({
+        enabled: false,
+        summary: '',
+        reminders: [],
+        skipped: [],
+        finished: [{ number: 1240, clientName: 'Initech', reason: 'finished' }],
+      }),
+    ).toBe(
+      'Nothing is due yet, going by the payments recorded so far. #1240 Initech has had every reminder of the cadence it started on, and is not restarted.',
+    );
   });
 
   it('never names a command', () => {
@@ -112,6 +129,7 @@ describe('firstRunMessage', () => {
         summary: 'x',
         reminders: [],
         skipped: [],
+        finished: [],
       }),
     ).not.toContain('nigel');
   });

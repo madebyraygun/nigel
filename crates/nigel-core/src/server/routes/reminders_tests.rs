@@ -76,7 +76,12 @@ async fn a_saved_cadence_round_trips_and_is_read_back_from_the_books() {
     let read = ok_json(&app, "/api/settings/reminders", &token).await;
     assert_eq!(read["cadence"], saved["cadence"]);
     let conn = crate::db::open_connection(&db_path, None).unwrap();
-    assert!(crate::db::read_metadata(&conn, "reminder_cadence_since")
+    assert_eq!(
+        crate::db::read_metadata(&conn, "reminder_cadence_since").unwrap(),
+        None,
+        "books that never sent a reminder pass nothing over"
+    );
+    assert!(crate::db::read_metadata(&conn, "reminder_cadence_applied")
         .unwrap()
         .is_some());
 }
@@ -88,7 +93,12 @@ async fn a_refused_cadence_says_why_and_stores_nothing() {
     let (app, token) = app_for(&db_path);
 
     for (body, says) in [
-        (json!({"after": [0]}), "from 1 to 365"),
+        (json!({"before": [0]}), "from 1 to 365"),
+        (json!({"after": [-1]}), "from 0 to 365"),
+        (
+            json!({"after": [7], "every": 30, "stopAfterDays": 10}),
+            "allows none",
+        ),
         (json!({"after": [7, 7]}), "listed twice"),
         (json!({"after": [7], "every": 0}), "repeat every"),
         (
@@ -316,4 +326,36 @@ async fn only_an_admin_changes_reminders() {
         None
     );
     assert!(!crate::invoicing::reminders::reminders_switched_on(&conn).unwrap());
+}
+
+#[tokio::test]
+async fn an_unreadable_saved_cadence_is_shown_with_a_warning_and_a_save_replaces_it() {
+    let _config = TempConfig::new();
+    let (_dir, db_path) = seeded_db();
+    let (app, token) = app_for(&db_path);
+    {
+        let conn = crate::db::open_connection(&db_path, None).unwrap();
+        crate::db::set_metadata(&conn, "reminder_cadence", "{not json").unwrap();
+    }
+
+    let read = ok_json(&app, "/api/settings/reminders", &token).await;
+    assert_eq!(read["source"], "default", "{read}");
+    assert!(
+        read["warning"]
+            .as_str()
+            .unwrap()
+            .contains("save one to replace it"),
+        "{read}"
+    );
+
+    let (status, saved) = put_json(
+        &app,
+        "/api/settings/reminders/cadence",
+        &token,
+        &json!({"before": [3], "after": [7], "every": 7}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["source"], "books");
+    assert!(saved.get("warning").is_none(), "{saved}");
 }

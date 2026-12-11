@@ -336,13 +336,13 @@ export const DEFAULT_CADENCE: ReminderCadence = {
 
 /** The server's validation, enough of it to drive the screen's refusals. */
 export function cadenceRefusal(cadence: ReminderCadence): string | null {
-  for (const [days, side] of [
-    [cadence.before, "before"],
-    [cadence.after, "after"],
+  for (const [days, side, least] of [
+    [cadence.before, "before", 1],
+    [cadence.after, "after", 0],
   ] as const) {
     for (const [i, day] of days.entries()) {
-      if (!Number.isInteger(day) || day < 1 || day > 365) {
-        return `Days ${side} the due date must be whole days from 1 to 365; ${day} is not.`;
+      if (!Number.isInteger(day) || day < least || day > 365) {
+        return `Days ${side} the due date must be whole days from ${least} to 365; ${day} is not.`;
       }
       if (days.indexOf(day) !== i) {
         return `${day} days ${side} the due date is listed twice.`;
@@ -356,9 +356,9 @@ export function cadenceRefusal(cadence: ReminderCadence): string | null {
     if (cadence.every === null) {
       return "A stop applies to repeating reminders: set how often they repeat, or repeat until paid.";
     }
-    const last = Math.max(0, ...cadence.after);
-    if (cadence.stopAfterDays <= last) {
-      return `Repeats would stop at ${cadence.stopAfterDays} days overdue, which is not after the last reminder. Make the stop later.`;
+    const first = Math.max(0, ...cadence.after) + cadence.every;
+    if (cadence.stopAfterDays < first) {
+      return `The first repeat falls ${first} days overdue, so a stop at ${cadence.stopAfterDays} days allows none. Make the stop ${first} days or later.`;
     }
   }
   if (cadence.before.length === 0 && cadence.after.length === 0 && cadence.every === null) {
@@ -1213,6 +1213,7 @@ export class FakeApiClient implements ApiClient {
       },
     ],
     skipped: [],
+    finished: [],
   };
   /** The sample's due date when none is asked for. */
   reminderSampleDue = "2027-01-15";

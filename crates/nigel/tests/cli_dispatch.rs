@@ -6068,7 +6068,7 @@ fn the_reminder_cadence_is_shown_and_saved_from_the_cli() {
         predicate::str::contains(
             "Cadence saved: 3 days before, 7 days after, then every 2 weeks until 60 days overdue.",
         )
-        .and(predicate::str::contains("passed over, not sent late")),
+        .and(predicate::str::contains("passed over").not()),
     );
     remind(&env, &["cadence", "--due", "2027-01-15"])
         .success()
@@ -6080,9 +6080,24 @@ fn the_reminder_cadence_is_shown_and_saved_from_the_cli() {
         );
 
     // Refused whole: nothing is saved.
-    remind(&env, &["cadence", "set", "--after", "0"])
+    remind(&env, &["cadence", "set", "--before", "0"])
         .failure()
         .stderr(predicate::str::contains("from 1 to 365"));
+    remind(
+        &env,
+        &[
+            "cadence",
+            "set",
+            "--after",
+            "7",
+            "--every",
+            "30",
+            "--stop-after",
+            "10",
+        ],
+    )
+    .failure()
+    .stderr(predicate::str::contains("allows none"));
     remind(&env, &["cadence", "set", "--after", "7,7"])
         .failure()
         .stderr(predicate::str::contains("listed twice"));
@@ -6216,4 +6231,40 @@ fn a_reminder_run_lists_an_invoice_with_no_payment_link_as_skipped() {
         .stdout(predicate::str::contains("0 reminder(s) would be sent").and(
             predicate::str::contains("#1248  Acme Co  skipped: no payment link"),
         ));
+}
+
+#[test]
+fn a_dry_run_over_a_range_of_days_lists_who_would_be_emailed_each_day() {
+    let env = TestEnv::new();
+    init_with_an_open_invoice(&env);
+
+    remind(
+        &env,
+        &[
+            "run",
+            "--dry-run",
+            "--today",
+            "2026-08-10",
+            "--through",
+            "2026-08-22",
+        ],
+    )
+    .success()
+    .stdout(
+        predicate::str::contains("Runs simulated each day from 2026-08-10 through 2026-08-22")
+            .and(predicate::str::contains(
+                "2026-08-11\n  #1248  Acme Co  $1,500.00  due 2026-08-14  would send (3 days before due)",
+            ))
+            .and(predicate::str::contains(
+                "2026-08-21\n  #1248  Acme Co  $1,500.00  due 2026-08-14  would send (7 days after due)",
+            ))
+            .and(predicate::str::contains("2 reminder(s) in 13 day(s).")),
+    );
+    let rows: i64 = env
+        .db()
+        .query_row("SELECT COUNT(*) FROM invoice_reminders", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "the books are unchanged");
+
+    remind(&env, &["run", "--through", "2026-08-22"]).failure();
 }
