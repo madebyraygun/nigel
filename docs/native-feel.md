@@ -82,6 +82,20 @@ sentences — a client's billing address, an invoice's notes and terms, a
 memo — keep spellcheck on, because that is exactly the content a spelling
 correction is for.
 
+## Field text on a touch screen
+
+iOS Safari zooms the page when someone focuses a field whose text is under
+16px, and the app never reloads to undo it, so a zoom taken on the sign-in
+form leaves the dashboard behind it wider than the phone. Under
+`(pointer: coarse)` the theme sets `--nc-font-size-field-floor` to 16px
+(0px under a mouse), and every field that takes typing reads
+`max(<its size>, var(--nc-font-size-field-floor))`: Web Awesome fields
+through `--wa-form-control-value-font-size`, `wa-textarea` through a part
+rule in `controlsCss`, and a native `input`, `textarea` or `select` in its
+own rule. `field-font-floor.test.ts` in `apps/app` scans the app and
+`@nigel/ui` for a field that sets its font without it. Zoom itself stays
+on: the viewport tag never carries `maximum-scale` or `user-scalable=no`.
+
 ## The shell
 
 The frame follows the app-refresh handoff (`docs/design/app-refresh/README.md`,

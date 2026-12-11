@@ -203,7 +203,7 @@ export const waContractCss = css`
     --wa-form-control-label-line-height: var(--wa-line-height-condensed);
 
     --wa-form-control-value-color: var(--wa-color-text);
-    --wa-form-control-value-font-size: var(--wa-font-size-base);
+    --wa-form-control-value-font-size: max(var(--wa-font-size-base), var(--nc-font-size-field-floor));
     --wa-form-control-value-font-weight: var(--wa-font-weight-normal);
     --wa-form-control-value-line-height: var(--wa-line-height-condensed);
 

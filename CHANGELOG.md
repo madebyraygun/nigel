@@ -9,6 +9,9 @@
 - **Email greetings refuse an unclosed placeholder** — a greeting or sign-off that opens `${` and never closes it, such as `Hi ${firstName,`, is refused when saved or sent rather than mailed as written
 - **`nigel invoice remind run --dry-run --show-email`** prints each reminder the run would send in full, greeting and sign-off included
 
+### Fixed
+- **The web app fits a phone after sign-in** — on an iPhone, tapping a sign-in field zoomed the page because field text was under 16px, and the zoom carried over to the dashboard, cutting off its heading and the review button and hiding the menu button above the screen. On a touch screen every text field now sets at least 16px, so iOS no longer zooms; pinch-zoom still works. Desktop sizes are unchanged
+
 ## [1.2.0] - 2026-12-10
 
 ### Added

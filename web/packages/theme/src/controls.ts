@@ -283,6 +283,13 @@ export const controlsCss = css`
     outline-offset: 0;
   }
 
+  /* wa-input sets its value in --wa-form-control-value-font-size, which
+     carries the touch-screen floor from the theme. wa-textarea inherits its
+     host's size instead, so it is held to the same floor here. */
+  wa-textarea::part(textarea) {
+    font-size: max(1em, var(--nc-font-size-field-floor));
+  }
+
   wa-input:focus-within::part(base),
   wa-textarea:focus-within::part(base),
   wa-select:focus-within::part(combobox),
