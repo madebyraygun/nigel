@@ -4,7 +4,7 @@ title: Sparkle updater hook against the licensed feed
 status: To Do
 assignee: []
 created_date: '2026-09-15 16:07'
-updated_date: '2026-10-07 18:44'
+updated_date: '2026-12-11 15:42'
 labels:
   - swift
   - macos
@@ -29,3 +29,9 @@ Phase 3. A Sparkle integration whose feed URL is configuration the paid pipeline
 - [ ] #2 No feed URL, public key or signing identity is committed; CI is unchanged
 - [ ] #3 TASK-33.5 is closed for macOS against this task
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Cut. The Mac App Store is the only Mac channel (decision-9): Apple updates the store app, guideline 2.4.5 forbids it an updater of its own, and there is no direct Mac download or licensed feed left for Sparkle to read. A build from source updates by rebuilding. Nothing of this task survives in a reduced form.
+<!-- SECTION:NOTES:END -->

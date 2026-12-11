@@ -4,7 +4,7 @@ title: Content-Security-Policy for nigel serve
 status: To Do
 assignee: []
 created_date: '2026-10-24 21:38'
-updated_date: '2026-10-24 21:54'
+updated_date: '2026-12-11 15:44'
 labels:
   - multiuser
   - security
@@ -18,7 +18,7 @@ priority: high
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Before a Nigel server is exposed on a public URL (multiuser phase 1, decision-11), every response carries a Content-Security-Policy that limits scripts, styles, frames, images and connections to what the app needs, so an injected script cannot load or exfiltrate. Must be checked against Web Awesome (shadow DOM styles, adopted stylesheets), the invoice/document preview frame and blob/PDF previews, fonts, and the Tauri/Swift shells' scheme origins.
+Before a Nigel server is exposed on a public URL, every response carries a Content-Security-Policy that limits scripts, styles, frames, images and connections to what the app needs, so an injected script cannot load or exfiltrate. Must be checked against Web Awesome (shadow DOM styles, adopted stylesheets), the invoice/document preview frame and blob/PDF previews, fonts, and the Tauri/Swift shells' scheme origins.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
