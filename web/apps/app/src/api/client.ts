@@ -27,6 +27,9 @@ import {
   type ClientDetail,
   type ClientPatch,
   type Company,
+  type EmailTemplate,
+  type EmailTemplateDraft,
+  type EmailTemplateTestResult,
   type ConfirmImportRequest,
   type CategoryPatch,
   type CountersignRequest,
@@ -551,6 +554,16 @@ export interface ApiClient {
   updateAppSettings(input: UpdateAppSettingsRequest): Promise<AppSettings>;
   getCompany(): Promise<Company>;
   setCompany(input: Company): Promise<Company>;
+  /** Every email a client receives, with its template. */
+  getEmailTemplates(): Promise<EmailTemplate[]>;
+  /** Save a template; a part equal to the default is not stored. */
+  saveEmailTemplate(key: string, draft: EmailTemplateDraft): Promise<EmailTemplate>;
+  /** Back to the built-in wording. */
+  resetEmailTemplate(key: string): Promise<EmailTemplate>;
+  /** The draft filled from a sample record. Writes nothing. */
+  previewEmailTemplate(key: string, draft: EmailTemplateDraft): Promise<EmailPreview>;
+  /** The sample, marked as a test, emailed to the signed-in operator alone. */
+  sendEmailTemplateTest(key: string, draft: EmailTemplateDraft): Promise<EmailTemplateTestResult>;
   /** Answers with the status of the database it switched to. */
   setDataDir(path: string): Promise<StatusResponse>;
   setPassword(input: SetPasswordRequest): Promise<PasswordStateResponse>;
@@ -818,6 +831,35 @@ export class FetchApiClient implements ApiClient {
 
   setCompany(input: Company): Promise<Company> {
     return this.request<Company>('PUT', '/settings/company', input);
+  }
+
+  async getEmailTemplates(): Promise<EmailTemplate[]> {
+    const list = await this.request<{ emails: EmailTemplate[] }>('GET', '/settings/emails');
+    return list.emails;
+  }
+
+  saveEmailTemplate(key: string, draft: EmailTemplateDraft): Promise<EmailTemplate> {
+    return this.request<EmailTemplate>('PUT', `/settings/emails/${encodeURIComponent(key)}`, draft);
+  }
+
+  resetEmailTemplate(key: string): Promise<EmailTemplate> {
+    return this.request<EmailTemplate>('DELETE', `/settings/emails/${encodeURIComponent(key)}`);
+  }
+
+  previewEmailTemplate(key: string, draft: EmailTemplateDraft): Promise<EmailPreview> {
+    return this.request<EmailPreview>(
+      'POST',
+      `/settings/emails/${encodeURIComponent(key)}/preview`,
+      draft,
+    );
+  }
+
+  sendEmailTemplateTest(key: string, draft: EmailTemplateDraft): Promise<EmailTemplateTestResult> {
+    return this.request<EmailTemplateTestResult>(
+      'POST',
+      `/settings/emails/${encodeURIComponent(key)}/test`,
+      draft,
+    );
   }
 
   async setDataDir(path: string): Promise<StatusResponse> {

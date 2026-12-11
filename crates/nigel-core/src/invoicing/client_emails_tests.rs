@@ -164,7 +164,7 @@ fn the_default_document_templates_read_exactly_as_the_built_in_emails() {
 
 #[test]
 fn the_default_closing_and_signed_templates_read_exactly_as_the_built_in_emails() {
-    let lines = vec![
+    let lines = [
         "Accepted by Pat Example, on behalf of Cedar Systems, on 2026-11-20.".to_string(),
         "Countersigned by Jo Example on 2026-11-21.".to_string(),
     ];
@@ -366,8 +366,11 @@ fn test_conn() -> (tempfile::TempDir, Connection) {
     (dir, conn)
 }
 
+/// To, cc, subject and body of one sent email.
+type Sent = (String, Vec<String>, String, String);
+
 #[derive(Default)]
-struct Recorder(RefCell<Vec<(String, Vec<String>, String, String)>>);
+struct Recorder(RefCell<Vec<Sent>>);
 
 impl Mailer for Recorder {
     fn send(&self, mail: &OutgoingMail<'_>) -> Result<()> {

@@ -91,16 +91,33 @@ describe('settings screen', () => {
     expect(index?.groups.map((g) => g.label)).toEqual(['This book', 'This device']);
     expect(index?.groups.flatMap((g) => g.items.map((i) => i.id))).toEqual([
       'letterhead',
+      'emails',
       'security',
       'bank-sync',
       'location',
       'appearance',
       'updates',
     ]);
-    for (const id of ['letterhead', 'security', 'bank-sync', 'location', 'appearance', 'updates']) {
+    for (const id of ['letterhead', 'emails', 'security', 'bank-sync', 'location', 'appearance', 'updates']) {
       expect(section(el, id), id).toBeTruthy();
     }
     expect(index?.active).toBe('letterhead');
+  });
+
+  it('links Letterhead and Emails to each other', async () => {
+    const { el } = await mount();
+    const emails = section(el, 'emails');
+    const letterhead = section(el, 'letterhead');
+    expect(emails?.querySelector('nigel-settings-emails')).toBeTruthy();
+    const toLetterhead = emails?.querySelector('a[href="#letterhead"]') as HTMLElement;
+    const toEmails = letterhead?.querySelector('a[href="#emails"]') as HTMLElement;
+    expect(toLetterhead && toEmails).toBeTruthy();
+    const scroll = vi.fn();
+    if (emails) emails.scrollIntoView = scroll;
+    toEmails.click();
+    await el.updateComplete;
+    expect(scroll).toHaveBeenCalled();
+    expect(el.shadowRoot?.querySelector('wc-settings-index')?.active).toBe('emails');
   });
 
   it('scrolls to a section picked from the index and marks it', async () => {

@@ -215,6 +215,10 @@ export class WcEmailPreview extends LitElement {
   @property({ type: Boolean, attribute: 'error-blocks-send' })
   errorBlocksSend = false;
 
+  /** What an error tells the reader to do, in place of the send advice. */
+  @property({ type: String })
+  advice = '';
+
   private renderBody(body: string) {
     return splitPlaceholders(body, this.linkPlaceholders).map((part) =>
       part.placeholder
@@ -250,7 +254,8 @@ export class WcEmailPreview extends LitElement {
 
   render() {
     const count = this.error ? 0 : this.emails.length;
-    const advice = this.errorBlocksSend ? 'Fix the message to send.' : 'You can still send.';
+    const advice =
+      this.advice || (this.errorBlocksSend ? 'Fix the message to send.' : 'You can still send.');
     return html`
       <p class="heading" id="heading">
         ${count > 1 ? `Email preview — ${count} emails` : 'Email preview'}

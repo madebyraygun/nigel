@@ -30,6 +30,8 @@ import { getAppStore, type AppStore } from '../state/app-store.js';
 import type { AppSettings, BankSyncState, Company } from '../api/types.js';
 import type { ScreenContext } from './context.js';
 import { activeSection, scrolledToBottom, scrollingAncestor } from './settings-spy.js';
+import './settings-emails.js';
+import type { NcEmailDirtyDetail } from './settings-emails.js';
 import { setUnsavedChanges, unloadAllowed, type UnsavedChanges } from '../state/unsaved.js';
 import { applyMode, controlsCss, readMode, writeMode, type ColorMode } from '@nigel/theme';
 
@@ -62,6 +64,11 @@ const COMPANY_FIELDS: readonly (keyof Company)[] = [
 const LETTERHEAD_UNSAVED: UnsavedChanges = {
   heading: 'Discard unsaved letterhead changes?',
   message: 'The letterhead has edits that are not saved yet. Leaving now throws them away.',
+};
+
+const EMAILS_UNSAVED: UnsavedChanges = {
+  heading: 'Discard unsaved email changes?',
+  message: 'An email template has edits that are not saved yet. Leaving now throws them away.',
 };
 
 interface PasswordFailure {
@@ -155,6 +162,14 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
         margin: var(--wa-space-xs) 0 0;
       }
 
+      .note a {
+        color: var(--wa-color-brand, inherit);
+      }
+
+      .emails-intro {
+        margin: 0 0 var(--wa-space-s);
+      }
+
       .error {
         color: var(--wa-color-danger);
         font-size: var(--wa-font-size-s);
@@ -214,6 +229,8 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
   @state() private syncConnections = 0;
   @state() private syncError = '';
   @state() private active = 'letterhead';
+  /** Whether the email editor holds unsaved changes. */
+  @state() private emailsDirty = false;
 
   private store: AppStore = getAppStore();
   private savedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -228,7 +245,7 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
    * ours can ask about, so the browser's own prompt does it.
    */
   private onBeforeUnload = (event: BeforeUnloadEvent) => {
-    if (!this.companyDirty || unloadAllowed()) return;
+    if (!this.anyDirty || unloadAllowed()) return;
     event.preventDefault();
     event.returnValue = '';
   };
@@ -247,12 +264,20 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
     (this.scroller ?? window).addEventListener('scroll', this.onScroll, { passive: true });
   }
 
+  private get anyDirty(): boolean {
+    return this.companyDirty || this.emailsDirty;
+  }
+
   updated(): void {
-    const dirty = this.companyDirty;
+    const dirty = this.anyDirty;
     if (dirty === this.reportedDirty) return;
     this.reportedDirty = dirty;
-    setUnsavedChanges(dirty ? LETTERHEAD_UNSAVED : null);
+    setUnsavedChanges(dirty ? (this.companyDirty ? LETTERHEAD_UNSAVED : EMAILS_UNSAVED) : null);
   }
+
+  private onEmailDirty = (event: CustomEvent<NcEmailDirtyDetail>) => {
+    this.emailsDirty = event.detail.dirty;
+  };
 
   disconnectedCallback(): void {
     window.removeEventListener('beforeunload', this.onBeforeUnload);
@@ -289,9 +314,24 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
   }
 
   private goToSection = (event: CustomEvent<NcSettingsSectionDetail>) => {
-    const section = this.shadowRoot?.getElementById(event.detail.id);
+    this.scrollToSection(event.detail.id);
+  };
+
+  /** A link from one section's text to another. */
+  private jumpTo(id: string) {
+    return (event: Event) => {
+      event.preventDefault();
+      this.scrollToSection(id);
+    };
+  }
+
+  private readonly toEmails = this.jumpTo('emails');
+  private readonly toLetterhead = this.jumpTo('letterhead');
+
+  private scrollToSection(id: string): void {
+    const section = this.shadowRoot?.getElementById(id);
     if (!section) return;
-    this.active = event.detail.id;
+    this.active = id;
     // Held while the smooth scroll runs, or the spy would walk the highlight
     // through every section in between — and land on the last one when the
     // section asked for is too close to the bottom to reach the top.
@@ -823,6 +863,11 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
             Closes every invoice, document and reminder email. Leave it empty to add nothing.
             Placeholders: ${greetingPlaceholderList('signOff')}
           </p>
+          <p class="note" data-emails-link>
+            The greetings and the sign-off fill \${greeting} and \${signOff} in each email's
+            template. To change the rest of the wording, see
+            <a href="#emails" @click=${this.toEmails}>Emails</a>.
+          </p>
         </div>
         <wc-logo-field
           name=${company.name}
@@ -956,6 +1001,7 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
         label: 'This book',
         items: [
           { id: 'letterhead', label: 'Letterhead' },
+          { id: 'emails', label: 'Emails' },
           { id: 'security', label: 'Security' },
           { id: 'bank-sync', label: 'Bank sync' },
           { id: 'location', label: 'Location' },
@@ -993,6 +1039,21 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
             ?saved=${this.savedFlash}
           >
             ${this.renderCompanyBody(nameLabel)}
+          </wc-settings-section>
+
+          <wc-settings-section
+            id="emails"
+            heading="Emails"
+            description="The subject and wording of every email your clients receive. Each starts as Nigel's own; change any of them, preview it, and send yourself a test."
+          >
+            <p class="note emails-intro">
+              The greeting and sign-off come from
+              <a href="#letterhead" @click=${this.toLetterhead}>Letterhead</a>.
+            </p>
+            <nigel-settings-emails
+              .client=${this.client}
+              @nc-email-dirty=${this.onEmailDirty}
+            ></nigel-settings-emails>
           </wc-settings-section>
 
           <wc-settings-section id="security" heading="Security">

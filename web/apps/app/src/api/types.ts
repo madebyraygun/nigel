@@ -1526,6 +1526,45 @@ export interface EmailPreview {
   linkPlaceholders: string[];
 }
 
+/** One placeholder an email template may name. */
+export interface EmailTemplatePlaceholder {
+  name: string;
+  description: string;
+  /** The body must name it: the link the email exists to deliver. */
+  required: boolean;
+  /** The subject may name it too. */
+  inSubject: boolean;
+}
+
+/**
+ * `GET /api/settings/emails` — one email a client receives, with the template
+ * in effect and the built-in wording it started from.
+ */
+export interface EmailTemplate {
+  key: string;
+  label: string;
+  description: string;
+  /** Either part differs from the built-in wording. */
+  edited: boolean;
+  subject: string;
+  body: string;
+  defaultSubject: string;
+  defaultBody: string;
+  placeholders: EmailTemplatePlaceholder[];
+}
+
+/** The subject and body of a template as edited. */
+export interface EmailTemplateDraft {
+  subject: string;
+  body: string;
+}
+
+/** `POST /api/settings/emails/{key}/test` — the test as sent, and to whom. */
+export interface EmailTemplateTestResult {
+  sentTo: string;
+  email: EmailPreviewMessage;
+}
+
 /** The document preview's request: the draft greeting and the recipients as they stand. */
 export interface DocumentEmailPreviewRequest extends EmailGreetingOption {
   /** Absent means the default signer. */

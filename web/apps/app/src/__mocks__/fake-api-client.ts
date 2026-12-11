@@ -13,8 +13,12 @@ import type {
   ReportDateParams,
   YearParams,
 } from "../api/client.js";
+import { emailTemplatesFixture } from "../__fixtures__/email-templates.js";
 import type {
   DocumentEmailPreviewRequest,
+  EmailTemplate,
+  EmailTemplateDraft,
+  EmailTemplateTestResult,
   EmailGreetingOption,
   EmailPreview,
   EmailPreviewMessage,
@@ -1111,6 +1115,121 @@ export class FakeApiClient implements ApiClient {
     this.company = { ...input };
     this.status = { ...this.status, companyName: input.name };
     return this.company;
+  }
+
+  emailTemplates: EmailTemplate[] = emailTemplatesFixture();
+  /** Thrown by the list. */
+  emailTemplatesLoadError: Error | null = null;
+  /** Thrown by save, so a refusal can be shown. */
+  emailTemplateSaveError: Error | null = null;
+  /** Thrown by the preview. */
+  emailTemplatePreviewError: Error | null = null;
+  /** Thrown by the test. */
+  emailTemplateTestError: Error | null = null;
+  /** Where a test goes: the signed-in operator. */
+  operatorEmail = "owner@initech.example";
+  /** Every test the fake sent, with its recipient. */
+  sentTests: { key: string; to: string; draft: EmailTemplateDraft }[] = [];
+
+  private emailTemplate(key: string): EmailTemplate {
+    const found = this.emailTemplates.find((t) => t.key === key);
+    if (!found) throw new Error(`no email ${key}`);
+    return found;
+  }
+
+  async getEmailTemplates(): Promise<EmailTemplate[]> {
+    this.calls.push("getEmailTemplates");
+    if (this.emailTemplatesLoadError) throw this.emailTemplatesLoadError;
+    return this.emailTemplates.map((t) => ({ ...t }));
+  }
+
+  async saveEmailTemplate(
+    key: string,
+    draft: EmailTemplateDraft,
+  ): Promise<EmailTemplate> {
+    this.calls.push(`saveEmailTemplate:${key}`);
+    if (this.emailTemplateSaveError) throw this.emailTemplateSaveError;
+    const current = this.emailTemplate(key);
+    const subject = draft.subject.trim();
+    const body = draft.body.trim();
+    const saved = {
+      ...current,
+      subject,
+      body,
+      edited: subject !== current.defaultSubject || body !== current.defaultBody,
+    };
+    this.emailTemplates = this.emailTemplates.map((t) => (t.key === key ? saved : t));
+    return { ...saved };
+  }
+
+  async resetEmailTemplate(key: string): Promise<EmailTemplate> {
+    this.calls.push(`resetEmailTemplate:${key}`);
+    const current = this.emailTemplate(key);
+    const reset = {
+      ...current,
+      subject: current.defaultSubject,
+      body: current.defaultBody,
+      edited: false,
+    };
+    this.emailTemplates = this.emailTemplates.map((t) => (t.key === key ? reset : t));
+    return { ...reset };
+  }
+
+  private sampleFill(text: string): string {
+    const values: Record<string, string> = {
+      greeting: "",
+      signOff: "Thanks,\nInitech",
+      firstName: "Pat",
+      companyName: this.company.name,
+      invoiceNumber: "1001",
+      dueStatus: "3 days overdue",
+      dueSummary: "Invoice 1001 was due 2026-12-02 \u2014 3 days ago.",
+      payLink: "[link created when sent]",
+      subject: "",
+    };
+    return text
+      .replace(/\$\{\s*(\w+)\s*\}/g, (_, name: string) => values[name] ?? "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  async previewEmailTemplate(
+    key: string,
+    draft: EmailTemplateDraft,
+  ): Promise<EmailPreview> {
+    this.calls.push(`previewEmailTemplate:${key}:${JSON.stringify(draft)}`);
+    if (this.emailPreviewGate) await this.emailPreviewGate;
+    if (this.emailTemplatePreviewError) throw this.emailTemplatePreviewError;
+    this.emailTemplate(key);
+    return {
+      emails: [
+        {
+          role: "client",
+          to: "Pat Example <pat@cedar.example>",
+          cc: [],
+          subject: this.sampleFill(draft.subject),
+          body: this.sampleFill(draft.body),
+          attachments: [],
+        },
+      ],
+      linkPlaceholders: ["[link created when sent]"],
+    };
+  }
+
+  async sendEmailTemplateTest(
+    key: string,
+    draft: EmailTemplateDraft,
+  ): Promise<EmailTemplateTestResult> {
+    this.calls.push(`sendEmailTemplateTest:${key}`);
+    if (this.emailTemplateTestError) throw this.emailTemplateTestError;
+    const preview = await this.previewEmailTemplate(key, draft);
+    const email = {
+      ...preview.emails[0]!,
+      to: this.operatorEmail,
+      subject: `[Test] ${preview.emails[0]!.subject}`,
+    };
+    this.sentTests.push({ key, to: this.operatorEmail, draft });
+    return { sentTo: this.operatorEmail, email };
   }
 
   async setDataDir(path: string): Promise<StatusResponse> {

@@ -505,6 +505,31 @@
     "path": "/api/settings/data-dir"
   },
   {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/settings/emails"
+  },
+  {
+    "method": "DELETE",
+    "min": "admin",
+    "path": "/api/settings/emails/{key}"
+  },
+  {
+    "method": "PUT",
+    "min": "admin",
+    "path": "/api/settings/emails/{key}"
+  },
+  {
+    "method": "POST",
+    "min": "admin",
+    "path": "/api/settings/emails/{key}/preview"
+  },
+  {
+    "method": "POST",
+    "min": "admin",
+    "path": "/api/settings/emails/{key}/test"
+  },
+  {
     "method": "POST",
     "min": "admin",
     "path": "/api/settings/password/change"
