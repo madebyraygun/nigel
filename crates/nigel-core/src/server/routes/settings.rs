@@ -101,8 +101,8 @@ async fn put_app(ApiJson(patch): ApiJson<AppSettingsPatch>) -> ApiResult<Json<Ap
 // ---------------------------------------------------------------------------
 
 /// The five `metadata` keys both client-facing documents draw their sender
-/// block from, and the two default email greetings. One route rather than
-/// seven: they are only ever correct together, and two writers for one
+/// block from, the three default email greetings and the email sign-off. One
+/// route rather than nine: they are only ever correct together, and two writers for one
 /// letterhead is how a name and an address end up disagreeing about whether
 /// they were saved.
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -122,10 +122,16 @@ pub struct Company {
     /// The same for a document email.
     #[serde(default, skip_deserializing)]
     document_email_greeting: String,
+    /// The opening paragraph of every payment reminder.
+    #[serde(default, skip_deserializing)]
+    reminder_email_greeting: String,
+    /// The closing lines of every email a client receives.
+    #[serde(default, skip_deserializing)]
+    email_sign_off: String,
 }
 
-/// A `PUT` body: the letterhead, every field required, and the two greetings,
-/// each left alone when absent.
+/// A `PUT` body: the letterhead, every field required, and the greetings and
+/// sign-off, each left alone when absent.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompanyUpdate {
@@ -135,6 +141,10 @@ pub struct CompanyUpdate {
     invoice_email_greeting: Option<String>,
     /// Absent from a `PUT`, the stored value is left alone.
     document_email_greeting: Option<String>,
+    /// Absent from a `PUT`, the stored value is left alone.
+    reminder_email_greeting: Option<String>,
+    /// Absent from a `PUT`, the stored value is left alone.
+    email_sign_off: Option<String>,
 }
 
 /// The `metadata` key a letterhead field lives under, and how to reach that
@@ -157,6 +167,8 @@ const COMPANY_KEYS: &[CompanyKey] = &[
 const GREETINGS: &[(GreetingKind, CompanyField)] = &[
     (GreetingKind::Invoice, |c| &mut c.invoice_email_greeting),
     (GreetingKind::Document, |c| &mut c.document_email_greeting),
+    (GreetingKind::Reminder, |c| &mut c.reminder_email_greeting),
+    (GreetingKind::SignOff, |c| &mut c.email_sign_off),
 ];
 
 fn read_company(conn: &rusqlite::Connection) -> crate::error::Result<Company> {
@@ -179,9 +191,9 @@ async fn get_company(State(state): State<AppState>) -> ApiResult<Json<Company>> 
 /// what the TUI's settings screen does with an empty field, and refusing it
 /// here would make the web UI the only place you cannot undo a typo.
 ///
-/// A greeting is trimmed too, and one over the length limit or naming a
-/// placeholder its kind does not offer is a `422` that writes nothing, its
-/// `details.field` naming which greeting it was.
+/// A greeting or the sign-off is trimmed too, and one over the length limit or
+/// naming a placeholder its kind does not offer is a `422` that writes
+/// nothing, its `details.field` naming which field it was.
 async fn put_company(
     State(state): State<AppState>,
     ApiJson(request): ApiJson<CompanyUpdate>,
@@ -197,6 +209,8 @@ async fn put_company(
     let requested = [
         (GreetingKind::Invoice, request.invoice_email_greeting),
         (GreetingKind::Document, request.document_email_greeting),
+        (GreetingKind::Reminder, request.reminder_email_greeting),
+        (GreetingKind::SignOff, request.email_sign_off),
     ];
     let greetings: Vec<(&'static str, String)> = requested
         .into_iter()
@@ -205,7 +219,7 @@ async fn put_company(
             let cleaned = resolve_greeting(Some(&value), "", kind).map_err(|e| {
                 refusal_in_context(
                     e,
-                    &format!("The {} email greeting: ", kind.noun()),
+                    &format!("The {}: ", kind.label()),
                     Some(kind.settings_field()),
                 )
             })?;
@@ -761,6 +775,96 @@ mod tests {
         let (_, body) = put_json(&app, "/api/settings/company", &token, &cleared).await;
         assert_eq!(body["invoiceEmailGreeting"], "");
         assert_eq!(body["documentEmailGreeting"], "");
+    }
+
+    #[tokio::test]
+    async fn the_reminder_greeting_and_sign_off_round_trip_and_are_checked() {
+        let (_config, _dir, db_path) = fixture();
+        let (app, token) = app_for(&db_path);
+
+        let body = ok_json(&app, "/api/settings/company", &token).await;
+        assert_eq!(body["reminderEmailGreeting"], "", "{body}");
+        assert_eq!(body["emailSignOff"], "", "{body}");
+
+        let (status, body) = put_json(
+            &app,
+            "/api/settings/company",
+            &token,
+            &letterhead_with(json!({
+                "reminderEmailGreeting": "  Hi ${firstName}, ${daysOverdue} days.  ",
+                "emailSignOff": "  Thanks,\n${companyName}  ",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["reminderEmailGreeting"],
+            "Hi ${firstName}, ${daysOverdue} days."
+        );
+        assert_eq!(body["emailSignOff"], "Thanks,\n${companyName}");
+        assert_eq!(ok_json(&app, "/api/settings/company", &token).await, body);
+
+        // Absent leaves them alone.
+        let (_, body) = put_json(
+            &app,
+            "/api/settings/company",
+            &token,
+            &letterhead_with(json!({})),
+        )
+        .await;
+        assert_eq!(body["emailSignOff"], "Thanks,\n${companyName}");
+
+        let (status, body) = put_json(
+            &app,
+            "/api/settings/company",
+            &token,
+            &letterhead_with(json!({ "emailSignOff": "Thanks, ${firstName}" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"]["details"]["field"], "emailSignOff");
+        assert_eq!(body["error"]["details"]["placeholder"], "firstName");
+        assert!(body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("The email sign-off: "));
+
+        let (status, body) = put_json(
+            &app,
+            "/api/settings/company",
+            &token,
+            &letterhead_with(json!({ "reminderEmailGreeting": "Hi ${firstName," })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"]["details"]["field"], "reminderEmailGreeting");
+        assert_eq!(body["error"]["details"]["unclosed"], true, "{body}");
+
+        let long = "a".repeat(crate::invoicing::greeting::EMAIL_GREETING_MAX_CHARS + 1);
+        let (status, body) = put_json(
+            &app,
+            "/api/settings/company",
+            &token,
+            &letterhead_with(json!({ "reminderEmailGreeting": "Hi", "emailSignOff": long })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"]["details"]["field"], "emailSignOff");
+        let after = ok_json(&app, "/api/settings/company", &token).await;
+        assert_eq!(
+            after["reminderEmailGreeting"], "Hi ${firstName}, ${daysOverdue} days.",
+            "nothing was written: {after}"
+        );
+
+        let (_, body) = put_json(
+            &app,
+            "/api/settings/company",
+            &token,
+            &letterhead_with(json!({ "reminderEmailGreeting": "", "emailSignOff": " " })),
+        )
+        .await;
+        assert_eq!(body["reminderEmailGreeting"], "");
+        assert_eq!(body["emailSignOff"], "");
     }
 
     #[tokio::test]

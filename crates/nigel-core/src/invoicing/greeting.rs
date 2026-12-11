@@ -1,9 +1,12 @@
-//! The operator's own opening paragraph on an invoice or document email, and
-//! the email preview both send dialogs show before anything goes out.
+//! The operator's own opening paragraph on an invoice, document or reminder
+//! email, the one sign-off that closes every email a client receives, and the
+//! email preview both send dialogs show before anything goes out.
 //!
 //! A greeting is plain text that rides in the email body only: it is never
 //! drawn on the published page or in the PDF. Each kind has a saved default in
-//! the `metadata` table, and each send may replace it or clear it.
+//! the `metadata` table. An invoice or document send may replace it or clear
+//! it; a reminder, which goes unattended, always uses the saved one. The
+//! sign-off belongs to the books, not to a send: there is no per-send override.
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -11,7 +14,8 @@ use serde::Serialize;
 use crate::error::{NigelError, Result};
 use crate::fmt::printable;
 
-/// The longest greeting accepted, counted in characters after trimming.
+/// The longest greeting or sign-off accepted, counted in characters after
+/// trimming.
 pub const EMAIL_GREETING_MAX_CHARS: usize = 2000;
 
 /// The `metadata` key holding the default greeting for invoice emails.
@@ -19,6 +23,12 @@ pub const INVOICE_GREETING_KEY: &str = "invoice_email_greeting";
 
 /// The `metadata` key holding the default greeting for document emails.
 pub const DOCUMENT_GREETING_KEY: &str = "document_email_greeting";
+
+/// The `metadata` key holding the greeting that opens a payment reminder.
+pub const REMINDER_GREETING_KEY: &str = "reminder_email_greeting";
+
+/// The `metadata` key holding the sign-off that closes every client email.
+pub const SIGN_OFF_KEY: &str = "email_sign_off";
 
 /// What an email preview prints where a link that only exists after the send
 /// would go: the invoice's published page, or a recipient's personal page.
@@ -32,6 +42,8 @@ pub enum GreetingProblem {
     /// Names a placeholder its kind does not offer; this is the first such
     /// name, as written between `${` and `}`.
     UnknownPlaceholder(String),
+    /// Opens a placeholder with `${` and never closes it.
+    UnclosedPlaceholder,
 }
 
 /// A refused greeting: the sentence to show, what was wrong, and the settings
@@ -87,7 +99,7 @@ pub fn clean_greeting(text: &str) -> Result<Option<String>> {
     if chars > EMAIL_GREETING_MAX_CHARS {
         return Err(refused(
             format!(
-                "The email greeting can be at most {EMAIL_GREETING_MAX_CHARS} characters; this one is {chars}."
+                "An email greeting or sign-off can be at most {EMAIL_GREETING_MAX_CHARS} characters; this one is {chars}."
             ),
             GreetingProblem::TooLong,
         ));
@@ -95,11 +107,14 @@ pub fn clean_greeting(text: &str) -> Result<Option<String>> {
     Ok(Some(trimmed.to_string()))
 }
 
-/// Which email a greeting opens, and so which placeholders it may name.
+/// Which email a greeting opens — or, for [`GreetingKind::SignOff`], that it
+/// closes them all — and so which placeholders it may name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GreetingKind {
     Invoice,
     Document,
+    Reminder,
+    SignOff,
 }
 
 /// The placeholders any greeting may name.
@@ -111,12 +126,27 @@ const INVOICE_PLACEHOLDERS: &[&str] = &["invoiceNumber", "amountDue", "dueDate"]
 /// The placeholders only a document greeting may name.
 const DOCUMENT_PLACEHOLDERS: &[&str] = &["documentTitle"];
 
+/// The placeholders only a reminder greeting may name.
+const REMINDER_PLACEHOLDERS: &[&str] = &[
+    "invoiceNumber",
+    "amountDue",
+    "dueDate",
+    "daysOverdue",
+    "dueStatus",
+];
+
+/// The placeholders the sign-off may name. It closes every email alike, so it
+/// offers only what every email shares and does not vary by recipient.
+const SIGN_OFF_PLACEHOLDERS: &[&str] = &["companyName"];
+
 impl GreetingKind {
     /// The `metadata` key holding this kind's saved default.
     pub fn key(self) -> &'static str {
         match self {
             GreetingKind::Invoice => INVOICE_GREETING_KEY,
             GreetingKind::Document => DOCUMENT_GREETING_KEY,
+            GreetingKind::Reminder => REMINDER_GREETING_KEY,
+            GreetingKind::SignOff => SIGN_OFF_KEY,
         }
     }
 
@@ -125,14 +155,19 @@ impl GreetingKind {
         match self {
             GreetingKind::Invoice => "invoiceEmailGreeting",
             GreetingKind::Document => "documentEmailGreeting",
+            GreetingKind::Reminder => "reminderEmailGreeting",
+            GreetingKind::SignOff => "emailSignOff",
         }
     }
 
-    /// How a sentence names this kind's greeting: `invoice` or `document`.
-    pub fn noun(self) -> &'static str {
+    /// How a sentence names this kind's text: `invoice email greeting`,
+    /// `email sign-off`.
+    pub fn label(self) -> &'static str {
         match self {
-            GreetingKind::Invoice => "invoice",
-            GreetingKind::Document => "document",
+            GreetingKind::Invoice => "invoice email greeting",
+            GreetingKind::Document => "document email greeting",
+            GreetingKind::Reminder => "reminder email greeting",
+            GreetingKind::SignOff => "email sign-off",
         }
     }
 
@@ -147,6 +182,8 @@ impl GreetingKind {
         let own = match self {
             GreetingKind::Invoice => INVOICE_PLACEHOLDERS,
             GreetingKind::Document => DOCUMENT_PLACEHOLDERS,
+            GreetingKind::Reminder => REMINDER_PLACEHOLDERS,
+            GreetingKind::SignOff => return SIGN_OFF_PLACEHOLDERS.to_vec(),
         };
         SHARED_PLACEHOLDERS.iter().chain(own).copied().collect()
     }
@@ -169,11 +206,20 @@ fn placeholder_tokens(text: &str) -> Vec<(usize, usize, &str)> {
     tokens
 }
 
-/// Refuses a greeting that names a placeholder its kind does not offer, so a
-/// typo is caught before it reaches a client as literal `${…}` text.
+/// Refuses a greeting that names a placeholder its kind does not offer, or
+/// opens one with `${` and never closes it, so a typo is caught before it
+/// reaches a client as literal `${…}` text.
 pub fn check_placeholders(text: &str, kind: GreetingKind) -> Result<()> {
     let known = kind.placeholders();
-    let unknown: Vec<&str> = placeholder_tokens(text)
+    let tokens = placeholder_tokens(text);
+    let rest = tokens.last().map_or(0, |&(_, end, _)| end);
+    if text[rest..].contains("${") {
+        return Err(refused(
+            "A placeholder opened with ${ is never closed with }. Write it as ${name}.".into(),
+            GreetingProblem::UnclosedPlaceholder,
+        ));
+    }
+    let unknown: Vec<&str> = tokens
         .into_iter()
         .map(|(_, _, name)| name)
         .filter(|name| !known.contains(&name.trim()))
@@ -208,11 +254,13 @@ pub struct GreetingValues {
     pub amount_due: String,
     pub due_date: String,
     pub document_title: String,
+    pub days_overdue: String,
+    pub due_status: String,
 }
 
 impl GreetingValues {
     /// The first word of the recipient's name, or the client's name when the
-    /// recipient has none.
+    /// recipient has none — so `Hi ${firstName},` never reads `Hi ,`.
     fn first_name(&self) -> String {
         self.full_name
             .split_whitespace()
@@ -232,6 +280,8 @@ impl GreetingValues {
             "amountDue" => self.amount_due.clone(),
             "dueDate" => self.due_date.clone(),
             "documentTitle" => self.document_title.clone(),
+            "daysOverdue" => self.days_overdue.clone(),
+            "dueStatus" => self.due_status.clone(),
             _ => return None,
         })
     }
@@ -280,6 +330,67 @@ pub fn invoice_default(conn: &Connection) -> Result<String> {
 /// The saved default greeting for document emails, empty when none is set.
 pub fn document_default(conn: &Connection) -> Result<String> {
     GreetingKind::Document.saved_default(conn)
+}
+
+/// A saved value of `kind`, trimmed and checked as a settings write checks
+/// it, `None` when unset. A value that reached the `metadata` table some other
+/// way and fails the check is refused here rather than mailed to a client as
+/// literal `${…}` text.
+fn saved_checked(conn: &Connection, kind: GreetingKind) -> Result<Option<String>> {
+    resolve_greeting(None, &kind.saved_default(conn)?, kind)
+        .map_err(|e| refusal_in_context(e, &format!("The saved {}: ", kind.label()), None))
+}
+
+/// The saved sign-off with `${companyName}` filled, `None` when unset.
+pub fn saved_sign_off(conn: &Connection) -> Result<Option<String>> {
+    let Some(text) = saved_checked(conn, GreetingKind::SignOff)? else {
+        return Ok(None);
+    };
+    let company = crate::db::read_metadata(conn, "company_name")?.unwrap_or_default();
+    let filled = fill_placeholders(
+        &text,
+        &GreetingValues {
+            company_name: company.trim().to_string(),
+            ..GreetingValues::default()
+        },
+    );
+    Ok(Some(filled).filter(|t| !t.trim().is_empty()))
+}
+
+/// `body` with the sign-off after its last line and a blank line before it.
+/// A body that ended in a newline still does; with no sign-off it is returned
+/// exactly as it was.
+pub fn append_sign_off(body: String, sign_off: Option<&str>) -> String {
+    let Some(sign_off) = sign_off.map(str::trim).filter(|s| !s.is_empty()) else {
+        return body;
+    };
+    let text = body.trim_end_matches('\n');
+    let tail = if text.len() < body.len() { "\n" } else { "" };
+    format!("{text}\n\n{sign_off}{tail}")
+}
+
+/// What every reminder carries beyond its own figures: the saved reminder
+/// greeting, its placeholders unfilled, and the shared sign-off, filled.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReminderWording {
+    pub greeting: Option<String>,
+    pub sign_off: Option<String>,
+}
+
+impl ReminderWording {
+    pub fn saved(conn: &Connection) -> Result<Self> {
+        Ok(Self {
+            greeting: saved_checked(conn, GreetingKind::Reminder)?,
+            sign_off: saved_sign_off(conn)?,
+        })
+    }
+
+    /// The greeting with its placeholders filled for one email.
+    pub fn greeting_for(&self, values: &GreetingValues) -> Option<String> {
+        self.greeting
+            .as_deref()
+            .map(|t| fill_placeholders(t, values))
+    }
 }
 
 /// Every email one send would deliver, built by the functions the send itself
@@ -425,6 +536,146 @@ mod tests {
         assert!(
             resolve_greeting(None, "Hi ${frstName}", GreetingKind::Invoice).is_err(),
             "a saved default is checked too"
+        );
+    }
+
+    #[test]
+    fn a_reminder_greeting_offers_the_invoice_placeholders_and_days_overdue() {
+        assert!(check_placeholders(
+            "Hi ${firstName} ${fullName} ${clientName} ${companyName} ${invoiceNumber} \
+             ${amountDue} ${dueDate} ${daysOverdue}",
+            GreetingKind::Reminder
+        )
+        .is_ok());
+        assert!(check_placeholders("You are ${dueStatus}.", GreetingKind::Reminder).is_ok());
+        let err = check_placeholders("${documentTitle}", GreetingKind::Reminder).unwrap_err();
+        assert!(err.to_string().contains("${daysOverdue}"), "{err}");
+        assert!(err.to_string().contains("${dueStatus}"), "{err}");
+        assert!(check_placeholders("${dueStatus}", GreetingKind::Invoice).is_err());
+        assert!(
+            check_placeholders("${daysOverdue}", GreetingKind::Invoice).is_err(),
+            "an invoice email has no days overdue"
+        );
+        assert_eq!(
+            GreetingKind::Reminder.settings_field(),
+            "reminderEmailGreeting"
+        );
+        assert_eq!(GreetingKind::Reminder.label(), "reminder email greeting");
+    }
+
+    #[test]
+    fn an_unclosed_placeholder_is_refused_for_every_kind() {
+        for kind in [
+            GreetingKind::Invoice,
+            GreetingKind::Document,
+            GreetingKind::Reminder,
+            GreetingKind::SignOff,
+        ] {
+            for text in [
+                "Hi ${firstName,",
+                "Thanks, ${companyName} ${",
+                "${companyName",
+            ] {
+                let err = check_placeholders(text, kind).unwrap_err();
+                assert!(
+                    matches!(
+                        &err,
+                        NigelError::GreetingInvalid(refusal)
+                            if refusal.problem == GreetingProblem::UnclosedPlaceholder
+                    ),
+                    "{kind:?} {text:?}: {err:?}"
+                );
+            }
+            assert!(
+                resolve_greeting(None, "Hi ${firstName,", kind).is_err(),
+                "a saved {kind:?} value is checked too"
+            );
+            assert!(check_placeholders("Costs $5 {net}", kind).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_sign_off_offers_only_the_company_name() {
+        assert!(check_placeholders("Thanks,\n${companyName}", GreetingKind::SignOff).is_ok());
+        for other in ["firstName", "clientName", "invoiceNumber", "documentTitle"] {
+            assert!(
+                check_placeholders(&format!("${{{other}}}"), GreetingKind::SignOff).is_err(),
+                "{other} varies by email"
+            );
+        }
+        assert_eq!(GreetingKind::SignOff.settings_field(), "emailSignOff");
+        assert_eq!(GreetingKind::SignOff.label(), "email sign-off");
+        assert!(resolve_greeting(
+            None,
+            &"a".repeat(EMAIL_GREETING_MAX_CHARS + 1),
+            GreetingKind::SignOff
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn the_sign_off_follows_the_last_line_after_a_blank_line() {
+        assert_eq!(
+            append_sign_off("Body.".into(), Some("Thanks,\nInitech")),
+            "Body.\n\nThanks,\nInitech"
+        );
+        assert_eq!(
+            append_sign_off("Body.\n".into(), Some("  Thanks  ")),
+            "Body.\n\nThanks\n",
+            "a trailing newline is kept and not doubled"
+        );
+        assert_eq!(append_sign_off("Body.\n".into(), None), "Body.\n");
+        assert_eq!(append_sign_off("Body.".into(), Some(" \n ")), "Body.");
+    }
+
+    #[test]
+    fn a_reminder_greeting_fills_and_a_missing_name_reads_as_the_client() {
+        let wording = ReminderWording {
+            greeting: Some("Hi ${firstName},".into()),
+            sign_off: None,
+        };
+        let nameless = GreetingValues {
+            client_name: "Cedar Systems".into(),
+            days_overdue: "2".into(),
+            ..GreetingValues::default()
+        };
+        assert_eq!(
+            wording.greeting_for(&nameless).as_deref(),
+            Some("Hi Cedar Systems,")
+        );
+        let named = GreetingValues {
+            full_name: "Pat Example".into(),
+            ..nameless
+        };
+        assert_eq!(wording.greeting_for(&named).as_deref(), Some("Hi Pat,"));
+        assert_eq!(ReminderWording::default().greeting_for(&named), None);
+    }
+
+    #[test]
+    fn the_saved_wording_is_trimmed_checked_filled_and_empty_when_unset() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT)")
+            .unwrap();
+        assert_eq!(
+            ReminderWording::saved(&conn).unwrap(),
+            ReminderWording::default()
+        );
+        assert_eq!(saved_sign_off(&conn).unwrap(), None);
+        crate::db::set_metadata(&conn, "company_name", "Initech").unwrap();
+        crate::db::set_metadata(&conn, REMINDER_GREETING_KEY, "  Hi ${firstName},  ").unwrap();
+        crate::db::set_metadata(&conn, SIGN_OFF_KEY, " Thanks,\n${companyName} ").unwrap();
+        assert_eq!(
+            ReminderWording::saved(&conn).unwrap(),
+            ReminderWording {
+                greeting: Some("Hi ${firstName},".into()),
+                sign_off: Some("Thanks,\nInitech".into()),
+            }
+        );
+        crate::db::set_metadata(&conn, SIGN_OFF_KEY, "${firstName}").unwrap();
+        let err = saved_sign_off(&conn).unwrap_err();
+        assert!(
+            err.to_string().starts_with("The saved email sign-off: "),
+            "{err}"
         );
     }
 

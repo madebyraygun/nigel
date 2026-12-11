@@ -3,14 +3,29 @@ import { customElement, property } from 'lit/decorators.js';
 import './wc-notice-bar.js';
 import './wc-spinner.js';
 
-/** The placeholders an email greeting may name, written `${name}`, per kind. */
-export const GREETING_PLACEHOLDERS: Record<'invoice' | 'document', readonly string[]> = {
+/** Which email text a placeholder list is for: a greeting per email, or the shared sign-off. */
+export type GreetingPlaceholderKind = 'invoice' | 'document' | 'reminder' | 'signOff';
+
+/** The placeholders an email greeting or the sign-off may name, written `${name}`, per kind. */
+export const GREETING_PLACEHOLDERS: Record<GreetingPlaceholderKind, readonly string[]> = {
   invoice: ['firstName', 'fullName', 'clientName', 'companyName', 'invoiceNumber', 'amountDue', 'dueDate'],
   document: ['firstName', 'fullName', 'clientName', 'companyName', 'documentTitle'],
+  reminder: [
+    'firstName',
+    'fullName',
+    'clientName',
+    'companyName',
+    'invoiceNumber',
+    'amountDue',
+    'dueDate',
+    'daysOverdue',
+    'dueStatus',
+  ],
+  signOff: ['companyName'],
 };
 
 /** The placeholders of one kind as the text a person types. */
-export function greetingPlaceholderList(kind: 'invoice' | 'document'): string {
+export function greetingPlaceholderList(kind: GreetingPlaceholderKind): string {
   return GREETING_PLACEHOLDERS[kind].map((name) => `\${${name}}`).join(', ');
 }
 

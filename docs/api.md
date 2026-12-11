@@ -133,7 +133,7 @@ guard.
 
 | Role | Can |
 |---|---|
-| `admin` | Everything: users, the books password, the bank-sync connection, the data folder, app settings, the letterhead (name, address, phone, logo, payment instructions and the default email greetings), countersigning documents, and everything a bookkeeper can do |
+| `admin` | Everything: users, the books password, the bank-sync connection, the data folder, app settings, the letterhead (name, address, phone, logo, payment instructions, the default email greetings and the email sign-off), countersigning documents, and everything a bookkeeper can do |
 | `bookkeeper` | All bookkeeping: imports and bank sync, categorizing, review, reconciling, rules, accounts and categories, clients, invoices (sending, recording payments, the reminders switch) and reports and exports. Documents: file, edit, revise, send, record responses, sync, republish the signing record and withdraw. Not countersigning, which signs for the business |
 | `read_only` | `GET` only: the dashboard, register, reports, exports, lists, bank-sync links, invoice and document detail and previews |
 
@@ -474,7 +474,7 @@ structured context to give:
 | `internal` | 500 | Unexpected server-side failure |
 | `upstream_failed` | 502 | Stripe, R2, Mailgun or a SimpleFIN bridge refused or could not be reached; `details.service` names it |
 | `feature_disabled` | 501 | The build lacks the required cargo feature |
-| `greeting_invalid` | 422 | An email greeting is over the length limit (`details.maxChars` is the limit) or names a placeholder its kind does not offer (`details.placeholder` is the first such name); a settings write adds `details.field` |
+| `greeting_invalid` | 422 | An email greeting or the sign-off is over the length limit (`details.maxChars` is the limit), names a placeholder its kind does not offer (`details.placeholder` is the first such name), or opens one with `${` and never closes it (`details.unclosed` is `true`); a settings write adds `details.field` |
 
 ## Endpoints
 
@@ -2608,8 +2608,8 @@ itself.
 ### The letterhead
 
 `GET`/`PUT /api/settings/company` read and write the five `metadata` keys both
-client-facing documents draw their sender block from, and the two default email
-greetings:
+client-facing documents draw their sender block from, the three email greetings
+and the email sign-off:
 
 ```json
 {
@@ -2619,7 +2619,9 @@ greetings:
   "logo": "data:image/png;base64,…",
   "paymentInstructions": "Bank transfer to Example Bank\nAccount 000123456",
   "invoiceEmailGreeting": "",
-  "documentEmailGreeting": ""
+  "documentEmailGreeting": "",
+  "reminderEmailGreeting": "Hi ${firstName},",
+  "emailSignOff": "Thanks,\n${companyName}"
 }
 ```
 
@@ -2634,6 +2636,15 @@ greeting, say — is `422 greeting_invalid` with nothing written. The refusal's
 message names which greeting it was (`The document email greeting: Unknown
 placeholder …`). A `GET` whose read of any key fails answers that error rather
 than blank fields.
+
+`reminderEmailGreeting` (key `reminder_email_greeting`) opens every payment
+reminder, and `emailSignOff` (key `email_sign_off`) closes every invoice,
+document and reminder email; see [the reminder email](invoicing.md#the-email)
+and [the email sign-off](invoicing.md#the-email-sign-off). Both follow the same
+`PUT` rules as the two send greetings, with `details.field`
+`reminderEmailGreeting` or `emailSignOff`. The reminder greeting may also name
+`${daysOverdue}` and `${dueStatus}`; the sign-off may name only
+`${companyName}`.
 
 One route rather than five: the fields are only ever correct together, and two
 writers for one letterhead is how a name and an address end up disagreeing about

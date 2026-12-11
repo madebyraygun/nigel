@@ -324,6 +324,12 @@ fn email_signed_copies<P: DocumentPublisher, M: Mailer>(
         ));
         return;
     }
+    // The signature is already recorded, so a sign-off that cannot be read
+    // costs the confirmation its closing line, never the confirmation itself.
+    let (sign_off, sign_off_error) = match crate::invoicing::greeting::saved_sign_off(conn) {
+        Ok(sign_off) => (sign_off, None),
+        Err(e) => (None, Some(e)),
+    };
     let pdf_name = attachment_name(&document.title, version.number);
     let executed = record.and_then(|r| r.executed.as_ref().ok());
     let attachments_for = |role: RecipientRole| {
@@ -369,17 +375,20 @@ fn email_signed_copies<P: DocumentPublisher, M: Mailer>(
     let mut missed = Vec::new();
     for r in &frozen {
         let url = publisher.map(|p| document_page_url(p.public_base(), &document.token, &r.token));
-        let text = render_signed_email_text(
-            &r.name,
-            &document.title,
-            version.number,
-            &signed_by,
-            url.as_deref(),
-            match (executed, record) {
-                (Some(_), _) => Attached::ExecutedCopy,
-                (None, Some(_)) => Attached::SignedAndRecord,
-                (None, None) => Attached::SignedOnly,
-            },
+        let text = crate::invoicing::greeting::append_sign_off(
+            render_signed_email_text(
+                &r.name,
+                &document.title,
+                version.number,
+                &signed_by,
+                url.as_deref(),
+                match (executed, record) {
+                    (Some(_), _) => Attached::ExecutedCopy,
+                    (None, Some(_)) => Attached::SignedAndRecord,
+                    (None, None) => Attached::SignedOnly,
+                },
+            ),
+            sign_off.as_deref(),
         );
         let to = format_address(Some(&r.name), &r.email);
         let sent = mailer.send(&OutgoingMail {
@@ -395,6 +404,11 @@ fn email_signed_copies<P: DocumentPublisher, M: Mailer>(
             ));
             missed.push(to);
         }
+    }
+    if let Some(e) = sign_off_error.filter(|_| missed.len() < frozen.len()) {
+        warnings.push(format!(
+            "Warning: the signed copies were emailed without the email sign-off ({e})."
+        ));
     }
     if !missed.is_empty() {
         warnings.push(format!(
@@ -904,6 +918,34 @@ mod tests {
     }
 
     #[test]
+    fn the_saved_sign_off_closes_every_signed_copy_email() {
+        let (dir, conn) = test_conn();
+        let (id, p, s) = executed(&conn, dir.path());
+        crate::db::set_metadata(&conn, "company_name", "Initech").unwrap();
+        crate::db::set_metadata(
+            &conn,
+            crate::invoicing::greeting::SIGN_OFF_KEY,
+            "Thanks,\n${companyName}",
+        )
+        .unwrap();
+        let document = get_document(&conn, id).unwrap();
+        let version = latest_version(&conn, id).unwrap();
+        let m = FakeMailer::default();
+        complete_execution(&conn, dir.path(), id, "Initech", Ok(&p), Some(&s), Ok(&m));
+        let sent = m.sent.borrow();
+        let frozen = recipients(&conn, version.id).unwrap();
+        assert_eq!(sent.len(), frozen.len());
+        for (mail, r) in sent.iter().zip(&frozen) {
+            let url = document_page_url(FakeDocumentPublisher::BASE, &document.token, &r.token);
+            assert!(
+                mail.text.ends_with(&format!("{url}\n\nThanks,\nInitech\n")),
+                "{}",
+                mail.text
+            );
+        }
+    }
+
+    #[test]
     fn the_signed_email_names_who_accepted_for_the_client_and_who_countersigned() {
         let (dir, conn) = test_conn();
         let (id, p, s) = executed(&conn, dir.path());
@@ -926,6 +968,76 @@ mod tests {
                 mail.text
             );
         }
+    }
+
+    const SIGN_OFF_WARNING: &str =
+        "Warning: the signed copies were emailed without the email sign-off";
+
+    #[test]
+    fn a_bad_saved_sign_off_still_sends_the_signed_copies_without_it_and_warns_once() {
+        let (dir, conn) = test_conn();
+        let (id, p, s) = executed(&conn, dir.path());
+        crate::db::set_metadata(
+            &conn,
+            crate::invoicing::greeting::SIGN_OFF_KEY,
+            "Thanks, ${firstName}",
+        )
+        .unwrap();
+        let m = FakeMailer::default();
+        let warnings =
+            complete_execution(&conn, dir.path(), id, "Initech", Ok(&p), Some(&s), Ok(&m));
+        let sent = m.sent.borrow();
+        assert_eq!(sent.len(), 2, "every recipient still gets the signed copy");
+        for mail in sent.iter() {
+            assert!(!mail.text.contains("Thanks"), "{}", mail.text);
+            assert!(mail.text.ends_with("/index.html\n"), "{}", mail.text);
+        }
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|w| w.starts_with(SIGN_OFF_WARNING))
+                .count(),
+            1,
+            "{warnings:?}"
+        );
+        still_executed(&conn, id);
+    }
+
+    #[test]
+    fn the_sign_off_warning_waits_for_a_send_that_went() {
+        struct Refuses;
+        impl crate::invoicing::gateway::Mailer for Refuses {
+            fn send(&self, _mail: &OutgoingMail<'_>) -> Result<()> {
+                Err(NigelError::Other("mailgun 500: boom".into()))
+            }
+        }
+        let (dir, conn) = test_conn();
+        let (id, p, s) = executed(&conn, dir.path());
+        crate::db::set_metadata(
+            &conn,
+            crate::invoicing::greeting::SIGN_OFF_KEY,
+            "Thanks, ${firstName}",
+        )
+        .unwrap();
+        let warnings = complete_execution(
+            &conn,
+            dir.path(),
+            id,
+            "Initech",
+            Ok(&p),
+            Some(&s),
+            Ok(&Refuses),
+        );
+        assert!(
+            !warnings.iter().any(|w| w.starts_with(SIGN_OFF_WARNING)),
+            "nothing was emailed, so nothing went without a sign-off: {warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("emailed the signed copy to 0 of 2")),
+            "{warnings:?}"
+        );
     }
 
     #[test]
