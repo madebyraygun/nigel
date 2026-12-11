@@ -1,13 +1,18 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import './wc-email-templates.js';
 import {
+  BODY_HELP,
   draftChanged,
   draftIsDefault,
   type NcEmailDraftDetail,
   type NcEmailSelectDetail,
   type WcEmailTemplates,
 } from './wc-email-templates.js';
-import { EMAIL_TEMPLATES, REMINDER_PREVIEW } from './wc-email-templates.fixtures.js';
+import {
+  EMAIL_TEMPLATES,
+  EMAIL_TEMPLATES_BROKEN,
+  REMINDER_PREVIEW,
+} from './wc-email-templates.fixtures.js';
 import { describePreviewA11y } from '../../preview/axe-suite.js';
 import preview from './wc-email-templates.preview.js';
 
@@ -104,6 +109,87 @@ describe('wc-email-templates', () => {
     });
     expect($(el, '[data-error]').textContent).toContain('${payLink}');
     expect($(el, '[data-notice]').getAttribute('message')).toContain('owner@initech.example');
+  });
+  it('ties a refusal to the field the server named', async () => {
+    const el = await mount({
+      selected: 'reminder',
+      draft: { subject: 'Bad\tsubject', body: reminder.body },
+      error: 'The payment reminder subject cannot hold a control character, such as a tab.',
+      errorField: 'subject',
+    });
+    const subjectError = $(el, '[data-subject] [data-error="subject"]');
+    expect(subjectError.getAttribute('slot')).toBe('hint');
+    expect(subjectError.textContent).toContain('control character');
+    expect($(el, '[data-body] [data-error]')).toBeNull();
+
+    el.errorField = 'body';
+    el.error = 'The payment reminder body must include ${payLink}.';
+    await el.updateComplete;
+    expect($(el, '[data-subject] [data-error]')).toBeNull();
+    const bodyHint = $(el, '[data-body] [slot="hint"]');
+    expect(bodyHint.textContent).toContain('${payLink}');
+    expect(bodyHint.textContent).toContain('your own words always stay');
+  });
+
+  it('gives the body its help text as the field hint, which the field describes itself by', async () => {
+    const el = await mount({
+      selected: 'reminder',
+      draft: { subject: reminder.subject, body: reminder.body },
+    });
+    const body = $(el, '[data-body]');
+    expect(body.getAttribute('hint')).toBe(BODY_HELP);
+    await (body as HTMLElement & { updateComplete: Promise<unknown> }).updateComplete;
+    const textarea = body.shadowRoot!.querySelector('textarea')!;
+    const hint = body.shadowRoot!.getElementById(textarea.getAttribute('aria-describedby')!);
+    expect(hint).not.toBeNull();
+  });
+
+  it('moves focus into the editor and back to the row it came from', async () => {
+    const el = await mount();
+    el.selected = 'reminder';
+    el.draft = { subject: reminder.subject, body: reminder.body };
+    await el.updateComplete;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(el.shadowRoot!.activeElement).toBe($(el, '[data-heading]'));
+    el.selected = '';
+    el.draft = null;
+    await el.updateComplete;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(el.shadowRoot!.activeElement).toBe($(el, '[data-email="reminder"] [data-edit]'));
+  });
+
+  it('marks a broken template as needing attention and keeps it editable', async () => {
+    const el = await mount({ emails: EMAIL_TEMPLATES_BROKEN });
+    const row = $(el, '[data-email="reminder"]');
+    expect(row.querySelector('[data-state]')!.getAttribute('label')).toBe('Needs attention');
+    expect(row.querySelector('[data-problem]')!.textContent).toContain('${payLink}');
+    expect(row.querySelector('[data-edit]')).not.toBeNull();
+
+    el.selected = 'reminder';
+    el.draft = { subject: reminder.subject, body: 'Please pay ${amountDue}.' };
+    await el.updateComplete;
+    expect($(el, 'wc-notice-bar[data-problem]').getAttribute('message')).toContain(
+      'no payment reminder is sent',
+    );
+    expect($(el, '[data-reset]').hasAttribute('disabled')).toBe(false);
+  });
+
+  it('shows a read-only user the template with nothing to save, send or preview', async () => {
+    const el = await mount({
+      readonly: true,
+      selected: 'reminder',
+      draft: { subject: reminder.subject, body: reminder.body },
+    });
+    expect($(el, '[data-subject]').hasAttribute('readonly')).toBe(true);
+    expect($(el, '[data-body]').hasAttribute('readonly')).toBe(true);
+    for (const hook of ['[data-save]', '[data-test]', '[data-reset]', 'wc-email-preview']) {
+      expect($(el, hook), hook).toBeNull();
+    }
+    expect($(el, '[data-readonly]').textContent).toContain('Only an admin');
+
+    el.selected = '';
+    await el.updateComplete;
+    expect($(el, '[data-edit]').textContent).toBe('View');
   });
 });
 

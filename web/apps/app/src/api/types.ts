@@ -1503,6 +1503,8 @@ export interface EmailGreetingOption {
 
 /** One email a send would deliver, as the email-preview routes render it. */
 export interface EmailPreviewMessage {
+  /** What sets this message apart when its role does not, such as a reminder's stage. */
+  label?: string;
   role: 'client' | 'signer' | 'collaborator' | 'cc';
   /** `Name <email>` or a bare address. */
   to: string;
@@ -1551,6 +1553,11 @@ export interface EmailTemplate {
   defaultSubject: string;
   defaultBody: string;
   placeholders: EmailTemplatePlaceholder[];
+  /**
+   * Why the saved template cannot be used and what that holds back; the
+   * subject and body are then the saved text, to fix or reset.
+   */
+  problem?: string;
 }
 
 /** The subject and body of a template as edited. */

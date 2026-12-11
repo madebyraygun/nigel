@@ -1,6 +1,10 @@
 import { html } from 'lit';
 import './wc-email-templates.js';
-import { EMAIL_TEMPLATES, REMINDER_PREVIEW } from './wc-email-templates.fixtures.js';
+import {
+  EMAIL_TEMPLATES,
+  EMAIL_TEMPLATES_BROKEN,
+  REMINDER_PREVIEW,
+} from './wc-email-templates.fixtures.js';
 import type { Preview } from '../../preview/types.js';
 
 const width = 'width:min(720px, calc(100vw - 32px));';
@@ -46,6 +50,7 @@ const preview: Preview = {
             .draft=${{ subject: draft.subject, body: 'Hi ${frstName}' }}
             preview-error="Unknown placeholder \${frstName}."
             error="The payment reminder body must include \${payLink}, or the email would go out without its link."
+            error-field="body"
           ></wc-email-templates>
         </div>`,
     },
@@ -75,6 +80,37 @@ const preview: Preview = {
             .linkPlaceholders=${LINK}
             preview-loading
             busy="save"
+          ></wc-email-templates>
+        </div>`,
+    },
+    {
+      name: 'needs-attention',
+      render: () =>
+        html`<div style=${width}>
+          <wc-email-templates .emails=${EMAIL_TEMPLATES_BROKEN}></wc-email-templates>
+        </div>`,
+    },
+    {
+      name: 'needs-attention-editing',
+      render: () =>
+        html`<div style=${width}>
+          <wc-email-templates
+            .emails=${EMAIL_TEMPLATES_BROKEN}
+            selected="reminder"
+            .draft=${{ subject: reminder.subject, body: 'Please pay ${amountDue}.' }}
+            preview-error="The payment reminder body must include \${payLink}."
+          ></wc-email-templates>
+        </div>`,
+    },
+    {
+      name: 'read-only',
+      render: () =>
+        html`<div style=${width}>
+          <wc-email-templates
+            readonly
+            .emails=${EMAIL_TEMPLATES}
+            selected="reminder"
+            .draft=${draft}
           ></wc-email-templates>
         </div>`,
     },

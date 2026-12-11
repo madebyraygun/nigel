@@ -86,9 +86,19 @@ export const EMAIL_TEMPLATES: EmailTemplateItem[] = [
   },
 ];
 
-/** The edited reminder, filled from the sample record. */
+/** The edited reminder, filled from the sample record at both stages. */
 export const REMINDER_PREVIEW: EmailPreviewView[] = [
   {
+    label: '3 days before the due date',
+    role: 'client',
+    to: 'Pat Example <pat@cedar.example>',
+    cc: [],
+    subject: 'Invoice 1001 is due in 3 days',
+    body: 'Hi Pat, a quick note that invoice 1001 is due in 3 days.\n\nPay: [link created when sent]\n\nThanks,\nInitech',
+    attachments: [],
+  },
+  {
+    label: '3 days overdue',
     role: 'client',
     to: 'Pat Example <pat@cedar.example>',
     cc: [],
@@ -97,3 +107,16 @@ export const REMINDER_PREVIEW: EmailPreviewView[] = [
     attachments: [],
   },
 ];
+
+/** The list with the reminder's saved template broken. */
+export const EMAIL_TEMPLATES_BROKEN: EmailTemplateItem[] = EMAIL_TEMPLATES.map((email) =>
+  email.key === 'reminder'
+    ? {
+        ...email,
+        edited: true,
+        body: 'Please pay ${amountDue}.',
+        problem:
+          'The saved payment reminder email template: The payment reminder body must include ${payLink}, or the email would go out without its link. Until it is fixed or reset, no payment reminder is sent.',
+      }
+    : email,
+);

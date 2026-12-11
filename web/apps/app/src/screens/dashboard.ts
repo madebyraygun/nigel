@@ -64,10 +64,44 @@ export class NigelDashboardScreen extends SignalWatcher(LitElement) {
   private store: DashboardStore | null = null;
   private reportedErrors = new Set<string>();
 
+  /** Client emails whose saved template cannot be used. */
+  @state() private brokenEmails: string[] = [];
+
   connectedCallback(): void {
     super.connectedCallback();
     this.store = initializeDashboardStore(this.client);
     void this.store.load();
+    void this.loadBrokenEmails();
+  }
+
+  /** Best-effort: the warning is extra, and Settings → Emails is the record. */
+  private async loadBrokenEmails(): Promise<void> {
+    try {
+      const emails = await this.client.getEmailTemplates();
+      this.brokenEmails = emails.filter((e) => e.problem).map((e) => e.label);
+    } catch {
+      this.brokenEmails = [];
+    }
+  }
+
+  private renderEmailsNotice() {
+    if (this.brokenEmails.length === 0) return nothing;
+    const names = this.brokenEmails.join(', ');
+    const message =
+      this.brokenEmails.length === 1
+        ? `The ${names} email's saved template cannot be used, so those emails are held back. Fix it in Settings → Emails.`
+        : `These emails' saved templates cannot be used, so they are held back: ${names}. Fix them in Settings → Emails.`;
+    return html`
+      <wc-notice-bar
+        variant="warning"
+        data-emails-notice
+        message=${message}
+        action-label="Open Settings"
+        @nc-notice-action=${() => {
+          window.location.hash = '#/settings';
+        }}
+      ></wc-notice-bar>
+    `;
   }
 
   /**
@@ -184,7 +218,7 @@ export class NigelDashboardScreen extends SignalWatcher(LitElement) {
 
     if (store.isEmpty.get()) {
       return html`
-        ${this.renderUpdateNotice()}
+        ${this.renderUpdateNotice()} ${this.renderEmailsNotice()}
         <wc-empty-state
           icon="wc-icon-import"
           heading="No books yet"
@@ -196,7 +230,7 @@ export class NigelDashboardScreen extends SignalWatcher(LitElement) {
     }
 
     return html`
-      ${this.renderUpdateNotice()} ${this.renderDroppedNotice(store)}
+      ${this.renderUpdateNotice()} ${this.renderEmailsNotice()} ${this.renderDroppedNotice(store)}
       ${this.renderStats(store)} ${this.renderPanels(store)}
     `;
   }

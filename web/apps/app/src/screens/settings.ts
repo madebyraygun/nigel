@@ -264,6 +264,12 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
     (this.scroller ?? window).addEventListener('scroll', this.onScroll, { passive: true });
   }
 
+  /** Only an admin may change the client emails; anyone else is shown them. */
+  private get emailsReadOnly(): boolean {
+    const role = this.store.session.principal.get()?.role;
+    return role !== undefined && role !== 'admin';
+  }
+
   private get anyDirty(): boolean {
     return this.companyDirty || this.emailsDirty;
   }
@@ -1052,6 +1058,7 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
             </p>
             <nigel-settings-emails
               .client=${this.client}
+              ?readonly=${this.emailsReadOnly}
               @nc-email-dirty=${this.onEmailDirty}
             ></nigel-settings-emails>
           </wc-settings-section>

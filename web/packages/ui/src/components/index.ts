@@ -360,10 +360,12 @@ export {
 } from './wc-email-preview.js';
 export {
   WcEmailTemplates,
+  BODY_HELP,
   draftChanged,
   draftIsDefault,
   type EmailPlaceholderView,
   type EmailTemplateBusy,
+  type EmailTemplateField,
   type EmailTemplateDraft,
   type EmailTemplateItem,
   type NcEmailDraftDetail,

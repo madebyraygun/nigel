@@ -104,6 +104,21 @@ describe('settings screen', () => {
     expect(index?.active).toBe('letterhead');
   });
 
+  it('shows the emails read-only to anyone but an admin', async () => {
+    const client = new FakeApiClient();
+    client.meResponse = { mode: 'shared', user: null, role: 'read_only' };
+    const { el } = await mount(client);
+    await getAppStore().session.loadPrincipal();
+    await el.updateComplete;
+    const emails = el.shadowRoot!.querySelector('nigel-settings-emails')!;
+    expect(emails.readonly).toBe(true);
+  });
+
+  it('lets an admin edit the emails', async () => {
+    const { el } = await mount();
+    expect(el.shadowRoot!.querySelector('nigel-settings-emails')!.readonly).toBe(false);
+  });
+
   it('links Letterhead and Emails to each other', async () => {
     const { el } = await mount();
     const emails = section(el, 'emails');

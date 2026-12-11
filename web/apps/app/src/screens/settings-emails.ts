@@ -7,6 +7,7 @@ import {
   dispatchNcToast,
   type EmailPreviewView,
   type EmailTemplateBusy,
+  type EmailTemplateField,
   type NcEmailDraftDetail,
   type NcEmailSelectDetail,
 } from '@nigel/ui';
@@ -27,10 +28,20 @@ function messageOf(error: unknown, fallback: string): string {
   return error instanceof ApiError ? error.message : fallback;
 }
 
+/** The field a refusal names, from the server's details. */
+function fieldOf(error: unknown): EmailTemplateField {
+  if (!(error instanceof ApiError)) return '';
+  const field = (error.details as { field?: unknown } | undefined)?.field;
+  return field === 'subject' || field === 'body' ? field : '';
+}
+
 /**
  * Settings → Emails: loads the client emails, edits one at a time, previews
  * the draft from a sample record as it is typed, saves, resets and sends a
  * test to the signed-in operator. Every visual piece is `wc-email-templates`.
+ *
+ * `readonly` is for a user who may read the templates but not change them:
+ * they are shown, and nothing is previewed, saved or sent.
  */
 @customElement('nigel-settings-emails')
 export class NigelSettingsEmails extends LitElement {
@@ -48,6 +59,9 @@ export class NigelSettingsEmails extends LitElement {
   @property({ attribute: false })
   client!: ApiClient;
 
+  @property({ type: Boolean })
+  readonly = false;
+
   @state() private emails: EmailTemplate[] | null = null;
   @state() private loadError = '';
   @state() private selected = '';
@@ -58,6 +72,7 @@ export class NigelSettingsEmails extends LitElement {
   @state() private previewError = '';
   @state() private busy: EmailTemplateBusy = '';
   @state() private error = '';
+  @state() private errorField: EmailTemplateField = '';
   @state() private notice = '';
 
   private previewTimer: ReturnType<typeof setTimeout> | undefined;
@@ -130,6 +145,7 @@ export class NigelSettingsEmails extends LitElement {
     this.selected = item.key;
     this.draft = { subject: item.subject, body: item.body };
     this.error = '';
+    this.errorField = '';
     this.notice = '';
     this.preview = [];
     this.previewError = '';
@@ -143,17 +159,21 @@ export class NigelSettingsEmails extends LitElement {
     this.selected = '';
     this.draft = null;
     this.error = '';
+    this.errorField = '';
     this.notice = '';
   };
 
   private onDraft = (event: CustomEvent<NcEmailDraftDetail>) => {
     this.draft = { subject: event.detail.subject, body: event.detail.body };
     this.notice = '';
+    this.error = '';
+    this.errorField = '';
     this.refreshPreview(PREVIEW_DEBOUNCE_MS);
   };
 
   private refreshPreview(delay: number): void {
     clearTimeout(this.previewTimer);
+    if (this.readonly) return;
     this.previewLoading = true;
     this.previewTimer = setTimeout(() => void this.runPreview(), delay);
   }
@@ -187,6 +207,7 @@ export class NigelSettingsEmails extends LitElement {
     if (!key || !draft) return;
     this.busy = 'save';
     this.error = '';
+    this.errorField = '';
     try {
       const saved = await this.client.saveEmailTemplate(key, draft);
       this.replace(saved);
@@ -197,6 +218,7 @@ export class NigelSettingsEmails extends LitElement {
       });
     } catch (error) {
       this.error = messageOf(error, 'Could not save the email.');
+      this.errorField = fieldOf(error);
     } finally {
       this.busy = '';
     }
@@ -238,6 +260,7 @@ export class NigelSettingsEmails extends LitElement {
       this.notice = `Test sent to ${sent.sentTo}. No client received it.`;
     } catch (error) {
       this.error = messageOf(error, 'Could not send the test.');
+      this.errorField = fieldOf(error);
     } finally {
       this.busy = '';
     }
@@ -259,7 +282,9 @@ export class NigelSettingsEmails extends LitElement {
       preview-error=${this.previewError}
       busy=${this.busy}
       error=${this.error}
+      error-field=${this.errorField}
       notice=${this.notice}
+      ?readonly=${this.readonly}
       @nc-email-select=${this.onSelect}
       @nc-email-close=${this.onClose}
       @nc-email-draft=${this.onDraft}

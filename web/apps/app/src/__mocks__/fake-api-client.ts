@@ -1175,14 +1175,14 @@ export class FakeApiClient implements ApiClient {
     return { ...reset };
   }
 
-  private sampleFill(text: string): string {
+  private sampleFill(text: string, dueStatus = "3 days overdue"): string {
     const values: Record<string, string> = {
       greeting: "",
       signOff: "Thanks,\nInitech",
       firstName: "Pat",
       companyName: this.company.name,
       invoiceNumber: "1001",
-      dueStatus: "3 days overdue",
+      dueStatus,
       dueSummary: "Invoice 1001 was due 2026-12-02 \u2014 3 days ago.",
       payLink: "[link created when sent]",
       subject: "",
@@ -1201,17 +1201,23 @@ export class FakeApiClient implements ApiClient {
     if (this.emailPreviewGate) await this.emailPreviewGate;
     if (this.emailTemplatePreviewError) throw this.emailTemplatePreviewError;
     this.emailTemplate(key);
+    const stages: [string | undefined, string][] =
+      key === "reminder"
+        ? [
+            ["3 days before the due date", "due in 3 days"],
+            ["3 days overdue", "3 days overdue"],
+          ]
+        : [[undefined, "3 days overdue"]];
     return {
-      emails: [
-        {
-          role: "client",
-          to: "Pat Example <pat@cedar.example>",
-          cc: [],
-          subject: this.sampleFill(draft.subject),
-          body: this.sampleFill(draft.body),
-          attachments: [],
-        },
-      ],
+      emails: stages.map(([label, dueStatus]) => ({
+        ...(label ? { label } : {}),
+        role: "client" as const,
+        to: "Pat Example <pat@cedar.example>",
+        cc: [],
+        subject: this.sampleFill(draft.subject, dueStatus),
+        body: this.sampleFill(draft.body, dueStatus),
+        attachments: [],
+      })),
       linkPlaceholders: ["[link created when sent]"],
     };
   }
@@ -1224,7 +1230,7 @@ export class FakeApiClient implements ApiClient {
     if (this.emailTemplateTestError) throw this.emailTemplateTestError;
     const preview = await this.previewEmailTemplate(key, draft);
     const email = {
-      ...preview.emails[0]!,
+      ...preview.emails[preview.emails.length - 1]!,
       to: this.operatorEmail,
       subject: `[Test] ${preview.emails[0]!.subject}`,
     };
