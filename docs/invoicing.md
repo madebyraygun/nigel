@@ -2197,15 +2197,19 @@ once, from `draft`, and not for an archived client.
 A CC is someone copied on the signing: they see the document and where signing
 stands, and hear when it ends, but cannot accept, decline, comment or request
 changes. CCs are named at send, in the web app's send dialog, with `--cc`, or as
-`cc` in the API, and are stored with the version beside its signer. A send with
-none named copies the people the last sent version copied, so a revised document
-carries them over; the web app's send dialog starts with them listed.
+`cc` in the API, and are stored with the version beside its signer. A version
+copies at most 10 people (`record::MAX_CCS`); more is refused before anything is
+published. A send with none named copies the people the last sent version
+copied, so a revised document carries them over; a carried-over CC who is now
+the signer or a collaborator is left out of the copies, and the send says so.
+The web app's send dialog starts with them listed, from the document itself, and
+refuses to send if the client's contacts could not be loaded.
 
 Each CC gets:
 
 | When | Subject | What it carries |
 |---|---|---|
-| The version is sent, after the signer's email | `Sent for signature: <title> for <company>` | That it went to the signer for signature, their read-only link and the PDF. The saved greeting is not used: it is written to the people asked to respond |
+| The version is sent, once the send is recorded | `Sent for signature: <title> for <company>` | That it went to the signer for signature, their read-only link and the PDF. The saved greeting is not used: it is written to the people asked to respond. A CC who cannot be emailed is a warning in the send's result, with their link; the send stands |
 | It is executed | `Signed: <title> for <company>` | The confirmation every recipient gets, with the executed copy carrying the **redacted** signing record, as a collaborator's does |
 | It is declined | `Declined: <title> for <company>` | That it will not be signed, and their link. The decline note is not quoted |
 | It is withdrawn | `Withdrawn: <title> for <company>` | The same, saying it was withdrawn |
@@ -2213,15 +2217,19 @@ Each CC gets:
 A change request sends a CC no email; their page shows it.
 
 The **read-only page** has the same letterhead, PDF, downloads and status as the
-signer's, names the signer, and has no form, no buttons and no script. While the
-version is open it says who was asked to sign. Once changes are requested it says
-that they were and by whom, **without the request's text**:
+signer's, names the signer, and has no form, no buttons and no script, so the
+time of an online change request shows in UTC rather than the reader's zone.
+While the version is open it says who was asked to sign. Once changes are
+requested it says that they were and by whom, **without the request's text**:
 `render::CC_SEES_CHANGE_REQUEST_TEXT` turns the quote on. Revise, supersede,
-withdraw and execution rewrite a CC's page with everyone else's.
+withdraw and execution rewrite a CC's page with everyone else's, worded for
+someone who only follows along.
 
 Every page and every sent email lists the CCs, the way an email shows its Cc
-line. Each CC is emailed separately; nobody is put on another person's message,
-because that message carries a personal link.
+line: name and address. `render::CC_PAGES_SHOW_ADDRESSES` set to `false` lists
+names only on the published pages; the emails keep the addresses. Each CC is
+emailed separately; nobody is put on another person's message, because that
+message carries a personal link.
 
 A CC's **token** is their own, generated at send like a recipient's, and is the
 only thing their page is published under. CCs live in their own table,
@@ -2238,10 +2246,13 @@ A send runs these steps in order and reports the one that failed:
 3. **freeze** the recipients for this version;
 4. **publish** the PDF and each page to the public bucket;
 5. **manifest** — write the `open` manifest to the private bucket;
-6. **email** each recipient their own link with the PDF attached;
+6. **email** the signer and each collaborator their own link with the PDF attached;
 7. **record** the version as sent, with the greeting its emails carried.
 
-A failure anywhere before the last step **rolls back**: the recipients it froze
+Each CC is emailed after the record step, so the send never depends on a CC's
+mailbox: a CC email that fails is a warning, not a rollback.
+
+A failure anywhere up to the record step **rolls back**: the recipients it froze
 are removed, the manifest is written back as `closed`, and the version stays an
 unsent draft that can be sent again. Anything the rollback could not undo is
 printed. If emails had already gone out, the addresses are listed and their

@@ -8,9 +8,9 @@ use rusqlite::Connection;
 use super::model::{Document, DocumentStatus, DocumentVersion, RecipientRole, SignatureRole};
 use super::record::{add_version, record_withdrawal};
 use super::render::{
-    cc_closing_subject, cc_line, relative_pdf_href, render_cc_closing_email_text,
-    render_recipient_page, withdrawn_page_html, CcClosing, ExecutedLinks, PageContext,
-    PageRecipient, PageState, RequestedChange, Stamp,
+    cc_closing_subject, relative_pdf_href, render_cc_closing_email_text, render_recipient_page,
+    withdrawn_page_html, CcClosing, Copied, ExecutedLinks, PageContext, PageRecipient, PageState,
+    RequestedChange, Stamp,
 };
 use super::store::{
     cc_recipients, change_requests, get_document, latest_sent_version, page_recipients, signatures,
@@ -292,10 +292,13 @@ fn republish_version<P: DocumentPublisher, R: ResponseSource>(
         .iter()
         .find(|r| r.role == RecipientRole::Signer)
         .map_or("", |r| r.name.as_str());
-    let cc: Vec<String> = everyone
+    let cc: Vec<Copied> = everyone
         .iter()
         .filter(|r| r.role == RecipientRole::Cc)
-        .map(|r| cc_line(&r.name, &r.email))
+        .map(|r| Copied {
+            name: r.name.clone(),
+            email: r.email.clone(),
+        })
         .collect();
     let href = relative_pdf_href(version.number);
     let logo = super::send::page_logo_src(conn, publisher.map(|p| p.public_base()));

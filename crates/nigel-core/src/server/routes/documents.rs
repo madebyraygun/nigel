@@ -47,7 +47,7 @@ use crate::documents::render::{
 };
 use crate::documents::send::{
     default_signer, preview_document_email, preview_recipients, send_document_traced,
-    DocumentSendStep, RecipientLink, SendContext,
+    with_carried_ccs, DocumentSendStep, RecipientLink, SendContext,
 };
 use crate::documents::signing_record::{
     generate_signing_record, merge_kept_record, read_executed_copy, read_signing_record,
@@ -628,26 +628,28 @@ fn send_recipients(
     signer: Option<SendRecipient>,
     collaborators: Vec<SendRecipient>,
     cc: Option<Vec<SendRecipient>>,
-) -> crate::error::Result<Vec<NewRecipient>> {
+) -> crate::error::Result<(Vec<NewRecipient>, Vec<String>)> {
     let signer = match signer {
         Some(signer) => signer.into_recipient(RecipientRole::Signer),
         None => default_signer(conn, document.client_id)?,
     };
-    let cc = match cc {
-        Some(cc) => cc
-            .into_iter()
-            .map(|c| c.into_recipient(RecipientRole::Cc))
-            .collect(),
-        None => carried_over_ccs(conn, document.id)?,
-    };
-    Ok(std::iter::once(signer)
+    let named: Vec<NewRecipient> = std::iter::once(signer)
         .chain(
             collaborators
                 .into_iter()
                 .map(|c| c.into_recipient(RecipientRole::Collaborator)),
         )
-        .chain(cc)
-        .collect())
+        .collect();
+    Ok(match cc {
+        Some(cc) => (
+            named
+                .into_iter()
+                .chain(cc.into_iter().map(|c| c.into_recipient(RecipientRole::Cc)))
+                .collect(),
+            Vec::new(),
+        ),
+        None => with_carried_ccs(named, carried_over_ccs(conn, document.id)?),
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -761,7 +763,7 @@ fn send_with<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
     let at_load =
         |e| not_found_because(e, "document_not_found").at_document_step(DocumentSendStep::Load);
     let document = get_document(conn, id).map_err(at_load)?;
-    let recipients = send_recipients(
+    let (recipients, carried_notes) = send_recipients(
         conn,
         &document,
         request.signer,
@@ -787,6 +789,7 @@ fn send_with<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
         greeting: greeting.as_deref(),
     };
     let mut outcome = send_document_traced(conn, id, &recipients, &ctx, publisher, mailer, source)?;
+    outcome.warnings.splice(0..0, carried_notes);
 
     Ok(SendResult {
         document: detail_after_commit(conn, data_dir, id, &mut outcome.warnings),
@@ -827,7 +830,7 @@ fn email_preview_for(
 ) -> ApiResult<EmailPreview> {
     let document =
         get_document(conn, id).map_err(|e| not_found_because(e, "document_not_found"))?;
-    let recipients = send_recipients(
+    let (recipients, _) = send_recipients(
         conn,
         &document,
         request.signer,
@@ -887,12 +890,14 @@ fn response_date(date: Option<String>) -> ApiResult<String> {
     Ok(validate_moment(&date, "date")?)
 }
 
-/// Record a response, then correct the published pages best-effort: the
-/// response stands whatever the republish does, and what could not be
-/// published comes back as `warnings`.
+/// Record a response, then correct the published pages best-effort, and when
+/// the response ends the signing (`closing`), tell the people copied on it:
+/// the response stands whatever follows, and what could not be published or
+/// emailed comes back as `warnings`.
 async fn record_and_republish(
     state: &AppState,
     id: i64,
+    closing: Option<CcClosing>,
     record: impl FnOnce(&Connection) -> crate::error::Result<()> + Send + 'static,
 ) -> ApiResult<Json<ActionResult>> {
     let config = crate::settings::documents_config();
@@ -908,6 +913,15 @@ async fn record_and_republish(
             publisher.as_ref(),
             source.as_ref(),
         );
+        if let Some(closing) = closing {
+            warnings.extend(notify_ccs_configured(
+                conn,
+                id,
+                &company_name(conn),
+                closing,
+                &config,
+            ));
+        }
         warnings.extend(super::deliver_notices(conn));
         Ok(ActionResult::after_commit(conn, &data_dir, id, warnings))
     })
@@ -923,7 +937,7 @@ async fn accept(
     ApiJson(request): ApiJson<AcceptRequest>,
 ) -> ApiResult<Json<ActionResult>> {
     let date = response_date(request.date)?;
-    record_and_republish(&state, id, move |conn| {
+    record_and_republish(&state, id, None, move |conn| {
         record_manual_accept(conn, id, &request.name, request.title.as_deref(), &date)
     })
     .await
@@ -937,7 +951,7 @@ async fn request_changes(
     ApiJson(request): ApiJson<RequestChangesRequest>,
 ) -> ApiResult<Json<ActionResult>> {
     let date = response_date(request.date)?;
-    record_and_republish(&state, id, move |conn| {
+    record_and_republish(&state, id, None, move |conn| {
         record_manual_change_request(conn, id, &request.name, &request.note, &date)
     })
     .await
@@ -950,23 +964,10 @@ async fn decline(
     ApiJson(request): ApiJson<DeclineRequest>,
 ) -> ApiResult<Json<ActionResult>> {
     let date = response_date(request.date)?;
-    let config = crate::settings::documents_config();
-    let mut result = record_and_republish(&state, id, move |conn| {
+    record_and_republish(&state, id, Some(CcClosing::Declined), move |conn| {
         record_decline(conn, id, request.note.as_deref(), &date)
     })
-    .await?;
-    let notified = with_conn(&state, move |conn| {
-        Ok(notify_ccs_configured(
-            conn,
-            id,
-            &company_name(conn),
-            CcClosing::Declined,
-            &config,
-        ))
-    })
-    .await?;
-    result.0.warnings.extend(notified);
-    Ok(result)
+    .await
 }
 
 /// `POST /api/documents/{id}/countersign` — countersign an accepted document.
@@ -2063,6 +2064,78 @@ mod tests {
     }
 
     #[test]
+    fn send_with_refuses_more_than_ten_ccs_with_a_400_and_emails_nobody() {
+        use axum::response::IntoResponse;
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let conn = crate::db::open_connection(&db_path, None).unwrap();
+        let mailer = FakeMailer::default();
+        let mut request = send_request(&[]);
+        request.cc = Some(
+            (0..=crate::documents::record::MAX_CCS)
+                .map(|i| super::SendRecipient {
+                    name: format!("CC {i}"),
+                    email: format!("cc{i}@acme.test"),
+                })
+                .collect(),
+        );
+        let Err(err) = super::send_with(
+            &conn,
+            db_path.parent().unwrap(),
+            1,
+            request,
+            "Initech",
+            Some("https://docs.example.test/d/respond"),
+            "2026-10-05",
+            &FakeDocumentPublisher::default(),
+            &mailer,
+            &FakeResponseSource::default(),
+        ) else {
+            panic!("more than ten CCs is refused");
+        };
+        assert_eq!(err.into_response().status(), StatusCode::BAD_REQUEST);
+        assert!(mailer.sent.borrow().is_empty());
+    }
+
+    /// A sent document with Alex copied on its latest version.
+    fn sent_document_with_a_cc(db_path: &std::path::Path) -> i64 {
+        let id = sent_document(db_path);
+        let conn = crate::db::open_connection(db_path, None).unwrap();
+        let version = super::latest_version(&conn, id).unwrap();
+        conn.execute(
+            "INSERT INTO document_cc_recipients (version_id, name, email, token)
+             VALUES (?1, 'Alex Example', 'alex@cedar.test', 'cc-token')",
+            [version.id],
+        )
+        .unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn decline_and_withdraw_turn_to_the_ccs_in_the_same_request() {
+        for verb in ["decline", "withdraw"] {
+            let _config = TempConfig::new();
+            let (_dir, db_path) = seeded_db();
+            let id = sent_document_with_a_cc(&db_path);
+            let (app, token) = app_for(&db_path);
+            let body = post_ok(
+                &app,
+                &token,
+                &format!("/api/documents/{id}/{verb}"),
+                serde_json::json!({}),
+            )
+            .await;
+            let warnings = body["warnings"].as_array().expect("warnings");
+            assert!(
+                warnings.iter().any(|w| w
+                    .as_str()
+                    .is_some_and(|w| w.contains("Alex Example <alex@cedar.test>"))),
+                "{verb}: with no mailer the CC is named as not told: {body}"
+            );
+        }
+    }
+
+    #[test]
     fn an_absent_cc_carries_the_last_sent_versions_ccs_and_an_empty_one_copies_nobody() {
         let _config = TempConfig::new();
         let (_dir, conn) = crate::documents::testing::test_conn();
@@ -2075,13 +2148,14 @@ mod tests {
             [version.id],
         )
         .unwrap();
-        let carried = super::send_recipients(&conn, &document, None, vec![], None).unwrap();
+        let (carried, _) = super::send_recipients(&conn, &document, None, vec![], None).unwrap();
         assert_eq!(carried.len(), 2);
         assert_eq!(
             (carried[1].role, carried[1].email.as_str()),
             (super::RecipientRole::Cc, "alex@cedar.test")
         );
-        let none = super::send_recipients(&conn, &document, None, vec![], Some(vec![])).unwrap();
+        let (none, _) =
+            super::send_recipients(&conn, &document, None, vec![], Some(vec![])).unwrap();
         assert_eq!(none.len(), 1);
     }
 

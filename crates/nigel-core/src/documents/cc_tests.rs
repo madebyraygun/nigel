@@ -10,10 +10,12 @@ use super::lifecycle::{
 };
 use super::model::{DocumentStatus, NewRecipient, RecipientRole};
 use super::record::{
-    record_countersign, record_decline, record_manual_accept, record_manual_change_request,
+    record_countersign, record_decline, record_manual_accept, record_manual_change_request, MAX_CCS,
 };
 use super::render::CcClosing;
-use super::send::{preview_document_email, send_document, send_document_traced, SendContext};
+use super::send::{
+    preview_document_email, send_document, send_document_traced, with_carried_ccs, SendContext,
+};
 use super::store::{
     carried_over_ccs, cc_recipients, get_document, latest_version, recipients, versions,
 };
@@ -24,6 +26,7 @@ use super::testing::{
 };
 use super::wire::{DocumentResponse, ResponseAction};
 use crate::invoicing::gateway::Unavailable;
+use crate::invoicing::greeting::PREVIEW_LINK_PLACEHOLDER;
 
 fn alex() -> NewRecipient {
     NewRecipient::new(RecipientRole::Cc, "Alex Example", "alex@cedar.test")
@@ -207,7 +210,7 @@ fn a_cc_token_is_never_in_the_manifest_and_sync_ignores_a_response_left_under_it
 }
 
 #[test]
-fn a_mail_failure_on_a_cc_rolls_the_send_back_with_its_ccs() {
+fn a_mail_failure_on_a_cc_leaves_the_send_standing_with_a_warning() {
     let (dir, conn) = test_conn();
     let id = seed_document(
         &conn,
@@ -219,21 +222,186 @@ fn a_mail_failure_on_a_cc_rolls_the_send_back_with_its_ccs() {
         fail_on_call: Some(2),
         ..FakeMailer::default()
     };
-    let failure = send_document_traced(
+    let publisher = FakeDocumentPublisher::default();
+    let outcome = send_document_traced(
         &conn,
         id,
         &[pat(), sam(), alex()],
+        &ctx(dir.path()),
+        &publisher,
+        &mailer,
+        &FakeResponseSource::default(),
+    )
+    .unwrap();
+    let version = latest_version(&conn, id).unwrap();
+    assert!(version.sent_at.is_some(), "the signer's send stands");
+    assert_eq!(recipients(&conn, version.id).unwrap().len(), 2);
+    assert_eq!(cc_recipients(&conn, version.id).unwrap().len(), 1);
+    let doc = get_document(&conn, id).unwrap();
+    let cc = token_of(&conn, id, RecipientRole::Cc);
+    assert!(
+        publisher.page(&doc.token, &cc).is_some(),
+        "the CC's page is live"
+    );
+    let warning = outcome
+        .warnings
+        .iter()
+        .find(|w| w.contains("alex@cedar.test"))
+        .expect("a warning names the CC");
+    assert!(
+        warning.contains(&format!("/d/{}/{cc}/", doc.token)),
+        "{warning}"
+    );
+}
+
+#[test]
+fn a_send_copies_at_most_ten_people() {
+    let (dir, conn) = test_conn();
+    let id = seed_document(
+        &conn,
+        dir.path(),
+        seed_client(&conn, "Cedar Systems"),
+        "Website rebuild",
+    );
+    let mut set = vec![pat()];
+    set.extend((0..=MAX_CCS).map(|i| {
+        NewRecipient::new(
+            RecipientRole::Cc,
+            &format!("CC {i}"),
+            &format!("cc{i}@cedar.test"),
+        )
+    }));
+    let mailer = FakeMailer::default();
+    let err = send_document(
+        &conn,
+        id,
+        &set,
         &ctx(dir.path()),
         &FakeDocumentPublisher::default(),
         &mailer,
         &FakeResponseSource::default(),
     )
     .unwrap_err();
-    assert_eq!(failure.emailed, ["pat@cedar.test", "sam@cedar.test"]);
-    let version = latest_version(&conn, id).unwrap();
-    assert!(version.sent_at.is_none());
-    assert!(cc_recipients(&conn, version.id).unwrap().is_empty());
-    assert!(recipients(&conn, version.id).unwrap().is_empty());
+    assert!(err.to_string().contains("at most 10"), "{err}");
+    assert!(mailer.sent.borrow().is_empty());
+    set.pop();
+    send_document(
+        &conn,
+        id,
+        &set,
+        &ctx(dir.path()),
+        &FakeDocumentPublisher::default(),
+        &mailer,
+        &FakeResponseSource::default(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_carried_over_cc_who_is_now_named_is_left_out_with_a_note() {
+    let (merged, notes) = with_carried_ccs(
+        vec![NewRecipient::new(
+            RecipientRole::Signer,
+            "Alex Example",
+            "ALEX@cedar.test",
+        )],
+        vec![
+            alex(),
+            NewRecipient::new(RecipientRole::Cc, "Lee Example", "lee@cedar.test"),
+        ],
+    );
+    let emails: Vec<&str> = merged.iter().map(|r| r.email.as_str()).collect();
+    assert_eq!(emails, ["ALEX@cedar.test", "lee@cedar.test"]);
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0].contains("alex@cedar.test") && notes[0].contains("signer"),
+        "{}",
+        notes[0]
+    );
+}
+
+#[test]
+fn the_preview_of_a_cc_email_is_the_body_sent() {
+    let (dir, conn) = test_conn();
+    let id = seed_document(
+        &conn,
+        dir.path(),
+        seed_client(&conn, "Cedar Systems"),
+        "Website rebuild",
+    );
+    let greeting = Some("Hi {{FULL_NAME}}, here it is.");
+    let preview =
+        preview_document_email(&conn, dir.path(), id, &[pat(), alex()], "Initech", greeting)
+            .unwrap();
+    let mailer = FakeMailer::default();
+    send_document(
+        &conn,
+        id,
+        &[pat(), alex()],
+        &ctx(dir.path()),
+        &FakeDocumentPublisher::default(),
+        &mailer,
+        &FakeResponseSource::default(),
+    )
+    .unwrap();
+    let doc = get_document(&conn, id).unwrap();
+    let cc = token_of(&conn, id, RecipientRole::Cc);
+    let sent = mailer.sent.borrow();
+    let previewed = preview
+        .emails
+        .iter()
+        .find(|e| e.to == "Alex Example <alex@cedar.test>")
+        .unwrap();
+    let link = format!("https://docs.example.test/d/{}/{cc}/index.html", doc.token);
+    let sent_cc = sent.iter().find(|m| m.to.contains("alex@")).unwrap();
+    assert_eq!(previewed.subject, sent_cc.subject);
+    assert_eq!(
+        previewed.body.replace(PREVIEW_LINK_PLACEHOLDER, &link),
+        sent_cc.text,
+        "{link}"
+    );
+}
+
+#[test]
+fn after_an_online_change_request_the_cc_page_still_carries_no_script() {
+    let (dir, conn) = test_conn();
+    let s = sent_with_cc(&conn, dir.path());
+    let doc = get_document(&conn, s.id).unwrap();
+    let version = latest_version(&conn, s.id).unwrap();
+    let signer = token_of(&conn, s.id, RecipientRole::Signer);
+    s.source.put_response(
+        &doc.token,
+        version.number,
+        &signer,
+        DocumentResponse {
+            action: ResponseAction::RequestChanges,
+            version: version.number,
+            checksum: version.checksum.clone(),
+            recipient_token: signer.clone(),
+            typed_name: Some("Pat Example".into()),
+            title: None,
+            consent: None,
+            note: Some("Move the launch to May".into()),
+            received_at: "2026-10-06T17:04:11Z".into(),
+            ip: Some("203.0.113.7".into()),
+            user_agent: Some("UA".into()),
+        },
+    );
+    let report = sync_documents(&conn, "Initech", &s.source, Some(&s.publisher), None).unwrap();
+    assert_eq!(report.recorded, 1);
+    let cc = s
+        .publisher
+        .page(&doc.token, &token_of(&conn, s.id, RecipientRole::Cc))
+        .unwrap();
+    assert!(cc.contains("Pat Example asked for changes on"), "{cc}");
+    assert!(!cc.contains("<script"), "{cc}");
+    assert!(!cc.contains("<time"), "{cc}");
+    assert!(!cc.contains("Move the launch"));
+    let signer_page = s.publisher.page(&doc.token, &signer).unwrap();
+    assert!(
+        signer_page.contains("<script"),
+        "the signer's page localizes the time"
+    );
 }
 
 #[test]

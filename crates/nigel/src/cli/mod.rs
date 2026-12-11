@@ -105,6 +105,17 @@ pub fn greeting_arg(message: Option<&str>, no_message: bool) -> Option<String> {
     message.map(str::to_string)
 }
 
+/// The CCs a document send was asked for: `--no-cc` copies nobody, `--cc`
+/// copies those named, and neither is `None`, which carries over whoever the
+/// last sent version copied.
+pub fn cc_arg(cc: &[String], no_cc: bool) -> Option<&[String]> {
+    match (no_cc, cc.is_empty()) {
+        (true, _) => Some(&[]),
+        (false, true) => None,
+        (false, false) => Some(cc),
+    }
+}
+
 #[derive(Parser)]
 #[command(
     name = "nigel",
@@ -1318,6 +1329,50 @@ mod tests {
             greeting_arg(Some("Thanks, Acme."), false),
             Some("Thanks, Acme.".into())
         );
+    }
+
+    #[test]
+    fn cc_and_no_cc_parse_and_map_to_the_cc_a_send_copies() {
+        let Some(Commands::Document {
+            command: DocumentCommands::Send { cc, no_cc, .. },
+        }) = Cli::try_parse_from([
+            "nigel",
+            "document",
+            "send",
+            "1",
+            "--cc",
+            "Alex Example <alex@cedar.test>",
+            "--cc",
+            "lee@cedar.test",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("a document send");
+        };
+        assert_eq!(cc, ["Alex Example <alex@cedar.test>", "lee@cedar.test"]);
+        assert_eq!(cc_arg(&cc, no_cc), Some(&cc[..]));
+
+        let Some(Commands::Document {
+            command: DocumentCommands::Send { cc, no_cc, .. },
+        }) = Cli::try_parse_from(["nigel", "document", "send", "1", "--no-cc"])
+            .unwrap()
+            .command
+        else {
+            panic!("a document send");
+        };
+        assert_eq!(cc_arg(&cc, no_cc), Some(&[][..]));
+        assert_eq!(cc_arg(&[], false), None, "neither carries the CCs over");
+        assert!(Cli::try_parse_from([
+            "nigel",
+            "document",
+            "send",
+            "1",
+            "--no-cc",
+            "--cc",
+            "lee@cedar.test"
+        ])
+        .is_err());
     }
 
     #[test]

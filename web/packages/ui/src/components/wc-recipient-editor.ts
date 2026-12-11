@@ -29,6 +29,8 @@ export interface RecipientErrors {
   collaborators?: Record<number, string>;
   /** Keyed by CC index. */
   cc?: Record<number, string>;
+  /** More CCs than one send can copy. */
+  ccLimit?: string;
   duplicate?: string;
 }
 
@@ -39,6 +41,9 @@ export interface RecipientErrors {
 export function ccOf(value: Pick<RecipientEditorValue, 'cc'>): RecipientValue[] {
   return Array.isArray(value.cc) ? value.cc : [];
 }
+
+/** The most people one send can copy; the server refuses more. */
+export const MAX_CCS = 10;
 
 export interface NcRecipientsChangeDetail {
   value: RecipientEditorValue;
@@ -91,6 +96,9 @@ export function validateRecipients(value: RecipientEditorValue): RecipientErrors
   if (Object.keys(collaborators).length > 0) errors.collaborators = collaborators;
   const cc = problems(ccOf(value));
   if (Object.keys(cc).length > 0) errors.cc = cc;
+  if (ccOf(value).length > MAX_CCS) {
+    errors.ccLimit = `A document can copy at most ${MAX_CCS} people; remove ${ccOf(value).length - MAX_CCS}.`;
+  }
 
   const seen = new Set<string>();
   for (const recipient of [value.signer, ...value.collaborators, ...ccOf(value)]) {
@@ -430,11 +438,12 @@ export class WcRecipientEditor extends LitElement {
               data-add-cc
               size="s"
               appearance="outlined"
-              ?disabled=${this.disabled}
+              ?disabled=${this.disabled || cc.length >= MAX_CCS}
               @click=${this.addCc}
               >Add CC</wa-button
             >
           </div>
+          ${this.renderError(this.errors.ccLimit)}
         </fieldset>
 
         ${this.renderError(this.errors.duplicate)}

@@ -2122,7 +2122,10 @@ with reason `kind_not_found`.
 Absent, the send copies the CCs of the document's last sent version, which is
 what carries them over a revise; `[]` copies nobody. A CC follows the
 collaborator's naming rule, and an address may appear once across the signer,
-collaborators and CCs. Each CC gets a link in `links` with role `cc`, and the
+collaborators and CCs. More than 10 CCs is refused `400` before anything is
+published. An absent `cc` leaves out a carried-over CC who is now the signer or a
+collaborator, with a note in `warnings`, and a CC who could not be emailed is a
+warning with their link: the send stands. Each CC gets a link in `links` with role `cc`, and the
 detail lists them per version as `ccs`, each with its `pageUrl`; a CC is never in
 `recipients`, which holds only the people who can respond.
 

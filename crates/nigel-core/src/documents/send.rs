@@ -7,11 +7,11 @@ use serde::{Serialize, Serializer};
 
 use super::guards::{ensure_allowed, ensure_client_active_for_documents, Action};
 use super::lifecycle::supersede_earlier_versions;
-use super::model::{gen_document_token, DocumentStatus, NewRecipient, RecipientRole};
+use super::model::{gen_document_token, DocumentStatus, NewRecipient, Recipient, RecipientRole};
 use super::record::{freeze_recipients, mark_sent, unfreeze, validate_recipient_set};
 use super::render::{
-    attachment_name, cc_line, email_subject, relative_pdf_href, render_document_email_text,
-    render_document_pages, PageContext, PageRecipient, PageState,
+    attachment_name, email_subject, relative_pdf_href, render_document_email_text,
+    render_document_pages, Copied, PageContext, PageRecipient, PageState,
 };
 use super::store::{get_document, latest_version, read_version_pdf};
 use super::wire::{manifest_for, Manifest, ManifestState};
@@ -74,7 +74,10 @@ pub fn write_preview(
     let href = relative_pdf_href(version.number);
     let logo = page_logo_src(conn, None);
     let stand_ins = preview_recipients(conn, document.client_id);
-    let cc = vec![cc_line("CC", "cc@example.test")];
+    let cc = vec![Copied {
+        name: "CC".into(),
+        email: "cc@example.test".into(),
+    }];
     let ctx = PageContext {
         company,
         client_name: &client.name,
@@ -329,11 +332,14 @@ fn in_send_order<T>(set: &[T], role: impl Fn(&T) -> RecipientRole) -> Vec<&T> {
 }
 
 /// Each CC in `set` as a page and an email list it.
-fn cc_lines<T>(set: &[T], recipient: impl Fn(&T) -> &NewRecipient) -> Vec<String> {
+fn cc_lines<T>(set: &[T], recipient: impl Fn(&T) -> &NewRecipient) -> Vec<Copied> {
     set.iter()
         .map(&recipient)
         .filter(|r| r.role == RecipientRole::Cc)
-        .map(|r| cc_line(&r.name, &r.email))
+        .map(|r| Copied {
+            name: r.name.clone(),
+            email: r.email.clone(),
+        })
         .collect()
 }
 
@@ -342,6 +348,28 @@ fn signer_name<T>(set: &[T], recipient: impl Fn(&T) -> &NewRecipient) -> &str {
         .map(recipient)
         .find(|r| r.role == RecipientRole::Signer)
         .map_or("", |r| r.name.as_str())
+}
+
+/// `named` with the CCs carried over from the last sent version appended,
+/// leaving out any whose address the send already names: the operator named
+/// nobody twice, so it is not refused. Each one left out comes back as a note.
+pub fn with_carried_ccs(
+    mut named: Vec<NewRecipient>,
+    carried: Vec<NewRecipient>,
+) -> (Vec<NewRecipient>, Vec<String>) {
+    let mut notes = Vec::new();
+    for cc in carried {
+        let key = cc.email.trim().to_lowercase();
+        match named.iter().find(|r| r.email.trim().to_lowercase() == key) {
+            Some(already) => notes.push(format!(
+                "{} was copied on the last version and is the {} on this one, so is not copied as well.",
+                format_address(Some(&cc.name), &cc.email),
+                already.role.as_str()
+            )),
+            None => named.push(cc),
+        }
+    }
+    (named, notes)
 }
 
 /// A recipient as a send records it: name and address trimmed.
@@ -587,7 +615,7 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
     trace.open_manifest = Some((document.token.clone(), manifest));
     trace.done(Step::Manifest);
 
-    for (r, link) in frozen.iter().zip(&links) {
+    let send_one = |r: &Recipient, url: &str| {
         let recipient = PageRecipient {
             token: &r.token,
             role: r.role,
@@ -595,20 +623,28 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
         };
         let to = format_address(Some(&r.name), &r.email);
         let subject = email_subject(ctx.company, &document.title, r.role);
-        let text = render_document_email_text(&page_ctx, &recipient, &link.url, ctx.greeting);
-        mailer
-            .send(&OutgoingMail {
-                to: &to,
-                cc: &[],
-                subject: &subject,
-                text: &text,
-                attachments: &[Attachment {
-                    filename: &filename,
-                    content_type: "application/pdf",
-                    bytes: &pdf,
-                }],
-            })
-            .map_err(|e| (Step::Email, e))?;
+        let text = render_document_email_text(&page_ctx, &recipient, url, ctx.greeting);
+        mailer.send(&OutgoingMail {
+            to: &to,
+            cc: &[],
+            subject: &subject,
+            text: &text,
+            attachments: &[Attachment {
+                filename: &filename,
+                content_type: "application/pdf",
+                bytes: &pdf,
+            }],
+        })
+    };
+    // The people who respond are emailed before the send is recorded, and a
+    // failure rolls it back. CCs follow the record, so the signer's send never
+    // depends on a CC's mailbox; a CC that cannot be emailed is a warning.
+    let (copied, responding): (Vec<_>, Vec<_>) = frozen
+        .iter()
+        .zip(&links)
+        .partition(|(r, _)| r.role == RecipientRole::Cc);
+    for (r, link) in responding {
+        send_one(r, &link.url).map_err(|e| (Step::Email, e))?;
         trace.emailed.push(r.email.clone());
     }
     trace.done(Step::Email);
@@ -617,8 +653,24 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
         .map_err(|e| (Step::Record, e))?;
     trace.done(Step::Record);
 
-    let warnings =
-        supersede_earlier_versions(conn, &document, version.number, ctx.company, publisher);
+    let mut warnings = Vec::new();
+    for (r, link) in copied {
+        if let Err(e) = send_one(r, &link.url) {
+            warnings.push(format!(
+                "Warning: the document is sent, but {} could not be emailed their copy ({e}). Send them their link yourself: {}",
+                format_address(Some(&r.name), &r.email),
+                link.url
+            ));
+        }
+    }
+
+    warnings.extend(supersede_earlier_versions(
+        conn,
+        &document,
+        version.number,
+        ctx.company,
+        publisher,
+    ));
     Ok(DocumentSendOutcome {
         version: version.number,
         links,

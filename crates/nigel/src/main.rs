@@ -349,11 +349,7 @@ fn dispatch(command: Commands) -> error::Result<()> {
                 id,
                 signer.as_deref(),
                 &collaborators,
-                match (no_cc, cc.is_empty()) {
-                    (true, _) => Some(&[][..]),
-                    (false, true) => None,
-                    (false, false) => Some(&cc[..]),
-                },
+                cli::cc_arg(&cc, no_cc),
                 yes,
                 cli::greeting_arg(message.as_deref(), no_message),
                 &cli::today(),

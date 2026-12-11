@@ -109,6 +109,9 @@ fn ensure_latest_unsent(conn: &Connection, version_id: i64) -> Result<i64> {
     }
 }
 
+/// The most people one version can copy.
+pub const MAX_CCS: usize = 10;
+
 /// The checks a send's recipients must pass before anything is written: one
 /// signer, each recipient and CC valid, and no address named twice across
 /// them.
@@ -127,6 +130,16 @@ pub fn validate_recipient_set<'a>(
                 "A document is sent to exactly one signer; this send names {signers}."
             ),
         });
+    }
+    let copied = recipients
+        .clone()
+        .into_iter()
+        .filter(|r| r.role == RecipientRole::Cc)
+        .count();
+    if copied > MAX_CCS {
+        return Err(NigelError::Invalid(format!(
+            "A document can copy at most {MAX_CCS} people; this send copies {copied}."
+        )));
     }
     let mut seen = HashSet::new();
     for r in recipients {

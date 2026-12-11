@@ -21,15 +21,26 @@ pub struct PageContext<'a> {
     /// The signer's name, which a CC's page and email say the document went
     /// to. Empty when there is none to name.
     pub signer: &'a str,
-    /// Everyone copied on the version, each as `Name <address>`, listed on
-    /// every page and in every sent email the way a mail client shows Cc.
-    pub cc: &'a [String],
+    /// Everyone copied on the version, listed on every page and in every sent
+    /// email the way a mail client shows Cc.
+    pub cc: &'a [Copied],
+}
+
+/// Someone copied on a version, as pages and emails list them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Copied {
+    pub name: String,
+    pub email: String,
 }
 
 /// Whether a CC's page quotes a change request's note, or only says that
 /// changes were requested and by whom. The signer and collaborators always see
 /// the note.
 pub const CC_SEES_CHANGE_REQUEST_TEXT: bool = false;
+
+/// Whether the Cc row on a published page gives each CC's address beside
+/// their name. Emails always do.
+pub const CC_PAGES_SHOW_ADDRESSES: bool = true;
 
 /// `Name <address>`, the way a page and an email body list a CC.
 pub fn cc_line(name: &str, email: &str) -> String {
@@ -353,7 +364,10 @@ fn when(at: &str) -> Option<(String, bool)> {
     ))
 }
 
-fn changes_requested(requests: &[RequestedChange], quote_notes: bool) -> String {
+/// The change requests on a page. A CC's page quotes no note unless
+/// [`CC_SEES_CHANGE_REQUEST_TEXT`] is set, and carries no script, so its
+/// times stay in UTC rather than being localized.
+fn changes_requested(requests: &[RequestedChange], quote_notes: bool, script: bool) -> String {
     let mut out = String::from(
         "<div class=\"notice\"><p><strong>Changes have been requested. A new document will be sent.</strong></p>\n",
     );
@@ -361,8 +375,12 @@ fn changes_requested(requests: &[RequestedChange], quote_notes: bool) -> String 
     for request in requests {
         let on = match when(&request.at) {
             Some((text, is_time)) => {
-                timed |= is_time;
-                format!(" on {text}")
+                timed |= is_time && script;
+                if is_time && !script {
+                    format!(" on {}", strip_time_tag(&text))
+                } else {
+                    format!(" on {text}")
+                }
             }
             None => String::new(),
         };
@@ -399,6 +417,13 @@ fn cc_open(ctx: &PageContext<'_>) -> String {
     )
 }
 
+/// The text of a `<time>` element `when` built, without the element.
+fn strip_time_tag(html: &str) -> &str {
+    html.split_once('>')
+        .and_then(|(_, rest)| rest.strip_suffix("</time>"))
+        .unwrap_or(html)
+}
+
 fn state_section(
     ctx: &PageContext<'_>,
     recipient: &PageRecipient<'_>,
@@ -411,14 +436,20 @@ fn state_section(
             response_url: Some(url),
         } => forms(ctx, recipient, url),
         PageState::Open { response_url: None } => format!("<p class=\"notice\">{REPLY_BY_EMAIL}</p>\n"),
+        PageState::Revising if cc => {
+            "<p class=\"notice\">This document is being revised. You will be copied on the new version when it is sent.</p>\n".into()
+        }
         PageState::Revising => {
             "<p class=\"notice\">This document is being revised. A new version will be sent to you.</p>\n".into()
         }
+        PageState::Superseded { latest } if cc => format!(
+            "<p class=\"notice\">This version has been superseded by version {latest}.</p>\n"
+        ),
         PageState::Superseded { latest } => format!(
             "<p class=\"notice\">This version has been superseded by version {latest} and no longer takes responses.</p>\n"
         ),
         PageState::ChangesRequested { requests } => {
-            changes_requested(requests, !cc || CC_SEES_CHANGE_REQUEST_TEXT)
+            changes_requested(requests, !cc || CC_SEES_CHANGE_REQUEST_TEXT, !cc)
         }
         PageState::Accepted(client) => format!(
             "<p class=\"notice success\">Accepted by {}.</p>\n",
@@ -474,7 +505,18 @@ pub fn render_recipient_page(
         cc_row = if ctx.cc.is_empty() {
             String::new()
         } else {
-            format!("<tr><th>Cc</th><td>{}</td></tr>", esc(&ctx.cc.join(", ")))
+            let listed: Vec<String> = ctx
+                .cc
+                .iter()
+                .map(|c| {
+                    if CC_PAGES_SHOW_ADDRESSES {
+                        cc_line(&c.name, &c.email)
+                    } else {
+                        c.name.clone()
+                    }
+                })
+                .collect();
+            format!("<tr><th>Cc</th><td>{}</td></tr>", esc(&listed.join(", ")))
         },
         href = esc(ctx.pdf_href),
         executed = match state {
@@ -582,7 +624,8 @@ pub fn render_document_email_text(
     let cc = if ctx.cc.is_empty() {
         String::new()
     } else {
-        format!("Cc: {}\n", ctx.cc.join(", "))
+        let listed: Vec<String> = ctx.cc.iter().map(|c| cc_line(&c.name, &c.email)).collect();
+        format!("Cc: {}\n", listed.join(", "))
     };
     format!(
         "{opening}\n\n{ask}\n\n{title} (version {version})\n{cc}{url}\n",
@@ -1115,6 +1158,18 @@ mod tests {
         assert!(notice(PageState::Superseded { latest: 3 }).contains(
             "This version has been superseded by version 3 and no longer takes responses."
         ));
+        let cc = PageRecipient {
+            token: "rcc",
+            role: RecipientRole::Cc,
+            name: "Alex Example",
+        };
+        let watched = |state| render_recipient_page(&ctx(), &cc, &state);
+        let revising = watched(PageState::Revising);
+        assert!(revising.contains("You will be copied on the new version when it is sent."));
+        assert!(!revising.contains("sent to you"));
+        let superseded = watched(PageState::Superseded { latest: 3 });
+        assert!(superseded.contains("This version has been superseded by version 3."));
+        assert!(!superseded.contains("responses"));
         let requests = [
             RequestedChange {
                 name: "Pat Example".into(),

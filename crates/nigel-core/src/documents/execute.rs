@@ -415,6 +415,7 @@ mod tests {
     use crate::documents::model::DocumentStatus;
     use crate::documents::record::{record_countersign, record_manual_accept};
     use crate::documents::signing_record::executed_copy_rel;
+    #[cfg(feature = "pdf")]
     use crate::documents::store::recipients;
     use crate::documents::store::{latest_version, signatures};
     use crate::documents::testing::{

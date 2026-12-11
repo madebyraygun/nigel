@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import './wc-recipient-editor.js';
 import {
   defaultRecipients,
+  MAX_CCS,
   validateRecipients,
   type NcRecipientsChangeDetail,
   type RecipientContactOption,
@@ -104,6 +105,15 @@ describe('validateRecipients', () => {
     expect(
       validateRecipients({ ...SIGNED, cc: [{ name: 'Pat', email: 'pat@cedar.test' }] }).duplicate,
     ).toBeTruthy();
+  });
+
+  it('refuses more CCs than one send can copy', () => {
+    const many = Array.from({ length: MAX_CCS + 1 }, (_, i) => ({
+      name: `CC ${i}`,
+      email: `cc${i}@cedar.test`,
+    }));
+    expect(validateRecipients({ ...SIGNED, cc: many }).ccLimit).toBeTruthy();
+    expect(validateRecipients({ ...SIGNED, cc: many.slice(0, MAX_CCS) }).ccLimit).toBeUndefined();
   });
 
   it('refuses the same address twice, ignoring case', () => {

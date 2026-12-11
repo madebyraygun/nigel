@@ -9,7 +9,7 @@ use nigel_core::documents::kinds::{
     add_kind, deactivate_kind, list_kinds, reactivate_kind, rename_kind,
 };
 use nigel_core::documents::lifecycle::{
-    republish_after_change, revise_with_republish, withdraw_with_teardown,
+    notify_ccs_of_closing, republish_after_change, revise_with_republish, withdraw_with_teardown,
 };
 use nigel_core::documents::model::{
     parse_recipient, validate_moment, DocumentKind, DocumentListRow, DocumentRecord,
@@ -20,7 +20,7 @@ use nigel_core::documents::record::{
 };
 use nigel_core::documents::render::CcClosing;
 use nigel_core::documents::send::{
-    default_signer, preview_document_email, send_document_traced, write_preview,
+    default_signer, preview_document_email, send_document_traced, with_carried_ccs, write_preview,
     DocumentSendFailure, SendContext,
 };
 use nigel_core::documents::store::{
@@ -30,12 +30,12 @@ use nigel_core::documents::store::{
 use nigel_core::documents::sync::{sync_documents, DocumentSyncReport};
 use nigel_core::error::{NigelError, Result};
 use nigel_core::invoicing::clients::{ensure_client_exists, get_client};
-use nigel_core::invoicing::gateway::{DocumentPublisher, Mailer, ResponseSource};
+use nigel_core::invoicing::gateway::{DocumentPublisher, Mailer, ResponseSource, Unavailable};
 use nigel_core::invoicing::greeting::{
     document_default, format_email_preview, resolve_greeting, GreetingKind,
 };
 use nigel_core::invoicing::wiring::{
-    build_document_clients, company_name, complete_execution_configured, notify_ccs_configured,
+    build_document_clients, company_name, complete_execution_configured, document_mailer_setup,
     optional_document_publisher, optional_response_source, regenerate_signing_record_configured,
 };
 use nigel_core::settings::{
@@ -152,8 +152,9 @@ pub fn preview(id: i64, output_dir: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// The send's recipients. `cc` of `None` copies whoever the last sent version
-/// copied, which carries the CCs over a revise; `Some(&[])` copies nobody.
+/// The send's recipients, and a note for each carried-over CC left out. `cc`
+/// of `None` copies whoever the last sent version copied, which carries the
+/// CCs over a revise; `Some(&[])` copies nobody.
 pub(crate) fn resolve_recipients(
     conn: &Connection,
     document_id: i64,
@@ -161,7 +162,7 @@ pub(crate) fn resolve_recipients(
     signer: Option<&str>,
     collaborators: &[String],
     cc: Option<&[String]>,
-) -> Result<Vec<NewRecipient>> {
+) -> Result<(Vec<NewRecipient>, Vec<String>)> {
     let signer = match signer {
         Some(raw) => parse_recipient(raw, RecipientRole::Signer)?,
         None => default_signer(conn, client_id)?,
@@ -175,10 +176,13 @@ pub(crate) fn resolve_recipients(
             for raw in cc {
                 recipients.push(parse_recipient(raw, RecipientRole::Cc)?);
             }
+            Ok((recipients, Vec::new()))
         }
-        None => recipients.extend(carried_over_ccs(conn, document_id)?),
+        None => Ok(with_carried_ccs(
+            recipients,
+            carried_over_ccs(conn, document_id)?,
+        )),
     }
-    Ok(recipients)
 }
 
 pub fn format_send_summary(
@@ -301,7 +305,11 @@ pub fn send(
     ensure_client_active_for_documents(&conn, document.client_id)?;
     let version = latest_version(&conn, id)?;
     let client = get_client(&conn, document.client_id)?;
-    let recipients = resolve_recipients(&conn, id, document.client_id, signer, collaborators, cc)?;
+    let (recipients, carried_notes) =
+        resolve_recipients(&conn, id, document.client_id, signer, collaborators, cc)?;
+    for note in &carried_notes {
+        eprintln!("notice: {}", printable(note));
+    }
     let greeting = resolve_greeting(
         message.as_deref(),
         &document_default(&conn)?,
@@ -396,16 +404,51 @@ pub(crate) fn revise_with<P: DocumentPublisher, R: ResponseSource>(
     ))
 }
 
-pub(crate) fn withdraw_with<P: DocumentPublisher, R: ResponseSource>(
+/// Withdraw, tear the pages down, and tell the people copied on it.
+pub(crate) fn withdraw_with<P: DocumentPublisher, R: ResponseSource, M: Mailer>(
     conn: &Connection,
     id: i64,
     today: &str,
     company: &str,
     publisher: Option<&P>,
     source: Option<&R>,
+    mailer: std::result::Result<&M, &Unavailable>,
 ) -> Result<(String, Vec<String>)> {
-    let warnings = withdraw_with_teardown(conn, id, today, company, publisher, source)?;
+    let mut warnings = withdraw_with_teardown(conn, id, today, company, publisher, source)?;
+    warnings.extend(notify_ccs_of_closing(
+        conn,
+        id,
+        company,
+        CcClosing::Withdrawn,
+        publisher,
+        mailer,
+    ));
     Ok((format!("Withdrew document #{id}."), warnings))
+}
+
+/// Record a decline, republish the pages, and tell the people copied on it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decline_with<P: DocumentPublisher, R: ResponseSource, M: Mailer>(
+    conn: &Connection,
+    id: i64,
+    note: Option<&str>,
+    date: &str,
+    company: &str,
+    publisher: Option<&P>,
+    source: Option<&R>,
+    mailer: std::result::Result<&M, &Unavailable>,
+) -> Result<Vec<String>> {
+    record_decline(conn, id, note, date)?;
+    let mut warnings = republish_after_change(conn, id, company, publisher, source);
+    warnings.extend(notify_ccs_of_closing(
+        conn,
+        id,
+        company,
+        CcClosing::Declined,
+        publisher,
+        mailer,
+    ));
+    Ok(warnings)
 }
 
 pub fn revise(id: i64, file: &Path, today: &str) -> Result<()> {
@@ -450,21 +493,16 @@ pub fn withdraw(id: i64, yes: bool, today: &str) -> Result<()> {
     let publisher = optional_document_publisher(&config);
     let source = optional_response_source(&config);
     let company = company_name(&conn);
-    let (message, mut warnings) = withdraw_with(
+    let mailer = document_mailer_setup(&config, &company);
+    let (message, warnings) = withdraw_with(
         &conn,
         id,
         today,
         &company,
         publisher.as_ref(),
         source.as_ref(),
+        mailer.as_ref().map(|(mail, _)| mail),
     )?;
-    warnings.extend(notify_ccs_configured(
-        &conn,
-        id,
-        &company,
-        CcClosing::Withdrawn,
-        &config,
-    ));
     println!("{message}");
     for warning in warnings {
         eprintln!("{warning}");
@@ -625,17 +663,28 @@ pub fn request_changes(id: i64, name: &str, note: &str, date: &str) -> Result<()
 }
 
 pub fn decline(id: i64, note: Option<&str>, date: &str) -> Result<()> {
-    record_then_republish(id, date, |conn, at| record_decline(conn, id, note, at))?;
+    let date = validate_moment(date, "date")?;
     let conn = get_connection(&get_data_dir().join("nigel.db"))?;
-    for warning in notify_ccs_configured(
+    let config = documents_config();
+    let company = company_name(&conn);
+    let publisher = optional_document_publisher(&config);
+    let source = optional_response_source(&config);
+    let mailer = document_mailer_setup(&config, &company);
+    let warnings = decline_with(
         &conn,
         id,
-        &company_name(&conn),
-        CcClosing::Declined,
-        &documents_config(),
-    ) {
+        note,
+        &date,
+        &company,
+        publisher.as_ref(),
+        source.as_ref(),
+        mailer.as_ref().map(|(mail, _)| mail),
+    )?;
+    println!("Recorded: document #{id} is declined.");
+    for warning in warnings {
         eprintln!("{warning}");
     }
+    crate::cli::notify::deliver(&conn);
     Ok(())
 }
 
@@ -1063,15 +1112,17 @@ mod tests {
             format!("Revised document #{id}: version 2 is a draft.")
         );
         assert!(warnings.is_empty());
-        let (msg, warnings) = withdraw_with::<FakeDocumentPublisher, FakeResponseSource>(
-            &conn,
-            id,
-            "2026-10-07",
-            "Initech",
-            None,
-            None,
-        )
-        .unwrap();
+        let (msg, warnings) =
+            withdraw_with::<FakeDocumentPublisher, FakeResponseSource, FakeMailer>(
+                &conn,
+                id,
+                "2026-10-07",
+                "Initech",
+                None,
+                None,
+                Ok(&FakeMailer::default()),
+            )
+            .unwrap();
         assert_eq!(msg, format!("Withdrew document #{id}."));
         assert_eq!(warnings.len(), 2);
     }
@@ -1089,7 +1140,8 @@ mod tests {
                 &["Sam Example <sam@cedar.test>".into()],
                 Some(&[]),
             )
-            .unwrap(),
+            .unwrap()
+            .0,
             vec![pat(), sam()]
         );
         let lee = resolve_recipients(
@@ -1100,11 +1152,133 @@ mod tests {
             &[],
             Some(&[]),
         )
-        .unwrap();
+        .unwrap()
+        .0;
         assert_eq!(
             (lee.len(), lee[0].name.as_str(), lee[0].role),
             (1, "Lee Example", RecipientRole::Signer)
         );
+    }
+
+    /// A document sent to Pat with Alex copied, by the CLI's own send.
+    fn sent_with_a_cc(conn: &Connection, dir: &std::path::Path) -> i64 {
+        let id = seed_document(
+            conn,
+            dir,
+            seed_client(conn, "Cedar Systems"),
+            "Website rebuild",
+        );
+        let (recipients, _) = resolve_recipients(
+            conn,
+            id,
+            1,
+            None,
+            &[],
+            Some(&["Alex Example <alex@cedar.test>".into()]),
+        )
+        .unwrap();
+        let ctx = SendContext {
+            data_dir: dir,
+            company: "Initech",
+            response_url: Some("https://docs.example.test/d/respond"),
+            today: "2026-10-05",
+            greeting: None,
+        };
+        send_with(
+            conn,
+            id,
+            &recipients,
+            &ctx,
+            &FakeDocumentPublisher::default(),
+            &FakeMailer::default(),
+            &FakeResponseSource::default(),
+        )
+        .unwrap();
+        id
+    }
+
+    #[test]
+    fn the_cli_carries_ccs_over_unless_told_otherwise() {
+        let (dir, conn) = test_conn();
+        let id = sent_with_a_cc(&conn, dir.path());
+        let (carried, notes) = resolve_recipients(&conn, id, 1, None, &[], None).unwrap();
+        assert!(notes.is_empty());
+        assert_eq!(
+            carried
+                .iter()
+                .map(|r| (r.role, r.email.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (RecipientRole::Signer, "pat@cedar.test"),
+                (RecipientRole::Cc, "alex@cedar.test")
+            ]
+        );
+        let (none, _) = resolve_recipients(&conn, id, 1, None, &[], Some(&[])).unwrap();
+        assert_eq!(none.len(), 1, "--no-cc copies nobody");
+        let (named, _) =
+            resolve_recipients(&conn, id, 1, None, &[], Some(&["lee@cedar.test".into()])).unwrap();
+        assert_eq!(
+            named[1].email, "lee@cedar.test",
+            "--cc replaces the carried CCs"
+        );
+
+        let (as_signer, notes) = resolve_recipients(
+            &conn,
+            id,
+            1,
+            Some("Alex Example <alex@cedar.test>"),
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(as_signer.len(), 1, "the new signer is not copied as well");
+        assert_eq!(notes.len(), 1);
+    }
+
+    #[test]
+    fn decline_and_withdraw_from_the_cli_email_the_ccs() {
+        let (dir, conn) = test_conn();
+        let id = sent_with_a_cc(&conn, dir.path());
+        let mailer = FakeMailer::default();
+        let warnings = decline_with::<FakeDocumentPublisher, FakeResponseSource, _>(
+            &conn,
+            id,
+            Some("Not this quarter"),
+            "2026-10-06",
+            "Initech",
+            None,
+            None,
+            Ok(&mailer),
+        )
+        .unwrap();
+        assert!(
+            !warnings.iter().any(|w| w.contains("alex@")),
+            "{warnings:?}"
+        );
+        {
+            let sent = mailer.sent.borrow();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].to, "Alex Example <alex@cedar.test>");
+            assert!(sent[0].subject.contains("Declined"), "{}", sent[0].subject);
+        }
+
+        let (dir, conn) = test_conn();
+        let id = sent_with_a_cc(&conn, dir.path());
+        let mailer = FakeMailer::default();
+        withdraw_with::<FakeDocumentPublisher, FakeResponseSource, _>(
+            &conn,
+            id,
+            "2026-10-07",
+            "Initech",
+            None,
+            None,
+            Ok(&mailer),
+        )
+        .unwrap();
+        let sent = mailer.sent.borrow();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].to, "Alex Example <alex@cedar.test>");
+        assert!(sent[0].subject.contains("Withdrawn"), "{}", sent[0].subject);
     }
 
     #[test]

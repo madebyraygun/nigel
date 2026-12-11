@@ -261,6 +261,7 @@ export {
   WcRecipientEditor,
   ccOf,
   defaultRecipients,
+  MAX_CCS,
   validateRecipients,
   type NcRecipientsChangeDetail,
   type RecipientContactOption,
