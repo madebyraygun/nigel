@@ -166,6 +166,7 @@ export class WcClientForm extends LitElement {
 
       textarea {
         font: inherit;
+        font-size: max(1em, var(--nc-font-size-field-floor));
         width: 100%;
         min-height: 76px;
         box-sizing: border-box;
@@ -273,7 +274,7 @@ export class WcClientForm extends LitElement {
         background: transparent;
         color: var(--wa-color-text);
         font: inherit;
-        font-size: var(--wa-font-size-s);
+        font-size: max(var(--wa-font-size-s), var(--nc-font-size-field-floor));
         text-overflow: ellipsis;
       }
 
