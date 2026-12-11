@@ -1591,7 +1591,10 @@ mod tests {
         let (_, subject, body) = mail.sent.borrow()[0].clone();
         assert_eq!(subject, email.subject);
         assert_eq!(body, email.body);
-        assert!(subject.starts_with("Invoice ") && subject.contains(" is "), "{subject}");
+        assert!(
+            subject.starts_with("Invoice ") && subject.contains(" is "),
+            "{subject}"
+        );
         assert!(body.starts_with("Hi Cedar Systems, "), "{body}");
         assert!(
             body.ends_with(&format!("Pay: {BASE}/{token}/index.html")),

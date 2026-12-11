@@ -346,6 +346,21 @@ pub fn build_reminder_clients(cfg: InvoicingConfig, company: &str) -> Result<Rem
     })
 }
 
+/// The mailer alone, for a test email to the operator: the Mailgun keys and
+/// the sender, nothing else. `company` is what an unset `from_name` falls
+/// back to.
+pub fn build_test_mailer(cfg: &InvoicingConfig, company: &str) -> Result<MailgunClient> {
+    build_mailer(
+        cfg.mailgun_api_key.clone(),
+        cfg.mailgun_domain.clone(),
+        cfg.from_email.clone(),
+        cfg.from_name.clone(),
+        cfg.reply_to_email.clone(),
+        company,
+    )
+    .map(|(mailer, _)| mailer)
+}
+
 /// Send the pending operator notices with the configured mailer, or discharge
 /// them when no recipient is set.
 ///

@@ -16,6 +16,7 @@ pub mod accounts;
 pub mod categories;
 pub mod clients;
 pub mod documents;
+pub mod emails;
 pub mod exports;
 pub mod imports;
 pub mod invoices;
@@ -164,6 +165,7 @@ fn data_router() -> Router<AppState> {
         .merge(review::routes())
         .merge(reconcile::routes())
         .merge(settings::routes())
+        .merge(emails::routes())
         .merge(setup::routes())
         .merge(clients::routes())
         .merge(invoices::routes())

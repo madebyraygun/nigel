@@ -1102,7 +1102,11 @@ fn saved_templates_write_each_role_its_own_email_and_the_preview_matches() {
     let mail = s.mailer.sent.borrow();
     let signer = mail.iter().find(|m| m.to.contains("pat@")).unwrap();
     assert_eq!(signer.subject, "Sign Website rebuild, Pat");
-    assert!(signer.text.starts_with("Sign here: https://"), "{}", signer.text);
+    assert!(
+        signer.text.starts_with("Sign here: https://"),
+        "{}",
+        signer.text
+    );
     assert_eq!(signer.attachments.len(), 1, "the PDF is still attached");
     let collaborator = mail.iter().find(|m| m.to.contains("sam@")).unwrap();
     assert_eq!(
@@ -1111,7 +1115,12 @@ fn saved_templates_write_each_role_its_own_email_and_the_preview_matches() {
     );
     let cc = mail.iter().find(|m| m.to.contains("alex@")).unwrap();
     assert_eq!(cc.subject, "Copy: Website rebuild");
-    assert!(cc.text.starts_with("Pat Example is signing. Watch: https://"), "{}", cc.text);
+    assert!(
+        cc.text
+            .starts_with("Pat Example is signing. Watch: https://"),
+        "{}",
+        cc.text
+    );
 }
 
 #[test]

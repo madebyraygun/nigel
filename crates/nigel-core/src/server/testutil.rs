@@ -1029,6 +1029,31 @@ pub const ROUTE_SAMPLES: &[(&str, &str, &str, &str)] = &[
     ("GET", "/api/settings/app", "/api/settings/app", ""),
     ("PUT", "/api/settings/app", "/api/settings/app", "{}"),
     ("GET", "/api/settings/company", "/api/settings/company", ""),
+    ("GET", "/api/settings/emails", "/api/settings/emails", ""),
+    (
+        "PUT",
+        "/api/settings/emails/{key}",
+        "/api/settings/emails/nope",
+        "{}",
+    ),
+    (
+        "DELETE",
+        "/api/settings/emails/{key}",
+        "/api/settings/emails/nope",
+        "",
+    ),
+    (
+        "POST",
+        "/api/settings/emails/{key}/preview",
+        "/api/settings/emails/nope/preview",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/settings/emails/{key}/test",
+        "/api/settings/emails/nope/test",
+        "{}",
+    ),
     (
         "PUT",
         "/api/settings/company",

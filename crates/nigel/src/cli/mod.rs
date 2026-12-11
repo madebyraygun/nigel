@@ -10,6 +10,7 @@ pub mod client_manager;
 pub mod dashboard;
 pub mod demo;
 pub mod document;
+pub mod email;
 pub mod export;
 #[cfg(all(test, feature = "serve"))]
 mod fixture_capture;
@@ -283,6 +284,11 @@ pub enum Commands {
         #[command(subcommand)]
         command: PasswordCommand,
     },
+    /// The emails clients receive: list, show, set, reset and preview their templates.
+    Email {
+        #[command(subcommand)]
+        command: EmailCommands,
+    },
     /// Manage the people who sign in to a shared `nigel serve`.
     User {
         #[command(subcommand)]
@@ -336,6 +342,34 @@ pub enum ImportsCommands {
         /// Import id, from `nigel imports list`.
         id: i64,
     },
+}
+
+#[derive(Subcommand)]
+pub enum EmailCommands {
+    /// List every email a client receives, marked Default or Edited.
+    List,
+    /// Show one email's subject, body and placeholders.
+    Show {
+        /// The email, e.g. invoice, reminder, document-signer (see `nigel email list`)
+        email: String,
+    },
+    /// Change an email's subject or body. A part not given is left as it is.
+    Set {
+        email: String,
+        /// The subject template, one line
+        #[arg(long)]
+        subject: Option<String>,
+        /// The body template
+        #[arg(long)]
+        body: Option<String>,
+        /// Read the body template from a file, or `-` for standard input
+        #[arg(long)]
+        body_file: Option<String>,
+    },
+    /// Go back to the built-in wording.
+    Reset { email: String },
+    /// Print the email filled from a sample record, as a client would read it.
+    Preview { email: String },
 }
 
 #[derive(Subcommand)]

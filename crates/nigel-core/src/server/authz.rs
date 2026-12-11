@@ -84,6 +84,11 @@ pub const ROUTE_ROLES: &[(Method, &str, Access)] = &[
     (POST, "/api/settings/password/set", A),
     (POST, "/api/settings/password/change", A),
     (POST, "/api/settings/password/remove", A),
+    (GET, "/api/settings/emails", R),
+    (PUT, "/api/settings/emails/{key}", A),
+    (DELETE, "/api/settings/emails/{key}", A),
+    (POST, "/api/settings/emails/{key}/preview", A),
+    (POST, "/api/settings/emails/{key}/test", A),
     // reports and exports
     (GET, "/api/reports/pnl", R),
     (GET, "/api/reports/expenses", R),
@@ -330,6 +335,11 @@ GET    /api/settings/app                               read-only
 PUT    /api/settings/app                               admin
 GET    /api/settings/company                           read-only
 PUT    /api/settings/company                           admin
+GET    /api/settings/emails                            read-only
+PUT    /api/settings/emails/{key}                      admin
+DELETE /api/settings/emails/{key}                      admin
+POST   /api/settings/emails/{key}/preview              admin
+POST   /api/settings/emails/{key}/test                 admin
 POST   /api/settings/data-dir                          admin
 POST   /api/settings/password/set                      admin
 POST   /api/settings/password/change                   admin
@@ -475,6 +485,9 @@ POST   /api/document-kinds/{id}/reactivate             bookkeeper
     fn the_letterhead_countersigning_users_and_settings_writes_are_admin_only() {
         for (method, path) in [
             (Method::PUT, "/api/settings/company"),
+            (Method::PUT, "/api/settings/emails/{key}"),
+            (Method::DELETE, "/api/settings/emails/{key}"),
+            (Method::POST, "/api/settings/emails/{key}/test"),
             (Method::PUT, "/api/settings/app"),
             (Method::POST, "/api/documents/{id}/countersign"),
             (Method::POST, "/api/settings/data-dir"),
