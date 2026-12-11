@@ -64,6 +64,74 @@ describe('wc-manager-dialog', () => {
     expect(alert?.textContent).toContain('already exists');
   });
 
+  it('rules off the buttons while the body scrolls, and not otherwise', async () => {
+    // jsdom lays nothing out, so the body's heights are what a short window
+    // with three contacts measures: content taller than the room it has.
+    const el = await mount({ wide: true });
+    const dialog = el.shadowRoot?.querySelector('wa-dialog');
+    await (dialog as unknown as { updateComplete: Promise<unknown> }).updateComplete;
+    const body = dialog?.shadowRoot?.querySelector<HTMLElement>('[part~="body"]');
+    expect(body).toBeTruthy();
+    const size = (scroll: number, client: number) => {
+      Object.defineProperty(body, 'scrollHeight', { configurable: true, value: scroll });
+      Object.defineProperty(body, 'clientHeight', { configurable: true, value: client });
+    };
+
+    size(899, 779);
+    body!.dispatchEvent(new Event('scroll'));
+    await el.updateComplete;
+    expect(el.hasAttribute('overflowing')).toBe(true);
+
+    size(600, 779);
+    body!.dispatchEvent(new Event('scroll'));
+    await el.updateComplete;
+    expect(el.hasAttribute('overflowing')).toBe(false);
+  });
+
+  it('watches what is slotted in, so a form that replaces a spinner is measured', async () => {
+    const watched: Element[] = [];
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element): void {
+        watched.push(target);
+        this.callback([], this as unknown as ResizeObserver);
+      }
+      unobserve(): void {}
+      disconnect(): void {
+        watched.length = 0;
+      }
+    } as unknown as typeof ResizeObserver;
+    try {
+      const el = document.createElement('wc-manager-dialog');
+      Object.assign(el, { heading: 'Edit client', open: true });
+      const spinner = document.createElement('wa-spinner');
+      el.appendChild(spinner);
+      document.body.appendChild(el);
+      await el.updateComplete;
+      const dialog = el.shadowRoot?.querySelector('wa-dialog');
+      await (dialog as unknown as { updateComplete: Promise<unknown> }).updateComplete;
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(watched).toContain(spinner);
+
+      const form = document.createElement('form');
+      spinner.replaceWith(form);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(watched).toContain(form);
+      expect(watched).not.toContain(spinner);
+    } finally {
+      globalThis.ResizeObserver = original;
+    }
+  });
+
+  it('is 720px wide only when asked', async () => {
+    const narrow = await mount();
+    expect(narrow.hasAttribute('wide')).toBe(false);
+    const wide = await mount({ wide: true });
+    expect(wide.hasAttribute('wide')).toBe(true);
+  });
+
   it('will not save twice while a save is in flight', async () => {
     const el = await mount({ busy: true });
     let fired = 0;

@@ -9,6 +9,10 @@
 - **Email greetings refuse an unclosed placeholder** — a greeting or sign-off that opens `${` and never closes it, such as `Hi ${firstName,`, is refused when saved or sent rather than mailed as written
 - **`nigel invoice remind run --dry-run --show-email`** prints each reminder the run would send in full, greeting and sign-off included
 
+### Changed
+- **A roomier client dialog in the web app** — Add and Edit client open 720px wide with one row per contact: a To tag on the contact invoices go to and Cc on the others, the name, title and email side by side, and a ••• menu to send invoices to that contact, move it or remove it. The billing address and notes sit side by side, and focus follows a contact moved or removed from its menu
+- **Add and edit dialogs mark where a long form scrolls** — in every dialog built on the shared manager frame (accounts, categories, rules, clients, invoices and documents), a form taller than the window scrolls under the heading and buttons with a rule above the buttons, rather than reading as covered by them
+
 ### Fixed
 - **The web app fits a phone after sign-in** — on an iPhone, tapping a sign-in field zoomed the page because field text was under 16px, and the zoom carried over to the dashboard, cutting off its heading and the review button and hiding the menu button above the screen. On a touch screen every text field now sets at least 16px, so iOS no longer zooms; pinch-zoom still works. Desktop sizes are unchanged
 - **A billing address keeps its line breaks in the web app** — the client form's billing address is now a multi-line field, so a two-line address shows on two lines and an edit no longer saves it run together on one
