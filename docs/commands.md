@@ -136,6 +136,11 @@ nigel invoice remind disable                      # Turn them off again
 nigel invoice remind run                          # Sync Stripe, then send every reminder due (cron/launchd; never prompts)
 nigel invoice remind off 1248                     # Take one invoice out of the reminder cadence
 nigel invoice remind on 1248                      # Put it back
+nigel email list                                  # Every client email, Default or Edited
+nigel email show reminder                         # Its subject, body and placeholders
+nigel email set reminder --body-file reminder.txt # Save a template (--subject, --body, or - for stdin)
+nigel email preview reminder                      # Filled from a sample client; sends nothing
+nigel email reset reminder                        # Back to the built-in wording
                                                   # Dashboard: n, Enter on an invoice — its detail lists reminders
                                                   #   sent and pending; r switches them off or on for that invoice
 nigel document kinds                              # List document kinds, including inactive ones
