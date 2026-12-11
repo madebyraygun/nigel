@@ -197,6 +197,10 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
   @property({ attribute: false })
   client!: ApiClient;
 
+  /** The section a deep link (`#/settings?section=emails`) opens at. */
+  @property({ type: String })
+  section = '';
+
   @state() private appSettings: AppSettings | null = null;
   /** The letterhead as edited. */
   @state() private company: Company | null = null;
@@ -262,6 +266,7 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
   firstUpdated(): void {
     this.scroller = scrollingAncestor(this);
     (this.scroller ?? window).addEventListener('scroll', this.onScroll, { passive: true });
+    if (this.section) this.scrollToSection(this.section);
   }
 
   /** Only an admin may change the client emails; anyone else is shown them. */
@@ -1120,7 +1125,10 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
 }
 
 export function renderSettings(ctx: ScreenContext): TemplateResult {
-  return html`<nigel-settings-screen .client=${ctx.client}></nigel-settings-screen>`;
+  return html`<nigel-settings-screen
+    .client=${ctx.client}
+    section=${ctx.params.get('section') ?? ''}
+  ></nigel-settings-screen>`;
 }
 
 declare global {

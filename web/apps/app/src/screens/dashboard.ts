@@ -98,7 +98,7 @@ export class NigelDashboardScreen extends SignalWatcher(LitElement) {
         message=${message}
         action-label="Open Settings"
         @nc-notice-action=${() => {
-          window.location.hash = '#/settings';
+          window.location.hash = '#/settings?section=emails';
         }}
       ></wc-notice-bar>
     `;

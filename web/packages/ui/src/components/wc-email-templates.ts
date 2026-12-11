@@ -58,7 +58,7 @@ export type EmailTemplateField = '' | 'subject' | 'body';
 
 /** The help under the body field. */
 export const BODY_HELP =
-  'Plain text. A paragraph that is only placeholders, perhaps after a short label such as \u201cNotes:\u201d, is left out when they are all empty; your own words always stay. Attachments, such as the PDF, are added for you.';
+  'Plain text. A paragraph is left out when all its placeholders are empty and it has no other words, except a label of up to three words ending in a colon, such as \u201cNotes:\u201d, at its start. Any other words keep it. Attachments, such as the PDF, are added for you.';
 
 /** Focus `el` once it has rendered, as a Web Awesome button must have. */
 async function focusWhenRendered(el: HTMLElement): Promise<void> {

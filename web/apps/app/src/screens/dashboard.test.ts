@@ -112,7 +112,7 @@ describe('dashboard screen', () => {
     expect(bar?.getAttribute('message')).toContain('Payment reminder');
     expect(bar?.getAttribute('message')).toContain('Settings → Emails');
     bar!.dispatchEvent(new CustomEvent('nc-notice-action', { bubbles: true, composed: true }));
-    expect(window.location.hash).toBe('#/settings');
+    expect(window.location.hash).toBe('#/settings?section=emails');
   });
 
   it('says nothing about emails when every template can be used', async () => {

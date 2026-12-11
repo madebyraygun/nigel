@@ -128,7 +128,7 @@ describe('wc-email-templates', () => {
     expect($(el, '[data-subject] [data-error]')).toBeNull();
     const bodyHint = $(el, '[data-body] [slot="hint"]');
     expect(bodyHint.textContent).toContain('${payLink}');
-    expect(bodyHint.textContent).toContain('your own words always stay');
+    expect(bodyHint.textContent).toContain('Any other words keep it');
   });
 
   it('gives the body its help text as the field hint, which the field describes itself by', async () => {

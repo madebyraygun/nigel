@@ -104,6 +104,18 @@ describe('settings screen', () => {
     expect(index?.active).toBe('letterhead');
   });
 
+  it('opens at the section a deep link names', async () => {
+    const client = new FakeApiClient();
+    initializeAppStore(client, { reload: () => {} });
+    const el = document.createElement('nigel-settings-screen');
+    el.client = client;
+    el.section = 'emails';
+    document.body.appendChild(el);
+    await el.updateComplete;
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('wc-settings-index')?.active).toBe('emails');
+  });
+
   it('shows the emails read-only to anyone but an admin', async () => {
     const client = new FakeApiClient();
     client.meResponse = { mode: 'shared', user: null, role: 'read_only' };

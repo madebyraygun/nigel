@@ -972,11 +972,16 @@ email exists to deliver. A template without it is refused.
 `${greeting}`, `${signOff}`, `${subject}` and the blocks that run to several
 lines (`${invoiceDetails}`, `${lineItems}`, `${totals}`, `${notes}`, `${terms}`,
 `${paymentInstructions}`, `${ccLine}`, `${signedBy}`) belong in the body only.
-A paragraph that is nothing but placeholders, perhaps after a short label
-ending in a colon, is left out when they all come out empty, as is a line made
-only of empty placeholders: `Notes:\n${notes}` disappears from an invoice with
-no notes. Your own words always stay — `Late fees of 1.5% apply. ${notes}`
-keeps its sentence and drops only the empty notes. A subject that fills to
+A paragraph is left out when every placeholder in it comes out empty and it
+has no other words, except a label at its start: up to three words ending in
+a colon (`:`), with no other colon, before every placeholder.
+`Notes:\n${notes}` and `Payment terms: ${terms}` disappear from an invoice
+with neither. Any other words keep the paragraph, with only the empty
+placeholders taken out: `Late fees of 1.5% apply. ${notes}` keeps its
+sentence, and so do `Late fees apply after 30 days:\n${terms}` (more than
+three words) and `${greeting}\nHere is a summary:` (the words come after a
+placeholder). A line made only of empty placeholders is left out of a
+paragraph that stays. A subject that fills to
 nothing is replaced by the built-in subject, and the send says so.
 Attachments, such as the PDF, are added by Nigel, not the template.
 
@@ -1017,8 +1022,11 @@ stops an invoice or document send before anything goes out. An unattended run
 never stops silently: a reminder run still syncs Stripe and holds back each
 reminder due, and a schedule leaves each invoice it would have sent as a draft.
 Either run then emails you at `notify_email`, listing what did not go out, why,
-and that the fix is in Settings → Emails; the next reminder run sends the held
-reminders once the template is fixed. The emails that report something
+and that the fix is in Settings → Emails, at most once a day for each email,
+so an hourly timer or a rerun does not repeat it; every run still prints the
+notice. The next reminder run sends the held reminders once the template is
+fixed. A scheduled send that went ahead despite something, such as a subject
+that gave way to the built-in one, prints it under its invoice. The emails that report something
 already recorded (declined, withdrawn, signed) go in the built-in wording
 instead, with a warning.
 
