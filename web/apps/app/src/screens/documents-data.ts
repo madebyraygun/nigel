@@ -209,6 +209,7 @@ export const DOCUMENT_SEND_STEP_LABELS: Record<DocumentSendStep, string> = {
   manifest: 'Opening the response manifest',
   email: 'Emailing the recipients',
   record: 'Recording the send',
+  cc: 'Emailing the people copied',
 };
 
 /**

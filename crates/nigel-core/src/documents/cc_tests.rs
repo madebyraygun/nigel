@@ -14,7 +14,8 @@ use super::record::{
 };
 use super::render::CcClosing;
 use super::send::{
-    preview_document_email, send_document, send_document_traced, with_carried_ccs, SendContext,
+    preview_document_email, send_document, send_document_traced, with_carried_ccs,
+    DocumentSendStep, SendContext,
 };
 use super::store::{
     carried_over_ccs, cc_recipients, get_document, latest_version, recipients, versions,
@@ -133,9 +134,7 @@ fn a_send_emails_each_cc_after_the_signer_with_a_read_only_link() {
         .publisher
         .page(&doc.token, &token_of(&conn, s.id, RecipientRole::Signer))
         .unwrap();
-    assert!(
-        signer_page.contains("<tr><th>Cc</th><td>Alex Example &lt;alex@cedar.test&gt;</td></tr>")
-    );
+    assert!(signer_page.contains("<tr><th>Cc</th><td>Alex Example</td></tr>"));
 }
 
 #[test]
@@ -251,6 +250,123 @@ fn a_mail_failure_on_a_cc_leaves_the_send_standing_with_a_warning() {
     assert!(
         warning.contains(&format!("/d/{}/{cc}/", doc.token)),
         "{warning}"
+    );
+}
+
+#[test]
+fn a_mail_failure_on_the_signer_rolls_everything_back_and_emails_no_cc() {
+    let (dir, conn) = test_conn();
+    let id = seed_document(
+        &conn,
+        dir.path(),
+        seed_client(&conn, "Cedar Systems"),
+        "Website rebuild",
+    );
+    let mailer = FakeMailer {
+        fail_on_call: Some(0),
+        ..FakeMailer::default()
+    };
+    let failure = send_document_traced(
+        &conn,
+        id,
+        &[alex(), pat(), sam()],
+        &ctx(dir.path()),
+        &FakeDocumentPublisher::default(),
+        &mailer,
+        &FakeResponseSource::default(),
+    )
+    .unwrap_err();
+    assert_eq!(failure.step, DocumentSendStep::Email);
+    assert!(failure.emailed.is_empty());
+    assert!(!failure.completed.contains(&DocumentSendStep::Cc));
+    assert!(
+        mailer.sent.borrow().iter().all(|m| !m.to.contains("alex@")),
+        "no CC is emailed"
+    );
+    let version = latest_version(&conn, id).unwrap();
+    assert!(version.sent_at.is_none());
+    assert!(recipients(&conn, version.id).unwrap().is_empty());
+    assert!(cc_recipients(&conn, version.id).unwrap().is_empty());
+    assert_eq!(
+        get_document(&conn, id).unwrap().status,
+        DocumentStatus::Draft
+    );
+}
+
+#[test]
+fn the_trace_marks_the_cc_step_after_the_record() {
+    let (dir, conn) = test_conn();
+    let id = seed_document(
+        &conn,
+        dir.path(),
+        seed_client(&conn, "Cedar Systems"),
+        "Website rebuild",
+    );
+    let outcome = send_document_traced(
+        &conn,
+        id,
+        &[pat(), alex()],
+        &ctx(dir.path()),
+        &FakeDocumentPublisher::default(),
+        &FakeMailer::default(),
+        &FakeResponseSource::default(),
+    )
+    .unwrap();
+    let steps: Vec<DocumentSendStep> = outcome.steps.iter().map(|(s, _)| *s).collect();
+    assert_eq!(
+        &steps[steps.len() - 3..],
+        [
+            DocumentSendStep::Email,
+            DocumentSendStep::Record,
+            DocumentSendStep::Cc
+        ]
+    );
+}
+
+#[test]
+fn no_published_page_shows_a_cc_address_even_for_a_nameless_cc() {
+    let (dir, conn) = test_conn();
+    let id = seed_document(
+        &conn,
+        dir.path(),
+        seed_client(&conn, "Cedar Systems"),
+        "Website rebuild",
+    );
+    let lee = NewRecipient::new(RecipientRole::Cc, "", "lee@cedar.test");
+    let publisher = FakeDocumentPublisher::default();
+    let mailer = FakeMailer::default();
+    send_document(
+        &conn,
+        id,
+        &[pat(), sam(), alex(), lee],
+        &ctx(dir.path()),
+        &publisher,
+        &mailer,
+        &FakeResponseSource::default(),
+    )
+    .unwrap();
+    let doc = get_document(&conn, id).unwrap();
+    let version = latest_version(&conn, id).unwrap();
+    let everyone = recipients(&conn, version.id)
+        .unwrap()
+        .into_iter()
+        .chain(cc_recipients(&conn, version.id).unwrap());
+    for r in everyone {
+        let page = publisher.page(&doc.token, &r.token).unwrap();
+        assert!(
+            page.contains("<tr><th>Cc</th><td>Alex Example, CC 2</td></tr>"),
+            "{}: {page}",
+            r.email
+        );
+        assert!(!page.contains("alex@cedar.test") && !page.contains("lee@cedar.test"));
+    }
+    let to_pat = &mailer.sent.borrow()[0];
+    assert!(
+        to_pat
+            .text
+            .contains("Cc: Alex Example <alex@cedar.test>, lee@cedar.test"),
+        "the email keeps the addresses: {}",
+        to_pat.text
     );
 }
 

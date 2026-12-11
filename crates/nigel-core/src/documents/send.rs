@@ -131,10 +131,13 @@ pub enum DocumentSendStep {
     Manifest,
     Email,
     Record,
+    /// Emailing the people copied, once the send is recorded. A CC who cannot
+    /// be emailed is a warning, never a failure of the send.
+    Cc,
 }
 
 impl DocumentSendStep {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Config,
         Self::Load,
         Self::Render,
@@ -143,6 +146,7 @@ impl DocumentSendStep {
         Self::Manifest,
         Self::Email,
         Self::Record,
+        Self::Cc,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -155,6 +159,7 @@ impl DocumentSendStep {
             Self::Manifest => "manifest",
             Self::Email => "email",
             Self::Record => "record",
+            Self::Cc => "cc",
         }
     }
 }
@@ -663,6 +668,7 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
             ));
         }
     }
+    trace.done(Step::Cc);
 
     warnings.extend(supersede_earlier_versions(
         conn,

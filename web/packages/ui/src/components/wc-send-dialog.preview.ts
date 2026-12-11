@@ -46,6 +46,7 @@ const DOC_LABELS: Record<string, string> = {
   manifest: 'Writing the manifest',
   email: 'Emailing each recipient',
   record: 'Marking it sent',
+  cc: 'Emailing the people copied',
 };
 
 function docTrace(done: string[], running?: string, failed?: string): SendStepView[] {

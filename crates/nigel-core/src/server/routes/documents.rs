@@ -2193,7 +2193,7 @@ mod tests {
             .collect();
         assert_eq!(
             steps,
-            ["load", "render", "freeze", "publish", "manifest", "email", "record"]
+            ["load", "render", "freeze", "publish", "manifest", "email", "record", "cc"]
         );
         assert!(json["steps"]
             .as_array()

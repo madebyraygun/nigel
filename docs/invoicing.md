@@ -2226,8 +2226,10 @@ withdraw and execution rewrite a CC's page with everyone else's, worded for
 someone who only follows along.
 
 Every page and every sent email lists the CCs, the way an email shows its Cc
-line: name and address. `render::CC_PAGES_SHOW_ADDRESSES` set to `false` lists
-names only on the published pages; the emails keep the addresses. Each CC is
+line. Pages list **names only**: a CC given no name shows as `CC <n>`, their
+place in the list, so no CC's address is on a published page. Emails give each
+CC's name and address. `render::CC_PAGES_SHOW_ADDRESSES` set to `true` puts the
+addresses on the pages too. Each CC is
 emailed separately; nobody is put on another person's message, because that
 message carries a personal link.
 
@@ -2247,10 +2249,12 @@ A send runs these steps in order and reports the one that failed:
 4. **publish** the PDF and each page to the public bucket;
 5. **manifest** — write the `open` manifest to the private bucket;
 6. **email** the signer and each collaborator their own link with the PDF attached;
-7. **record** the version as sent, with the greeting its emails carried.
+7. **record** the version as sent, with the greeting its emails carried;
+8. **cc** — email each CC their read-only link.
 
-Each CC is emailed after the record step, so the send never depends on a CC's
-mailbox: a CC email that fails is a warning, not a rollback.
+CCs are emailed after the record step, so the send never depends on a CC's
+mailbox: a CC email that fails is a warning, not a rollback, and a failure
+before it means no CC was emailed.
 
 A failure anywhere up to the record step **rolls back**: the recipients it froze
 are removed, the manifest is written back as `closed`, and the version stays an

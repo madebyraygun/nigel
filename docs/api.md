@@ -2160,7 +2160,8 @@ A completed send answers:
     { "step": "publish", "outcome": "ok" },
     { "step": "manifest", "outcome": "ok" },
     { "step": "email", "outcome": "ok" },
-    { "step": "record", "outcome": "ok" }
+    { "step": "record", "outcome": "ok" },
+    { "step": "cc", "outcome": "ok" }
   ],
   "links": [
     { "role": "signer", "name": "Pat Example", "email": "pat@acme.test",
@@ -2179,7 +2180,9 @@ error: if reloading the document afterwards fails, `document` is `null` and
 second send.
 
 A failure says where it stopped. `config` is the caller's step, before anything
-is built; the other seven are the steps above, in order. The step decides the
+is built; `cc`, emailing the people copied, follows `record` and never fails
+the send, since a CC who cannot be emailed is a warning. The other seven are the
+steps above, in order. The step decides the
 code, and a refusal the data layer already names keeps its own `409` reason and
 gains the step:
 

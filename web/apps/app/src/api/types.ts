@@ -1789,6 +1789,7 @@ export const DOCUMENT_SEND_STEPS = [
   'manifest',
   'email',
   'record',
+  'cc',
 ] as const;
 
 export type DocumentSendStep = (typeof DOCUMENT_SEND_STEPS)[number];

@@ -273,7 +273,7 @@ describe('documentSendStepViews', () => {
       details: { step: 'email', completed: ['config', 'load', 'render', 'freeze', 'publish', 'manifest'] },
     });
     const states = documentSendStepViews({ running: false, error }).map((v) => v.state);
-    expect(states).toEqual(['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'failed', 'pending']);
+    expect(states).toEqual(['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'failed', 'pending', 'pending']);
   });
 });
 

@@ -39,8 +39,27 @@ pub struct Copied {
 pub const CC_SEES_CHANGE_REQUEST_TEXT: bool = false;
 
 /// Whether the Cc row on a published page gives each CC's address beside
-/// their name. Emails always do.
-pub const CC_PAGES_SHOW_ADDRESSES: bool = true;
+/// their name. Off, pages list names only, and a CC named only by their
+/// address is `CC <n>`, their place among the CCs. Emails always give the
+/// addresses.
+pub const CC_PAGES_SHOW_ADDRESSES: bool = false;
+
+/// Whether a CC was given no name of their own: a send stores a nameless CC
+/// under their address.
+fn nameless(name: &str, email: &str) -> bool {
+    name.trim().is_empty() || name.trim().eq_ignore_ascii_case(email.trim())
+}
+
+/// How a page names a CC, the `index`th of the version's CCs.
+fn cc_on_page(cc: &Copied, index: usize, show_addresses: bool) -> String {
+    if show_addresses {
+        cc_line(&cc.name, &cc.email)
+    } else if nameless(&cc.name, &cc.email) {
+        format!("CC {}", index + 1)
+    } else {
+        cc.name.trim().to_string()
+    }
+}
 
 /// `Name <address>`, the way a page and an email body list a CC.
 pub fn cc_line(name: &str, email: &str) -> String {
@@ -473,6 +492,23 @@ pub fn render_recipient_page(
     recipient: &PageRecipient<'_>,
     state: &PageState<'_>,
 ) -> String {
+    render_page(ctx, recipient, state, CC_PAGES_SHOW_ADDRESSES)
+}
+
+/// [`render_recipient_page`] with the CC address setting passed in, so both
+/// settings are tested.
+fn render_page(
+    ctx: &PageContext<'_>,
+    recipient: &PageRecipient<'_>,
+    state: &PageState<'_>,
+    cc_addresses: bool,
+) -> String {
+    let own_name = match ctx.cc.iter().position(|c| c.name == recipient.name) {
+        Some(index) if recipient.role == RecipientRole::Cc && !cc_addresses => {
+            cc_on_page(&ctx.cc[index], index, false)
+        }
+        _ => recipient.name.to_string(),
+    };
     let body = format!(
         "<header class=\"letterhead\">{logo}<p class=\"company\">{company}</p></header>\n\
 <p class=\"eyebrow\">{kind} &middot; Version {version}</p>\n<h1>{title}</h1>\n\
@@ -491,7 +527,7 @@ pub fn render_recipient_page(
             .logo_src
             .map(|src| format!("<img class=\"logo\" src=\"{}\" alt=\"\">", esc(src)))
             .unwrap_or_default(),
-        name = esc(recipient.name),
+        name = esc(&own_name),
         for_label = if recipient.role == RecipientRole::Cc {
             "Copy for"
         } else {
@@ -508,13 +544,8 @@ pub fn render_recipient_page(
             let listed: Vec<String> = ctx
                 .cc
                 .iter()
-                .map(|c| {
-                    if CC_PAGES_SHOW_ADDRESSES {
-                        cc_line(&c.name, &c.email)
-                    } else {
-                        c.name.clone()
-                    }
-                })
+                .enumerate()
+                .map(|(i, c)| cc_on_page(c, i, cc_addresses))
                 .collect();
             format!("<tr><th>Cc</th><td>{}</td></tr>", esc(&listed.join(", ")))
         },
@@ -1141,6 +1172,54 @@ mod tests {
             ),
             without,
             "nothing else in the body changes"
+        );
+    }
+
+    #[test]
+    fn with_addresses_off_no_page_lists_a_cc_address() {
+        let cc = [
+            Copied {
+                name: "Alex Example".into(),
+                email: "alex@cedar.test".into(),
+            },
+            Copied {
+                name: "lee@cedar.test".into(),
+                email: "lee@cedar.test".into(),
+            },
+        ];
+        let ctx = PageContext { cc: &cc, ..ctx() };
+        let lee = PageRecipient {
+            token: "rlee",
+            role: RecipientRole::Cc,
+            name: "lee@cedar.test",
+        };
+        let alex = PageRecipient {
+            token: "ralex",
+            role: RecipientRole::Cc,
+            name: "Alex Example",
+        };
+        let open = PageState::Open { response_url: URL };
+        for (who, page) in [
+            ("signer", render_page(&ctx, &SIGNER, &open, false)),
+            ("collaborator", render_page(&ctx, &COLLAB, &open, false)),
+            ("named CC", render_page(&ctx, &alex, &open, false)),
+            ("nameless CC", render_page(&ctx, &lee, &open, false)),
+        ] {
+            assert!(
+                page.contains("<tr><th>Cc</th><td>Alex Example, CC 2</td></tr>"),
+                "{who}: {page}"
+            );
+            assert!(!page.contains("@cedar.test"), "{who} shows an address");
+        }
+        let lee_page = render_page(&ctx, &lee, &open, false);
+        assert!(lee_page.contains("<tr><th>Copy for</th><td>CC 2</td></tr>"));
+
+        let on = render_page(&ctx, &SIGNER, &open, true);
+        assert!(
+            on.contains(
+                "<tr><th>Cc</th><td>Alex Example &lt;alex@cedar.test&gt;, lee@cedar.test</td></tr>"
+            ),
+            "{on}"
         );
     }
 
