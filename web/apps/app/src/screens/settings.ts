@@ -32,6 +32,8 @@ import type { ScreenContext } from './context.js';
 import { activeSection, scrolledToBottom, scrollingAncestor } from './settings-spy.js';
 import './settings-emails.js';
 import type { NcEmailDirtyDetail } from './settings-emails.js';
+import './settings-reminders.js';
+import type { NcRemindersDirtyDetail } from './settings-reminders.js';
 import { setUnsavedChanges, unloadAllowed, type UnsavedChanges } from '../state/unsaved.js';
 import { applyMode, controlsCss, readMode, writeMode, type ColorMode } from '@nigel/theme';
 
@@ -69,6 +71,11 @@ const LETTERHEAD_UNSAVED: UnsavedChanges = {
 const EMAILS_UNSAVED: UnsavedChanges = {
   heading: 'Discard unsaved email changes?',
   message: 'An email template has edits that are not saved yet. Leaving now throws them away.',
+};
+
+const REMINDERS_UNSAVED: UnsavedChanges = {
+  heading: 'Discard the unsaved cadence?',
+  message: 'The reminder cadence has changes that are not saved yet. Leaving now throws them away.',
 };
 
 interface PasswordFailure {
@@ -166,7 +173,8 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
         color: var(--wa-color-brand, inherit);
       }
 
-      .emails-intro {
+      .emails-intro,
+      .reminders-intro {
         margin: 0 0 var(--wa-space-s);
       }
 
@@ -235,6 +243,8 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
   @state() private active = 'letterhead';
   /** Whether the email editor holds unsaved changes. */
   @state() private emailsDirty = false;
+  /** Whether the reminder cadence holds unsaved changes. */
+  @state() private remindersDirty = false;
 
   private store: AppStore = getAppStore();
   private savedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -276,19 +286,37 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
   }
 
   private get anyDirty(): boolean {
-    return this.companyDirty || this.emailsDirty;
+    return this.companyDirty || this.emailsDirty || this.remindersDirty;
   }
 
   updated(): void {
     const dirty = this.anyDirty;
     if (dirty === this.reportedDirty) return;
     this.reportedDirty = dirty;
-    setUnsavedChanges(dirty ? (this.companyDirty ? LETTERHEAD_UNSAVED : EMAILS_UNSAVED) : null);
+    setUnsavedChanges(
+      dirty
+        ? this.companyDirty
+          ? LETTERHEAD_UNSAVED
+          : this.emailsDirty
+            ? EMAILS_UNSAVED
+            : REMINDERS_UNSAVED
+        : null,
+    );
   }
 
   private onEmailDirty = (event: CustomEvent<NcEmailDirtyDetail>) => {
     this.emailsDirty = event.detail.dirty;
   };
+
+  private onRemindersDirty = (event: CustomEvent<NcRemindersDirtyDetail>) => {
+    this.remindersDirty = event.detail.dirty;
+  };
+
+  /** Only an admin may change reminders; anyone else is shown them. */
+  private get remindersReadOnly(): boolean {
+    const role = this.store.session.principal.get()?.role;
+    return role !== undefined && role !== 'admin';
+  }
 
   disconnectedCallback(): void {
     window.removeEventListener('beforeunload', this.onBeforeUnload);
@@ -337,6 +365,7 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
   }
 
   private readonly toEmails = this.jumpTo('emails');
+  private readonly toReminders = this.jumpTo('reminders');
   private readonly toLetterhead = this.jumpTo('letterhead');
 
   private scrollToSection(id: string): void {
@@ -860,6 +889,10 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
             \${daysOverdue} is a bare number, 0 until the due date has passed.
             Placeholders: ${greetingPlaceholderList('reminder')}
           </p>
+          <p class="note" data-reminders-link>
+            When reminders go out is set in
+            <a href="#reminders" @click=${this.toReminders}>Reminders</a>.
+          </p>
         </div>
         <div>
           <wa-textarea
@@ -1013,6 +1046,7 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
         items: [
           { id: 'letterhead', label: 'Letterhead' },
           { id: 'emails', label: 'Emails' },
+          { id: 'reminders', label: 'Reminders' },
           { id: 'security', label: 'Security' },
           { id: 'bank-sync', label: 'Bank sync' },
           { id: 'location', label: 'Location' },
@@ -1066,6 +1100,21 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
               ?readonly=${this.emailsReadOnly}
               @nc-email-dirty=${this.onEmailDirty}
             ></nigel-settings-emails>
+          </wc-settings-section>
+          <wc-settings-section
+            id="reminders"
+            heading="Reminders"
+            description="Payment reminders for unpaid invoices sent from Nigel: whether these books send them, and when."
+          >
+            <p class="note reminders-intro">
+              The reminder email's greeting and sign-off come from
+              <a href="#letterhead" @click=${this.toLetterhead}>Letterhead</a>.
+            </p>
+            <nigel-settings-reminders
+              .client=${this.client}
+              ?readonly=${this.remindersReadOnly}
+              @nc-reminders-dirty=${this.onRemindersDirty}
+            ></nigel-settings-reminders>
           </wc-settings-section>
 
           <wc-settings-section id="security" heading="Security">

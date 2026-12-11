@@ -1,4 +1,4 @@
-import { LitElement, html, css } from 'lit';
+import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import './wc-switch-row.js';
 import type { NcSwitchChangeDetail } from './wc-switch-row.js';
@@ -44,8 +44,7 @@ const STOPPED: Record<string, string> = {
   no_payment_link:
     'This invoice was not sent from Nigel, so there is no page for a reminder to link to. Send it to start reminders.',
   invoice_off: 'Reminders are off for this invoice. It will not be chased.',
-  global_off:
-    'Reminders are off for these books. Turn them on with “nigel invoice remind enable”.',
+  global_off: 'Reminders are off for these books. Turn them on in Settings → Reminders.',
 };
 
 /**
@@ -127,7 +126,8 @@ export class WcInvoiceReminders extends LitElement {
       text-align: end;
     }
 
-    tr[data-pending] td {
+    tr[data-pending] td,
+    tr[data-then] td {
       color: var(--wa-color-muted);
     }
 
@@ -147,6 +147,13 @@ export class WcInvoiceReminders extends LitElement {
 
   @property({ attribute: false })
   pending: PendingReminderRow[] = [];
+
+  /**
+   * How a repeating cadence goes on past the last pending row — `every week
+   * until paid` — or null when the rows are all there is.
+   */
+  @property({ attribute: false })
+  then: string | null = null;
 
   /** Why nothing is pending — the server's reason code — or null. */
   @property({ attribute: false })
@@ -217,6 +224,12 @@ export class WcInvoiceReminders extends LitElement {
                 </tr>
               `,
             )}
+            ${this.then && this.pending.length > 0
+              ? html`<tr data-then>
+                  <td></td>
+                  <td class="offset" colspan="2">Then ${this.then}</td>
+                </tr>`
+              : nothing}
           </tbody>
         </table>
       </div>

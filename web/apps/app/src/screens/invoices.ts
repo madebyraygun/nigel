@@ -994,6 +994,7 @@ export class NigelInvoicesScreen extends SignalWatcher(LitElement) {
             as-of=${detail.asOf}
             .history=${detail.reminders.history}
             .pending=${detail.reminders.pending}
+            .then=${detail.reminders.then ?? null}
             .stopped=${detail.reminders.stopped}
             @nc-reminders-change=${this.handleRemindersChange}
           ></wc-invoice-reminders>

@@ -1253,11 +1253,13 @@ export type ReminderStop =
 export interface InvoiceReminders {
   /** The per-invoice switch, set with `setInvoiceReminders`. */
   enabled: boolean;
-  /** The installation's switch. Not settable over the API. */
+  /** The books' switch, set with `setRemindersEnabled`. */
   globalEnabled: boolean;
   history: ReminderHistoryEntry[];
-  /** Empty whenever `stopped` is set. */
+  /** Empty whenever `stopped` is set. A repeating cadence lists its next few steps. */
   pending: PendingReminder[];
+  /** How the cadence goes on past the last of `pending`, or `null` when it does not. */
+  then: string | null;
   stopped: ReminderStop | null;
 }
 
@@ -1322,8 +1324,8 @@ export interface InvoiceDetail {
   /** Payment reminders for this invoice, read on `asOf`. */
   reminders: InvoiceReminders;
   /**
-   * Present only when settings.json could not be read: `reminders.pending` is
-   * then on the default cadence, and this names the file.
+   * Present only when settings.json could not be read, so its deprecated
+   * `reminder_offsets` were not; this names the file.
    */
   remindersWarning?: string;
 }
@@ -1941,4 +1943,58 @@ export interface DocumentSyncResult {
   recorded: number;
   lines: DocumentSyncLine[];
   failures: { documentId: number; message: string }[];
+}
+
+/** When payment reminders go out, relative to an invoice's due date. */
+export interface ReminderCadence {
+  /** Days before the due date, smallest first. */
+  before: number[];
+  /** Days after the due date, smallest first. */
+  after: number[];
+  /** Repeat this many days apart after the last `after` day; `null` for no repeat. */
+  every: number | null;
+  /** Repeats end once an invoice is this many days overdue; `null` repeats until paid. */
+  stopAfterDays: number | null;
+}
+
+/** The dates an invoice due on `due` would be reminded on. */
+export interface CadenceSample {
+  due: string;
+  dates: { offsetDays: number; date: string }[];
+  /** How the cadence goes on past the last date, or `null` when it does not. */
+  then: string | null;
+}
+
+/** `POST /api/settings/reminders/preview` — a cadence in words and as dates. */
+export interface CadencePreview {
+  summary: string;
+  sample: CadenceSample;
+}
+
+/** `GET /api/settings/reminders` — the books' switch and cadence. */
+export interface ReminderSettings extends CadencePreview {
+  enabled: boolean;
+  cadence: ReminderCadence;
+  /** `settings` is settings.json's deprecated `reminder_offsets`. */
+  source: 'books' | 'settings' | 'default';
+  defaultCadence: ReminderCadence;
+  /** Present when settings.json could not be read. */
+  warning?: string;
+}
+
+/** `GET /api/settings/reminders/first-run` — what the next run would send with reminders on. */
+export interface ReminderFirstRun {
+  enabled: boolean;
+  summary: string;
+  reminders: {
+    number: number;
+    clientName: string;
+    dueDate: string;
+    balance: number;
+    currency: string;
+    offsetDays: number;
+    /** Why it would not go, when it would not. */
+    problem?: string;
+  }[];
+  skipped: { number: number; clientName: string; reason: string }[];
 }

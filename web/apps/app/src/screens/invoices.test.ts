@@ -105,15 +105,16 @@ const AGING: AgingReport = {
   outstanding: 4010,
 };
 
-/** 1250 on the default cadence: one reminder out, two still to come. */
+/** 1250 on the default cadence: one reminder out, the next few to come, then weekly. */
 const REMINDERS: InvoiceReminders = {
   enabled: true,
   globalEnabled: true,
   history: [{ offsetDays: -3, decidedOn: '2026-03-17', outcome: 'sent' }],
   pending: [
-    { offsetDays: 1, dueOn: '2026-03-21' },
     { offsetDays: 7, dueOn: '2026-03-27' },
+    { offsetDays: 14, dueOn: '2026-04-03' },
   ],
+  then: 'every week until paid',
   stopped: null,
 };
 
@@ -500,12 +501,14 @@ describe('nigel-invoices-screen', () => {
       asOf: string;
       history: unknown[];
       pending: unknown[];
+      then: string | null;
       stopped: string | null;
     };
     expect(reminders.enabled).toBe(true);
     expect(reminders.asOf).toBe('2026-03-15');
     expect(reminders.history).toEqual(REMINDERS.history);
     expect(reminders.pending).toEqual(REMINDERS.pending);
+    expect(reminders.then).toBe('every week until paid');
     expect(reminders.stopped).toBeNull();
   });
 

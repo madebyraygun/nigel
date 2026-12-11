@@ -406,3 +406,23 @@ export {
   type SyncLinkedAccount,
   type SyncOutcome,
 } from './wc-sync-settings.js';
+export {
+  WcReminderSettings,
+  asSentence,
+  type CadenceSource,
+  type ReminderSettingsBusy,
+  type NcRemindersSwitchDetail,
+  type NcCadenceDraftDetail,
+  type NcCadenceSampleDueDetail,
+} from './wc-reminder-settings.js';
+export {
+  draftOfCadence,
+  cadenceOfDraft,
+  sameDraft,
+  type ReminderCadence,
+  type CadenceDraft,
+  type CadenceField,
+  type CadenceParse,
+  type CadenceSample,
+  type CadenceSampleDate,
+} from './reminder-cadence.js';

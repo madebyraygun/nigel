@@ -107,6 +107,10 @@ import {
   type UploadResponse,
   type PayResult,
   type VoidResult,
+  type ReminderSettings,
+  type ReminderCadence,
+  type CadencePreview,
+  type ReminderFirstRun,
 } from './types.js';
 
 /**
@@ -564,6 +568,14 @@ export interface ApiClient {
   previewEmailTemplate(key: string, draft: EmailTemplateDraft): Promise<EmailPreview>;
   /** The sample, marked as a test, emailed to the signed-in operator alone. */
   sendEmailTemplateTest(key: string, draft: EmailTemplateDraft): Promise<EmailTemplateTestResult>;
+  /** The books' reminder switch and cadence, with a sample invoice due on `due`. */
+  getReminderSettings(due?: string): Promise<ReminderSettings>;
+  setReminderCadence(cadence: ReminderCadence): Promise<ReminderSettings>;
+  /** A cadence being edited, in words and as dates; stores nothing. */
+  previewReminderCadence(cadence: ReminderCadence, due?: string): Promise<CadencePreview>;
+  /** What the next run would send with reminders on; sends nothing. */
+  getReminderFirstRun(): Promise<ReminderFirstRun>;
+  setRemindersEnabled(enabled: boolean): Promise<ReminderSettings>;
   /** Answers with the status of the database it switched to. */
   setDataDir(path: string): Promise<StatusResponse>;
   setPassword(input: SetPasswordRequest): Promise<PasswordStateResponse>;
@@ -860,6 +872,30 @@ export class FetchApiClient implements ApiClient {
       `/settings/emails/${encodeURIComponent(key)}/test`,
       draft,
     );
+  }
+
+  getReminderSettings(due?: string): Promise<ReminderSettings> {
+    const query = due ? `?due=${encodeURIComponent(due)}` : '';
+    return this.request<ReminderSettings>('GET', `/settings/reminders${query}`);
+  }
+
+  setReminderCadence(cadence: ReminderCadence): Promise<ReminderSettings> {
+    return this.request<ReminderSettings>('PUT', '/settings/reminders/cadence', cadence);
+  }
+
+  previewReminderCadence(cadence: ReminderCadence, due?: string): Promise<CadencePreview> {
+    return this.request<CadencePreview>('POST', '/settings/reminders/preview', {
+      cadence,
+      ...(due ? { due } : {}),
+    });
+  }
+
+  getReminderFirstRun(): Promise<ReminderFirstRun> {
+    return this.request<ReminderFirstRun>('GET', '/settings/reminders/first-run');
+  }
+
+  setRemindersEnabled(enabled: boolean): Promise<ReminderSettings> {
+    return this.request<ReminderSettings>('PUT', '/settings/reminders/enabled', { enabled });
   }
 
   async setDataDir(path: string): Promise<StatusResponse> {

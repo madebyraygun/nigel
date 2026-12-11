@@ -5,13 +5,20 @@ import type { Preview } from '../../preview/types.js';
 
 const width = 'width:min(560px, calc(100vw - 32px));';
 
-// An invoice due 2026-08-14 on the default cadence.
+// An invoice due 2026-08-14 on a cadence that does not repeat.
 const allPending: PendingReminderRow[] = [
   { offsetDays: -3, dueOn: '2026-08-11' },
   { offsetDays: 1, dueOn: '2026-08-15' },
   { offsetDays: 7, dueOn: '2026-08-21' },
   { offsetDays: 14, dueOn: '2026-08-28' },
   { offsetDays: 30, dueOn: '2026-09-13' },
+];
+
+// The same invoice on the default cadence: the next few repeats, then a line.
+const weekly: PendingReminderRow[] = [
+  { offsetDays: 14, dueOn: '2026-08-28' },
+  { offsetDays: 21, dueOn: '2026-09-04' },
+  { offsetDays: 28, dueOn: '2026-09-11' },
 ];
 
 const sentSoFar: ReminderHistoryRow[] = [
@@ -42,6 +49,19 @@ const preview: Preview = {
             enabled
             as-of="2026-08-01"
             .pending=${allPending}
+          ></wc-invoice-reminders>
+        </div>`,
+    },
+    {
+      name: 'repeating',
+      render: () =>
+        html`<div style=${width}>
+          <wc-invoice-reminders
+            enabled
+            as-of="2026-08-23"
+            .history=${sentSoFar.filter((row) => row.offsetDays !== 1)}
+            .pending=${weekly}
+            .then=${'every week until paid'}
           ></wc-invoice-reminders>
         </div>`,
     },

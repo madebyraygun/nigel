@@ -82,7 +82,8 @@ describe('reminderStatusLine', () => {
       expect(line, reason).not.toContain('Reminders are stopped (');
       expect(line, reason).not.toContain('next reminder');
     }
-    expect(reminderStatusLine('global_off', [], '')).toContain('nigel invoice remind enable');
+    expect(reminderStatusLine('global_off', [], '')).toContain('Settings → Reminders');
+    expect(reminderStatusLine('global_off', [], '')).not.toContain('nigel');
   });
 
   it('shows a reason it does not know rather than hiding that reminders stopped', () => {
@@ -164,6 +165,14 @@ describe('wc-invoice-reminders', () => {
     el.enabled = false;
     await el.updateComplete;
     expect(switchRow(el).checked).toBe(false);
+  });
+
+  it('says how a repeating cadence goes on after the rows it lists', async () => {
+    const el = await mount({ pending: PENDING, then: 'every week until paid' });
+    expect(cells(el, 'tr[data-then]')).toEqual([['', 'Then every week until paid']]);
+    el.pending = [];
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('tr[data-then]')).toBeNull();
   });
 
   it('holds the switch while a write is in flight', async () => {
