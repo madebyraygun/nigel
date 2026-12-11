@@ -1,11 +1,11 @@
 ---
 id: TASK-185
 title: Editable templates for every client email
-status: In Progress
+status: Done
 assignee:
   - '@karim'
 created_date: '2026-12-11 16:33'
-updated_date: '2026-12-11 18:36'
+updated_date: '2026-12-11 19:39'
 labels:
   - invoicing
   - documents
