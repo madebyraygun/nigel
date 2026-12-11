@@ -31,6 +31,8 @@ export function greetingPlaceholderList(kind: GreetingPlaceholderKind): string {
 
 /** One email as the server renders it for a preview. */
 export interface EmailPreviewView {
+  /** What sets this message apart when its role does not, such as a reminder's stage. */
+  label?: string;
   role: string;
   /** `Name <email>` or a bare address. */
   to: string;
@@ -215,6 +217,10 @@ export class WcEmailPreview extends LitElement {
   @property({ type: Boolean, attribute: 'error-blocks-send' })
   errorBlocksSend = false;
 
+  /** What an error tells the reader to do, in place of the send advice. */
+  @property({ type: String })
+  advice = '';
+
   private renderBody(body: string) {
     return splitPlaceholders(body, this.linkPlaceholders).map((part) =>
       part.placeholder
@@ -224,13 +230,15 @@ export class WcEmailPreview extends LitElement {
   }
 
   private renderEmail(email: EmailPreviewView, multiple: boolean) {
-    const role = ROLE_LABELS[email.role] ?? email.role;
+    const role = email.label ?? ROLE_LABELS[email.role] ?? email.role;
     return html`
       <li class="email" data-email data-role=${email.role}>
         <dl>
           <dt>To</dt>
           <dd data-to>
-            ${email.to}${multiple ? html` <span class="role">· ${role}</span>` : nothing}
+            ${email.to}${multiple || email.label
+              ? html` <span class="role" data-label>· ${role}</span>`
+              : nothing}
           </dd>
           ${email.cc && email.cc.length > 0
             ? html`<dt>Cc</dt>
@@ -243,14 +251,15 @@ export class WcEmailPreview extends LitElement {
                 <dd data-attachments>${email.attachments.join(', ')}</dd>`
             : nothing}
         </dl>
-        <div class="body" data-body tabindex="0" role="region" aria-label=${`Message to ${email.to}`}>${this.renderBody(email.body)}</div>
+        <div class="body" data-body tabindex="0" role="region" aria-label=${email.label ? `Message to ${email.to}, ${email.label}` : `Message to ${email.to}`}>${this.renderBody(email.body)}</div>
       </li>
     `;
   }
 
   render() {
     const count = this.error ? 0 : this.emails.length;
-    const advice = this.errorBlocksSend ? 'Fix the message to send.' : 'You can still send.';
+    const advice =
+      this.advice || (this.errorBlocksSend ? 'Fix the message to send.' : 'You can still send.');
     return html`
       <p class="heading" id="heading">
         ${count > 1 ? `Email preview — ${count} emails` : 'Email preview'}

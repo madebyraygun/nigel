@@ -184,6 +184,11 @@ or a disable takes effect on the user's next request without a new sign-in.
 | PUT | `/api/settings/app` | admin |
 | GET | `/api/settings/company` | read-only |
 | PUT | `/api/settings/company` | admin |
+| GET | `/api/settings/emails` | read-only |
+| PUT | `/api/settings/emails/{key}` | admin |
+| DELETE | `/api/settings/emails/{key}` | admin |
+| POST | `/api/settings/emails/{key}/preview` | admin |
+| POST | `/api/settings/emails/{key}/test` | admin |
 | POST | `/api/settings/data-dir` | admin |
 | POST | `/api/settings/password/set` | admin |
 | POST | `/api/settings/password/change` | admin |
@@ -2638,6 +2643,11 @@ database — see below.
 | `/api/settings/app` | `PUT` | `updateCheck` | `AppSettings` |
 | `/api/settings/company` | `GET` | — | `Company` |
 | `/api/settings/company` | `PUT` | `name`, `address`, `phone`, `logo`, `paymentInstructions`, `invoiceEmailGreeting?`, `documentEmailGreeting?` | `Company` |
+| `/api/settings/emails` | `GET` | — | `{ emails: EmailTemplate[] }` |
+| `/api/settings/emails/{key}` | `PUT` | `subject`, `body` | `EmailTemplate` |
+| `/api/settings/emails/{key}` | `DELETE` | — | `EmailTemplate` |
+| `/api/settings/emails/{key}/preview` | `POST` | `subject`, `body` | `EmailPreview` |
+| `/api/settings/emails/{key}/test` | `POST` | `subject`, `body` | `{ sentTo, email }` |
 | `/api/settings/data-dir` | `POST` | `path` | `StatusResponse` |
 | `/api/settings/password/set` | `POST` | `newPassword` | `{ encrypted, locked }` |
 | `/api/settings/password/change` | `POST` | `currentPassword`, `newPassword` | `{ encrypted, locked }` |
@@ -2711,6 +2721,68 @@ response is what was stored.
 **before** any write: a logo that cannot be embedded is a `400` naming the
 problem, with the other four keys untouched. `/api/status` still reports
 `companyName` on its own — the sidebar and the document title want a bare name.
+
+### Email templates
+
+Every email Nigel sends a client has a subject and body template; see
+[email templates](invoicing.md#email-templates) for the emails, their
+placeholders and how a template fills. `{key}` is one of `invoice`,
+`reminder`, `document-signer`, `document-collaborator`, `document-cc`,
+`cc-declined`, `cc-withdrawn` and `signed`; any other is a `404`.
+
+`GET /api/settings/emails` lists all eight in that order:
+
+```json
+{
+  "key": "reminder",
+  "label": "Payment reminder",
+  "description": "Reminds a client of an unpaid invoice, before the due date or after it.",
+  "edited": false,
+  "subject": "Reminder: invoice ${invoiceNumber}",
+  "body": "${greeting}\n\n${dueSummary}\n\n…",
+  "defaultSubject": "Reminder: invoice ${invoiceNumber}",
+  "defaultBody": "${greeting}\n\n${dueSummary}\n\n…",
+  "placeholders": [
+    { "name": "payLink", "description": "…", "required": true, "inSubject": true }
+  ]
+}
+```
+
+`subject` and `body` are what is in effect: the saved text, or the default.
+`edited` is true when either differs from the default. A saved template that
+no longer passes its checks is still listed, with its saved text and a
+`problem` sentence saying what is wrong and what it holds back (for example,
+that no payment reminder is sent until it is fixed or reset); the other emails
+load as usual, and `PUT` and `DELETE` still work on it. `problem` is absent on
+a template that can be used.
+
+`PUT` saves both parts, each trimmed. A part equal to the default is not
+stored, so saving the default text is the same as a reset. A refusal is
+`422 greeting_invalid` with `details.field` `subject` or `body` and one of:
+`placeholder` (an unknown name), `unclosed`, `maxChars` (the limit the part
+went over: 200 for a subject, 10,000 for a body), `empty`, `lineBreak` (a
+subject on more than one line), `controlCharacter` (a tab or other control
+character in a subject) or `required` (the body lacks the link its email must
+carry, such as `payLink`).
+Nothing is written on a refusal. `DELETE` removes both parts and answers the
+default.
+
+`preview` checks the draft the same way and fills it from a fixture-style
+sample record (client Cedar Systems, contact Pat Example, invoice 1001, the
+document "Website rebuild proposal") with the letterhead's own business name,
+greeting and sign-off. It answers the `EmailPreview` the send dialogs use, with
+`[link created when sent]` where the link goes, and writes nothing. A part that
+matches the default previews through the built-in renderer, exactly as the
+email goes out. The payment reminder previews two emails, each with a `label`
+naming its stage: `3 days before the due date`, then `3 days overdue`. Other
+emails have one and no `label`.
+
+`test` sends that sample, its subject prefixed `[Test] ` and its body opened by
+a line saying it is a test, to the signed-in operator alone: a shared-mode
+user's own address, or `notify_email` for the local owner. The body takes no
+recipient field, and an unknown field is refused. No address to send to is
+`409 no_operator_address`; Mailgun not set up is `409 mail_not_configured`. A
+test carries no attachments, and a reminder test is the overdue stage.
 
 ### Switching data directory
 

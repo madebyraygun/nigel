@@ -6,9 +6,9 @@ use nigel_core::invoicing::document::money;
 use nigel_core::invoicing::greeting::{format_email_preview, EmailPreview};
 use nigel_core::invoicing::invoices::get_invoice_by_number;
 use nigel_core::invoicing::reminders::{
-    preview_reminder_emails, preview_reminders, reminder_policy, reminders_switched_on,
-    run_reminders, set_reminders_enabled, switch_reminders, Delivery, Reminded, ReminderPolicy,
-    ReminderRunReport, ReminderSenders, SendState, Skipped,
+    held_back_alert, preview_reminder_emails, preview_reminders, reminder_policy,
+    reminders_switched_on, run_reminders, set_reminders_enabled, switch_reminders, Delivery,
+    Reminded, ReminderPolicy, ReminderRunReport, ReminderSenders, SendState, Skipped,
 };
 use nigel_core::invoicing::stripe::StripeClient;
 use nigel_core::invoicing::sync::SyncReport;
@@ -100,10 +100,25 @@ pub fn run(today: &str, dry_run: bool, show_email: bool) -> Result<()> {
             }
         }
         crate::cli::notify::deliver(&conn);
+        if let Some(alert) = held_back_alert(&report) {
+            let outcome = nigel_core::notices::alert_configured(&conn, &alert, today);
+            eprintln!(
+                "notice: reminders held back by the email template; {}",
+                outcome.line()
+            );
+        }
         report
     };
 
     print_report(&report);
+    if let Some(problem) = &report.template_problem {
+        eprintln!(
+            "notice: no reminder was sent, because the saved payment reminder template cannot be used: {problem} Fix it in Settings \u{2192} Emails, or with `nigel email show reminder`."
+        );
+    }
+    for note in &report.notes {
+        eprintln!("notice: {note}");
+    }
     if show_email {
         print!("{}", email_previews(&report));
     }
@@ -448,6 +463,7 @@ mod tests {
     fn show_email_prints_each_email_in_full_and_needs_a_dry_run() {
         use nigel_core::invoicing::greeting::{PreviewEmail, PreviewRole};
         let email = PreviewEmail {
+            label: None,
             role: PreviewRole::Client,
             to: "Pat Example <pat@cedar.test>".into(),
             cc: Vec::new(),

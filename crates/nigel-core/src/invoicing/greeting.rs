@@ -44,6 +44,18 @@ pub enum GreetingProblem {
     UnknownPlaceholder(String),
     /// Opens a placeholder with `${` and never closes it.
     UnclosedPlaceholder,
+    /// An email template left empty.
+    Empty,
+    /// An email subject template holding a line break.
+    LineBreak,
+    /// An email template without a placeholder its email must carry; this is
+    /// the first such name.
+    MissingPlaceholder(String),
+    /// An email template longer than its part allows; the limit.
+    TemplateTooLong(usize),
+    /// An email subject template holding a control character, such as a tab
+    /// or NUL.
+    ControlCharacter,
 }
 
 /// A refused greeting: the sentence to show, what was wrong, and the settings
@@ -61,7 +73,7 @@ impl std::fmt::Display for GreetingRefusal {
     }
 }
 
-fn refused(message: String, problem: GreetingProblem) -> NigelError {
+pub(crate) fn refused(message: String, problem: GreetingProblem) -> NigelError {
     NigelError::GreetingInvalid(Box::new(GreetingRefusal {
         message,
         problem,
@@ -191,7 +203,7 @@ impl GreetingKind {
 
 /// Each `${name}` in `text`, in order, as `(start, end, name)` byte offsets
 /// covering the whole token. A `${` with no closing `}` is plain text.
-fn placeholder_tokens(text: &str) -> Vec<(usize, usize, &str)> {
+pub(crate) fn placeholder_tokens(text: &str) -> Vec<(usize, usize, &str)> {
     let mut tokens = Vec::new();
     let mut from = 0;
     while let Some(offset) = text[from..].find("${") {
@@ -210,7 +222,12 @@ fn placeholder_tokens(text: &str) -> Vec<(usize, usize, &str)> {
 /// opens one with `${` and never closes it, so a typo is caught before it
 /// reaches a client as literal `${…}` text.
 pub fn check_placeholders(text: &str, kind: GreetingKind) -> Result<()> {
-    let known = kind.placeholders();
+    check_names(text, &kind.placeholders())
+}
+
+/// Refuses `text` when it names a placeholder outside `known`, or opens one
+/// with `${` and never closes it.
+pub(crate) fn check_names(text: &str, known: &[&str]) -> Result<()> {
     let tokens = placeholder_tokens(text);
     let rest = tokens.last().map_or(0, |&(_, end, _)| end);
     if text[rest..].contains("${") {
@@ -238,7 +255,7 @@ pub fn check_placeholders(text: &str, kind: GreetingKind) -> Result<()> {
         format!(
             "Unknown placeholder {}. Available: {}.",
             listed(&unknown),
-            listed(&known)
+            listed(known)
         ),
         GreetingProblem::UnknownPlaceholder(unknown[0].trim().to_string()),
     ))
@@ -269,7 +286,7 @@ impl GreetingValues {
             .unwrap_or_else(|| self.client_name.clone())
     }
 
-    fn value(&self, name: &str) -> Option<String> {
+    pub(crate) fn value(&self, name: &str) -> Option<String> {
         Some(match name {
             "firstName" => self.first_name(),
             "fullName" if self.full_name.trim().is_empty() => self.client_name.clone(),
@@ -432,6 +449,10 @@ impl PreviewRole {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewEmail {
+    /// What sets this message apart from the others in the preview, when the
+    /// role alone does not, such as a reminder's stage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub role: PreviewRole,
     /// The `To` header, as `Name <email>` or a bare address.
     pub to: String,
@@ -729,6 +750,7 @@ mod tests {
     fn the_terminal_preview_neutralises_control_characters() {
         let preview = EmailPreview {
             emails: vec![PreviewEmail {
+                label: None,
                 role: PreviewRole::Client,
                 to: "Acme\x1b[2J <ap@acme.example>".into(),
                 cc: vec!["Ops\u{202E} <ops@acme.example>".into()],
@@ -772,6 +794,7 @@ mod tests {
     fn the_terminal_preview_prints_headers_attachments_body_and_the_placeholder_note() {
         let preview = EmailPreview {
             emails: vec![PreviewEmail {
+                label: None,
                 role: PreviewRole::Client,
                 to: "Juniper Labs <ap@juniper.example>".into(),
                 cc: vec!["ops@juniper.example".into()],

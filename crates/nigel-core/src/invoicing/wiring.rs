@@ -346,23 +346,68 @@ pub fn build_reminder_clients(cfg: InvoicingConfig, company: &str) -> Result<Rem
     })
 }
 
-/// Send the pending operator notices with the configured mailer, or discharge
-/// them when no recipient is set.
-///
-/// A recipient with no way to reach it (Mailgun unconfigured, or an address
-/// that cannot go in a header) is a failure per pending notice, which stays
-/// queued: the operator asked for these emails and is told why none arrived.
-pub fn deliver_notices(
+/// The mailer alone, for a test email to the operator: the Mailgun keys and
+/// the sender, nothing else. `company` is what an unset `from_name` falls
+/// back to.
+pub fn build_test_mailer(cfg: &InvoicingConfig, company: &str) -> Result<MailgunClient> {
+    build_mailer(
+        cfg.mailgun_api_key.clone(),
+        cfg.mailgun_domain.clone(),
+        cfg.from_email.clone(),
+        cfg.from_name.clone(),
+        cfg.reply_to_email.clone(),
+        company,
+    )
+    .map(|(mailer, _)| mailer)
+}
+
+/// The operator's address checked and a mailer to reach it, or why not;
+/// `None` when no address is set.
+fn operator_mailer(
     conn: &Connection,
     notice: &NoticeConfig,
     cfg: &InvoicingConfig,
-    max_sends: Option<usize>,
-) -> Result<NoticeReport> {
-    let web_url = notice.web_url.as_deref();
-    let Some(to) = notice.recipient.as_deref() else {
-        return deliver_pending(conn, &Outlet::<MailgunClient>::Off, web_url, max_sends);
-    };
-    let checked = validate_header_value(to, "notify_email")
+) -> Option<(String, Result<MailgunClient>)> {
+    let to = notice.recipient.as_deref()?;
+    Some((to.to_string(), checked_operator_mailer(conn, to, cfg)))
+}
+
+/// Send `alert` to the operator, at most once a day for its email, with the
+/// notices' recipient and mailer.
+pub fn alert_operator(
+    conn: &Connection,
+    notice: &NoticeConfig,
+    cfg: &InvoicingConfig,
+    alert: &crate::invoicing::email_templates::OperatorAlert,
+    today: &str,
+) -> crate::notices::AlertOutcome {
+    use crate::notices::send_alert;
+    match operator_mailer(conn, notice, cfg) {
+        None => send_alert(conn, &Outlet::<MailgunClient>::Off, alert, today),
+        Some((to, Ok(mailer))) => send_alert(
+            conn,
+            &Outlet::Mail {
+                to: &to,
+                mailer: &mailer,
+            },
+            alert,
+            today,
+        ),
+        Some((_, Err(e))) => send_alert(
+            conn,
+            &Outlet::<MailgunClient>::Unavailable(e.to_string()),
+            alert,
+            today,
+        ),
+    }
+}
+
+fn checked_operator_mailer(
+    conn: &Connection,
+    to: &str,
+    cfg: &InvoicingConfig,
+) -> Result<MailgunClient> {
+    validate_header_value(to, "notify_email")
         .and_then(|()| validate_bare_address(to, "notify_email"))
         .and_then(|()| {
             if to.contains('@') {
@@ -382,9 +427,29 @@ pub fn deliver_notices(
                 cfg.reply_to_email.clone(),
                 &company_name(conn),
             )
-        });
+        })
+        .map(|(mailer, _)| mailer)
+}
+
+/// Send the pending operator notices with the configured mailer, or discharge
+/// them when no recipient is set.
+///
+/// A recipient with no way to reach it (Mailgun unconfigured, or an address
+/// that cannot go in a header) is a failure per pending notice, which stays
+/// queued: the operator asked for these emails and is told why none arrived.
+pub fn deliver_notices(
+    conn: &Connection,
+    notice: &NoticeConfig,
+    cfg: &InvoicingConfig,
+    max_sends: Option<usize>,
+) -> Result<NoticeReport> {
+    let web_url = notice.web_url.as_deref();
+    let Some(to) = notice.recipient.as_deref() else {
+        return deliver_pending(conn, &Outlet::<MailgunClient>::Off, web_url, max_sends);
+    };
+    let checked = checked_operator_mailer(conn, to, cfg);
     match checked {
-        Ok((mailer, _)) => deliver_pending(
+        Ok(mailer) => deliver_pending(
             conn,
             &Outlet::Mail {
                 to,

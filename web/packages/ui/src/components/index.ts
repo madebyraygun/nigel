@@ -359,6 +359,19 @@ export {
   type EmailPreviewView,
 } from './wc-email-preview.js';
 export {
+  WcEmailTemplates,
+  BODY_HELP,
+  draftChanged,
+  draftIsDefault,
+  type EmailPlaceholderView,
+  type EmailTemplateBusy,
+  type EmailTemplateField,
+  type EmailTemplateDraft,
+  type EmailTemplateItem,
+  type NcEmailDraftDetail,
+  type NcEmailSelectDetail,
+} from './wc-email-templates.js';
+export {
   WcSendDialog,
   type NcSendMessageDetail,
   type SendFailureView,

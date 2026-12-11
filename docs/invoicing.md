@@ -917,6 +917,129 @@ accepted and never answered hung the terminal. A send makes five of them — two
 to Stripe, two to R2, one to Mailgun — so the slowest possible send is about
 150 seconds rather than forever.
 
+## Email templates
+
+Every email a client receives from Nigel has a subject and a body you can
+rewrite: Settings → Emails in the web UI, or `nigel email`. Each starts as
+Nigel's own wording. Only an email you change is stored, as the
+`email_template.<key>.subject` and `email_template.<key>.body` metadata keys;
+an email with nothing saved goes out in the built-in wording.
+
+| Email | Key | Sent when |
+|---|---|---|
+| Invoice | `invoice` | An invoice is sent, by hand or by a schedule |
+| Payment reminder | `reminder` | A reminder run reaches an unpaid invoice, before or after its due date |
+| Document to the signer | `document-signer` | A document is sent to its signer |
+| Document to a collaborator | `document-collaborator` | A document is sent to a collaborator for review |
+| Document to someone copied | `document-cc` | A document is sent, to each [CC](#ccs) |
+| Declined, to someone copied | `cc-declined` | The signer declines |
+| Withdrawn, to someone copied | `cc-withdrawn` | You withdraw a sent document |
+| Signed copy | `signed` | The document is fully signed |
+
+A payment reminder is one email for every stage. `${dueStatus}` reads "due in
+3 days", "due today" or "2 days overdue", and `${dueSummary}` is the built-in
+sentence for the stage the invoice is at, so one template covers a heads-up
+before the due date and a nudge after it.
+
+### Template placeholders
+
+A template is plain text with `${name}` placeholders, under the same rules as
+the greetings: an unknown placeholder, or a `${` never closed, is refused. A
+subject is one line of at most 200 characters, with no tab or other control
+character; a body holds at most 10,000. Every email takes these:
+
+| Placeholder | Fills with |
+|---|---|
+| `${greeting}` | The greeting from Letterhead. An invoice or reminder with no greeting set gets nothing; a document to a signer or collaborator gets "Hello" and their name; a CC always gets "Hello" and their name |
+| `${signOff}` | The email sign-off from Letterhead, or nothing |
+| `${firstName}`, `${fullName}` | The recipient's name, or the client's name when the contact has none |
+| `${clientName}` | The client's name |
+| `${companyName}` | Your business name from Letterhead |
+
+And each its own. **Bold** marks the one the body must include: the link the
+email exists to deliver. A template without it is refused.
+
+| Email | Its placeholders |
+|---|---|
+| Invoice | `${invoiceNumber}`, `${amountDue}`, `${dueDate}`, `${subject}`, `${invoiceDetails}`, `${lineItems}`, `${totals}`, `${notes}`, `${terms}`, `${paymentInstructions}`, **`${payLink}`** |
+| Payment reminder | `${invoiceNumber}`, `${amountDue}`, `${dueDate}`, `${daysOverdue}`, `${dueStatus}`, `${dueSummary}`, **`${payLink}`** |
+| Document to the signer | `${documentTitle}`, `${version}`, `${ccLine}`, **`${signingLink}`** |
+| Document to a collaborator | `${documentTitle}`, `${version}`, `${ccLine}`, **`${reviewLink}`** |
+| Document to someone copied | `${documentTitle}`, `${version}`, `${signerName}`, `${ccLine}`, **`${ccLink}`** |
+| Declined / Withdrawn, to someone copied | `${documentTitle}`, `${version}`, `${ccLink}` |
+| Signed copy | `${documentTitle}`, `${version}`, `${attached}`, `${signedBy}`, `${documentLink}` |
+
+`${greeting}`, `${signOff}`, `${subject}` and the blocks that run to several
+lines (`${invoiceDetails}`, `${lineItems}`, `${totals}`, `${notes}`, `${terms}`,
+`${paymentInstructions}`, `${ccLine}`, `${signedBy}`) belong in the body only.
+A paragraph is left out when every placeholder in it comes out empty and it
+has no other words, except a label at its start: up to three words ending in
+a colon (`:`), with no other colon, before every placeholder.
+`Notes:\n${notes}` and `Payment terms: ${terms}` disappear from an invoice
+with neither. Any other words keep the paragraph, with only the empty
+placeholders taken out: `Late fees of 1.5% apply. ${notes}` keeps its
+sentence, and so do `Late fees apply after 30 days:\n${terms}` (more than
+three words) and `${greeting}\nHere is a summary:` (the words come after a
+placeholder). A line made only of empty placeholders is left out of a
+paragraph that stays. A subject that fills to
+nothing is replaced by the built-in subject, and the send says so.
+Attachments, such as the PDF, are added by Nigel, not the template.
+
+The built-in payment reminder, as a template:
+
+```
+Subject: Reminder: invoice ${invoiceNumber}
+
+${greeting}
+
+${dueSummary}
+
+Amount outstanding: ${amountDue}
+
+Pay now: ${payLink}
+
+If you've already paid, please ignore this.
+
+${signOff}
+```
+
+### Previewing and testing
+
+Settings → Emails lists every email as Default, Edited or Needs attention.
+Editing one shows its placeholders and a preview, rebuilt as you type, filled
+from a sample client (Cedar Systems) with your own letterhead; the payment
+reminder previews both stages, three days before the due date and three days
+overdue. **Send me a test** emails that sample to you alone — your
+own address when signed in to a shared server, `notify_email` otherwise — with `[Test]` before the subject and a line saying no
+client received it; with no address or no mail configured it is refused.
+**Reset to default** deletes the saved wording. Only an admin can change the
+emails; anyone else signed in sees them read-only.
+
+A saved template is checked again when it is used. One that no longer passes
+is listed as **Needs attention**, with why and what it holds back, and stays
+open to edit or reset; the dashboard shows a warning until it is fixed. It
+stops an invoice or document send before anything goes out. An unattended run
+never stops silently: a reminder run still syncs Stripe and holds back each
+reminder due, and a schedule leaves each invoice it would have sent as a draft.
+Either run then emails you at `notify_email`, listing what did not go out, why,
+and that the fix is in Settings → Emails, at most once a day for each email,
+so an hourly timer or a rerun does not repeat it; every run still prints the
+notice. The next reminder run sends the held reminders once the template is
+fixed. A scheduled send that went ahead despite something, such as a subject
+that gave way to the built-in one, prints it under its invoice. The emails that report something
+already recorded (declined, withdrawn, signed) go in the built-in wording
+instead, with a warning.
+
+```bash
+nigel email list                                  # Every email: Default, Edited, or Needs attention with why
+nigel email show reminder                         # Its template and placeholders
+nigel email set reminder --subject 'Invoice ${invoiceNumber} is ${dueStatus}'
+nigel email set reminder --body-file reminder.txt # Or --body '…', or --body-file - for stdin
+nigel email preview reminder                      # Filled from the sample client
+nigel email test reminder                         # Email that sample, marked [Test], to notify_email alone
+nigel email reset reminder                        # Back to the built-in wording
+```
+
 ## In the browser
 
 `nigel serve` covers the whole of the above. **Clients** in the sidebar is the
@@ -2277,6 +2400,19 @@ email as it will go out — with `[link created when sent]` for the personal lin
 — and who gets what, and asks; `--yes` skips the question, still prints the
 emails, and is required when stdin is not a terminal. A document can be sent
 once, from `draft`, and not for an archived client.
+
+### The document emails
+
+Every email a document sends has an editable template: to the signer, to a
+collaborator, to each CC when it is sent, declined or withdrawn, and the signed
+copy to everyone. Each takes `${documentTitle}`, `${version}` and the greeting,
+sign-off and name placeholders; the signer's must include `${signingLink}`, the
+collaborator's `${reviewLink}`, and the CC's `${ccLink}`, since a document
+email without its link cannot be answered. `${ccLine}` lists who is copied, or
+is left out when nobody is. The document's PDF is attached by Nigel whatever
+the template says. The full list, the rules and the built-in wording are in
+[Email templates](#email-templates); the send preview shows each email as the
+saved templates write it.
 
 ### CCs
 

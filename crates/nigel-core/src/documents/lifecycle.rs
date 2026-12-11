@@ -8,9 +8,8 @@ use rusqlite::Connection;
 use super::model::{Document, DocumentStatus, DocumentVersion, RecipientRole, SignatureRole};
 use super::record::{add_version, record_withdrawal};
 use super::render::{
-    cc_closing_subject, relative_pdf_href, render_cc_closing_email_text, render_recipient_page,
-    withdrawn_page_html, CcClosing, Copied, ExecutedLinks, PageContext, PageRecipient, PageState,
-    RequestedChange, Stamp,
+    relative_pdf_href, render_recipient_page, withdrawn_page_html, CcClosing, Copied,
+    ExecutedLinks, PageContext, PageRecipient, PageState, RequestedChange, Stamp,
 };
 use super::store::{
     cc_recipients, change_requests, get_document, latest_sent_version, page_recipients, signatures,
@@ -18,6 +17,8 @@ use super::store::{
 };
 use super::wire::{manifest_for, ManifestState};
 use crate::error::Result;
+use crate::invoicing::client_emails::{cc_closing_email, closing_kind, CcClosingEmail, Composed};
+use crate::invoicing::email_templates::load_or_built_in;
 use crate::invoicing::gateway::{
     DocumentPublisher, Mailer, OutgoingMail, ResponseSource, Unavailable,
 };
@@ -401,9 +402,10 @@ pub fn notify_ccs_of_closing<P: DocumentPublisher, M: Mailer>(
             return Ok(None);
         };
         let ccs = cc_recipients(conn, version.id)?;
-        Ok(Some((document, version, ccs)))
+        let client = version.client_name.clone().unwrap_or_default();
+        Ok(Some((document, version, ccs, client)))
     };
-    let (document, version, ccs) = match load() {
+    let (document, version, ccs, client) = match load() {
         Ok(Some(loaded)) if !loaded.2.is_empty() => loaded,
         Ok(_) => return Vec::new(),
         Err(e) => {
@@ -427,28 +429,36 @@ pub fn notify_ccs_of_closing<P: DocumentPublisher, M: Mailer>(
             )]
         }
     };
-    let subject = cc_closing_subject(company, &document.title, closing);
     // The decline or withdrawal is already recorded, so a sign-off that cannot
     // be read costs these emails their closing line, never the emails.
     let (sign_off, sign_off_error) = match crate::invoicing::greeting::saved_sign_off(conn) {
         Ok(sign_off) => (sign_off, None),
         Err(e) => (None, Some(e)),
     };
+    let (template, template_error) = load_or_built_in(conn, closing_kind(closing));
     let mut warnings = Vec::new();
     let mut missed = 0;
+    let mut subject_note = None;
     for r in &ccs {
         let url = publisher.map(|p| document_page_url(p.public_base(), &document.token, &r.token));
-        let text = crate::invoicing::greeting::append_sign_off(
-            render_cc_closing_email_text(
-                &r.name,
-                company,
-                &document.title,
-                version.number,
+        let Composed {
+            subject,
+            body: text,
+            note,
+        } = cc_closing_email(
+            &template,
+            &CcClosingEmail {
                 closing,
-                url.as_deref(),
-            ),
-            sign_off.as_deref(),
+                name: &r.name,
+                company,
+                client_name: &client,
+                title: &document.title,
+                version: version.number,
+                url: url.as_deref(),
+                sign_off: sign_off.as_deref(),
+            },
         );
+        subject_note = subject_note.or(note);
         let to = format_address(Some(&r.name), &r.email);
         if let Err(e) = mailer.send(&OutgoingMail {
             to: &to,
@@ -468,6 +478,12 @@ pub fn notify_ccs_of_closing<P: DocumentPublisher, M: Mailer>(
             "Warning: the people copied were emailed without the email sign-off ({e})."
         ));
     }
+    if let Some(e) = template_error.filter(|_| missed < ccs.len()) {
+        warnings.push(format!(
+            "Warning: the people copied were emailed in the built-in wording ({e})."
+        ));
+    }
+    warnings.extend(subject_note.filter(|_| missed < ccs.len()));
     warnings
 }
 

@@ -2,11 +2,12 @@ use rusqlite::Connection;
 use serde::{Serialize, Serializer};
 
 use crate::error::{NigelError, Result};
+use crate::invoicing::client_emails::{invoice_email, Composed, InvoiceEmail};
 use crate::invoicing::clients::get_client;
+use crate::invoicing::email_templates::{EmailKind, SavedTemplate};
 use crate::invoicing::gateway::{AssetPublisher, Mailer, PaymentGateway, INVOICE_ATTACHMENT};
 use crate::invoicing::greeting::{
-    append_sign_off, fill_placeholders, saved_sign_off, EmailPreview, GreetingValues, PreviewEmail,
-    PreviewRole, PREVIEW_LINK_PLACEHOLDER,
+    saved_sign_off, EmailPreview, PreviewEmail, PreviewRole, PREVIEW_LINK_PLACEHOLDER,
 };
 use crate::invoicing::invoices::{
     ensure_not_void, get_invoice, mark_published, set_email_greeting, set_payment_link,
@@ -16,7 +17,6 @@ use crate::invoicing::render::{
     invoice_figures, pay_button_for, render_with_logo, usable_logo, RenderedInvoice,
 };
 use crate::invoicing::render_html::Branding;
-use crate::invoicing::render_text::render_email_text;
 use crate::models::Client;
 
 /// What a send that reaches the render step needs and a build without the `pdf`
@@ -169,27 +169,6 @@ pub fn require_recipients(conn: &Connection, client: &Client) -> Result<Recipien
     Ok(Recipients { to, to_name, cc })
 }
 
-/// The greeting with its placeholders filled for this invoice's email.
-fn fill_invoice_greeting(
-    greeting: Option<&str>,
-    invoice: &crate::models::Invoice,
-    client: &Client,
-    recipients: &Recipients,
-    company: &str,
-    balance: f64,
-) -> Option<String> {
-    let values = GreetingValues {
-        full_name: recipients.to_name.clone().unwrap_or_default(),
-        client_name: client.name.clone(),
-        company_name: company.trim().to_string(),
-        invoice_number: invoice.number.to_string(),
-        amount_due: crate::invoicing::document::money(balance, &invoice.currency),
-        due_date: invoice.due_date.clone().unwrap_or_default(),
-        ..GreetingValues::default()
-    };
-    greeting.map(|text| fill_placeholders(text, &values))
-}
-
 /// An invoice worth sending has something to charge for.
 pub fn ensure_payable(invoice: &crate::models::Invoice) -> Result<()> {
     if invoice.total > 0.0 {
@@ -232,31 +211,27 @@ pub fn preview_invoice_email(
     let recipients = require_recipients(conn, &client)?;
     ensure_payable(&invoice)?;
     let sign_off = saved_sign_off(conn)?;
+    let template = SavedTemplate::load(conn, EmailKind::Invoice)?;
 
     let (items, money) = invoice_figures(conn, &invoice)?;
-    let subject = invoice_email_subject(company, invoice.number);
-    let greeting = fill_invoice_greeting(
-        greeting,
-        &invoice,
-        &client,
-        &recipients,
-        company,
-        money.balance,
-    );
-    let body = append_sign_off(
-        render_email_text(
-            &invoice,
-            &items,
-            &money,
+    let Composed { subject, body, .. } = invoice_email(
+        &template,
+        &InvoiceEmail {
+            invoice: &invoice,
+            items: &items,
+            money: &money,
             payment_instructions,
-            &subject,
-            PREVIEW_LINK_PLACEHOLDER,
-            greeting.as_deref(),
-        ),
-        sign_off.as_deref(),
+            company,
+            client_name: &client.name,
+            recipient_name: recipients.to_name.as_deref(),
+            page_url: PREVIEW_LINK_PLACEHOLDER,
+            greeting,
+            sign_off: sign_off.as_deref(),
+        },
     );
     Ok(EmailPreview {
         emails: vec![PreviewEmail {
+            label: None,
             role: PreviewRole::Client,
             to: recipients.to,
             cc: recipients.cc,
@@ -353,6 +328,7 @@ fn run<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
     let recipients = require_recipients(conn, &client).map_err(|e| (Precheck, e))?;
     ensure_payable(&invoice).map_err(|e| (Precheck, e))?;
     let sign_off = saved_sign_off(conn).map_err(|e| (Precheck, e))?;
+    let template = SavedTemplate::load(conn, EmailKind::Invoice).map_err(|e| (Precheck, e))?;
     trace.done(Precheck, StepOutcome::Ok);
 
     // Create the Stripe link once; reuse on resend.
@@ -424,29 +400,27 @@ fn run<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
         .map_err(|e| (Publish, e))?;
     trace.done(Publish, StepOutcome::Ok);
 
-    let subject = invoice_email_subject(branding.company, invoice.number);
     // The message a client reads is plain text: the same figures the page and
     // the PDF draw, the link to the published page, the PDF attached. The page
     // HTML goes to the bucket and nowhere else.
-    let filled = fill_invoice_greeting(
-        greeting,
-        &invoice,
-        &client,
-        &recipients,
-        branding.company,
-        rendered.money.balance,
-    );
-    let body = append_sign_off(
-        render_email_text(
-            &invoice,
-            &rendered.items,
-            &rendered.money,
-            branding.payment_instructions,
-            &subject,
-            &public_url,
-            filled.as_deref(),
-        ),
-        sign_off.as_deref(),
+    let Composed {
+        subject,
+        body,
+        note,
+    } = invoice_email(
+        &template,
+        &InvoiceEmail {
+            invoice: &invoice,
+            items: &rendered.items,
+            money: &rendered.money,
+            payment_instructions: branding.payment_instructions,
+            company: branding.company,
+            client_name: &client.name,
+            recipient_name: recipients.to_name.as_deref(),
+            page_url: &public_url,
+            greeting,
+            sign_off: sign_off.as_deref(),
+        },
     );
     mailer
         .send_invoice(&recipients.to, &recipients.cc, &subject, &body, &pdf)
@@ -465,7 +439,7 @@ fn run<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
         payment_link_url: pay_url,
         status,
         steps: std::mem::take(&mut trace.steps),
-        warnings: logo_warning.into_iter().collect(),
+        warnings: logo_warning.into_iter().chain(note).collect(),
     })
 }
 
@@ -1525,6 +1499,90 @@ mod tests {
             steps(&again)
         );
         assert_eq!(*gw.create_calls.borrow(), 1);
+    }
+
+    #[test]
+    fn a_bad_saved_template_stops_the_send_before_stripe_r2_or_mail() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        crate::db::set_metadata(
+            &conn,
+            &EmailKind::Invoice.metadata_key(crate::invoicing::email_templates::Part::Body),
+            "Here is your invoice.",
+        )
+        .unwrap();
+        let gw = FakeGw {
+            create_calls: RefCell::new(0),
+        };
+        let mail = FakeMail::default();
+
+        let failure = send_invoice_traced(
+            &conn,
+            id,
+            "2026-08-04",
+            &brand("billing@example.test"),
+            None,
+            &gw,
+            &ForbiddenPub,
+            &mail,
+        )
+        .unwrap_err();
+
+        assert_eq!(failure.step, SendStep::Precheck);
+        assert_eq!(failure.completed, vec![SendStep::Load]);
+        assert!(!failure.email_sent);
+        assert!(
+            failure.source.to_string().contains("${payLink}"),
+            "{}",
+            failure.source
+        );
+        assert_eq!(*gw.create_calls.borrow(), 0, "no payment link was made");
+        assert_eq!(*mail.sent.borrow(), 0);
+        assert_eq!(get_invoice(&conn, id).unwrap().status, "draft");
+    }
+
+    #[test]
+    fn a_send_says_when_the_saved_subject_filled_to_nothing() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        conn.execute("UPDATE invoices SET due_date = NULL WHERE id = ?1", [id])
+            .unwrap();
+        crate::db::set_metadata(
+            &conn,
+            &EmailKind::Invoice.metadata_key(crate::invoicing::email_templates::Part::Subject),
+            "${dueDate}",
+        )
+        .unwrap();
+        let gw = FakeGw {
+            create_calls: RefCell::new(0),
+        };
+        let mail = FakeMail::default();
+        let outcome = send_invoice_traced(
+            &conn,
+            id,
+            "2026-08-04",
+            &brand("billing@example.test"),
+            None,
+            &gw,
+            &FakePub,
+            &mail,
+        )
+        .expect("sends");
+        let number = get_invoice(&conn, id).unwrap().number;
+        assert!(
+            mail.subject.borrow().contains(&number.to_string()),
+            "the built-in subject went: {}",
+            mail.subject.borrow()
+        );
+        assert!(
+            outcome
+                .warnings
+                .contains(&crate::invoicing::email_templates::subject_fallback_note(
+                    EmailKind::Invoice
+                )),
+            "{:?}",
+            outcome.warnings
+        );
     }
 
     #[test]

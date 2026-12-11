@@ -2,7 +2,7 @@ use clap::{CommandFactory, Parser};
 
 use nigel::cli::{
     self, AccountsCommands, BrowseCommands, CategoriesCommands, Cli, ClientCommands, Commands,
-    DocumentCommands, ImportsCommands, InvoiceCommands, InvoiceRemindCommands,
+    DocumentCommands, EmailCommands, ImportsCommands, InvoiceCommands, InvoiceRemindCommands,
     InvoiceScheduleCommands, InvoiceTemplateCommands, PasswordCommand, ReportCommands,
     RulesCommands, SyncCommands, UserCommands,
 };
@@ -648,6 +648,19 @@ fn dispatch(command: Commands) -> error::Result<()> {
         Commands::Backup { output } => cli::backup::run(output),
         Commands::Restore { path } => cli::restore::run(&path),
         Commands::Serve { port, no_open } => cli::serve::run(port, no_open),
+        Commands::Email { command } => match command {
+            EmailCommands::List => cli::email::list(),
+            EmailCommands::Show { email } => cli::email::show(&email),
+            EmailCommands::Set {
+                email,
+                subject,
+                body,
+                body_file,
+            } => cli::email::set(&email, subject, body, body_file),
+            EmailCommands::Reset { email } => cli::email::reset(&email),
+            EmailCommands::Preview { email } => cli::email::preview(&email),
+            EmailCommands::Test { email } => cli::email::test(&email),
+        },
         Commands::User { command } => match command {
             UserCommands::Add {
                 email,

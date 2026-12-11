@@ -1503,6 +1503,8 @@ export interface EmailGreetingOption {
 
 /** One email a send would deliver, as the email-preview routes render it. */
 export interface EmailPreviewMessage {
+  /** What sets this message apart when its role does not, such as a reminder's stage. */
+  label?: string;
   role: 'client' | 'signer' | 'collaborator' | 'cc';
   /** `Name <email>` or a bare address. */
   to: string;
@@ -1524,6 +1526,50 @@ export interface EmailPreview {
   emails: EmailPreviewMessage[];
   /** Every stand-in for a link that only exists after the send. */
   linkPlaceholders: string[];
+}
+
+/** One placeholder an email template may name. */
+export interface EmailTemplatePlaceholder {
+  name: string;
+  description: string;
+  /** The body must name it: the link the email exists to deliver. */
+  required: boolean;
+  /** The subject may name it too. */
+  inSubject: boolean;
+}
+
+/**
+ * `GET /api/settings/emails` — one email a client receives, with the template
+ * in effect and the built-in wording it started from.
+ */
+export interface EmailTemplate {
+  key: string;
+  label: string;
+  description: string;
+  /** Either part differs from the built-in wording. */
+  edited: boolean;
+  subject: string;
+  body: string;
+  defaultSubject: string;
+  defaultBody: string;
+  placeholders: EmailTemplatePlaceholder[];
+  /**
+   * Why the saved template cannot be used and what that holds back; the
+   * subject and body are then the saved text, to fix or reset.
+   */
+  problem?: string;
+}
+
+/** The subject and body of a template as edited. */
+export interface EmailTemplateDraft {
+  subject: string;
+  body: string;
+}
+
+/** `POST /api/settings/emails/{key}/test` — the test as sent, and to whom. */
+export interface EmailTemplateTestResult {
+  sentTo: string;
+  email: EmailPreviewMessage;
 }
 
 /** The document preview's request: the draft greeting and the recipients as they stand. */

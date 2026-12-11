@@ -164,6 +164,12 @@ nigel document decline 3 --note "Going another way"  # Record a decline (--note 
 nigel document sync                               # Pull online responses and record them (cron; never prompts)
 nigel document countersign 3 --name "Sam Example" # Record your countersignature on an accepted document (--date), then publish its signing record and email the signed copy
 nigel document signing-record 3                   # Regenerate an executed document's signing record and republish it; non-zero exit if R2 is set and the upload failed
+nigel email list                                  # Every client email: Default, Edited, or Needs attention with why
+nigel email show reminder                         # Its subject, body and placeholders
+nigel email set reminder --body-file reminder.txt # Save a template (--subject, --body, or - for stdin)
+nigel email preview reminder                      # Filled from a sample client; sends nothing
+nigel email test reminder                         # Email that sample, marked [Test], to notify_email alone
+nigel email reset reminder                        # Back to the built-in wording
 nigel reconcile "BofA Checking" --month 2025-03 --balance 12345.67
 nigel serve                                       # Web UI + JSON API on 127.0.0.1:5731 (opens a browser)
 nigel serve --port 8080                           # Bind a different port (0 = ephemeral)

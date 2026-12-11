@@ -12,8 +12,8 @@ use rusqlite::Connection;
 use super::lifecycle::republish_with_links;
 use super::model::{RecipientRole, SignatureRole};
 use super::render::{
-    attachment_name, relative_executed_copy_href, relative_signing_record_href,
-    render_signed_email_text, signed_by_line, signed_subject, Attached, ExecutedLinks,
+    attachment_name, relative_executed_copy_href, relative_signing_record_href, signed_by_line,
+    Attached, ExecutedLinks,
 };
 use super::signing_record::{
     executed_copy_rel, executed_copy_warning, generate_signing_record, plain_text,
@@ -22,9 +22,10 @@ use super::signing_record::{
 };
 use super::store::{
     get_document, latest_sent_version, page_recipients, read_version_pdf, signatures,
-    version_client_name,
 };
 use crate::error::{NigelError, Result};
+use crate::invoicing::client_emails::{signed_email, Composed, SignedEmail};
+use crate::invoicing::email_templates::{load_or_built_in, EmailKind};
 use crate::invoicing::gateway::{
     Attachment, DocumentPublisher, Mailer, OutgoingMail, ResponseSource, Unavailable,
 };
@@ -293,7 +294,7 @@ fn email_signed_copies<P: DocumentPublisher, M: Mailer>(
             .ok_or_else(|| NigelError::Other(format!("Document #{id} has no sent version.")))?;
         let pdf = read_version_pdf(data_dir, &version)?;
         let frozen = page_recipients(conn, version.id)?;
-        let client = plain_text(&version_client_name(&document, &version)?);
+        let client = plain_text(&version.client_name.clone().unwrap_or_default());
         let signed_by = signatures(conn, version.id)?
             .iter()
             .map(|s| {
@@ -306,9 +307,9 @@ fn email_signed_copies<P: DocumentPublisher, M: Mailer>(
                 )
             })
             .collect::<Vec<_>>();
-        Ok((document, version, pdf, frozen, signed_by))
+        Ok((document, version, pdf, frozen, signed_by, client))
     };
-    let (document, version, pdf, frozen, signed_by) = match load() {
+    let (document, version, pdf, frozen, signed_by, client) = match load() {
         Ok(loaded) => loaded,
         Err(e) => {
             warnings.push(format!(
@@ -330,6 +331,7 @@ fn email_signed_copies<P: DocumentPublisher, M: Mailer>(
         Ok(sign_off) => (sign_off, None),
         Err(e) => (None, Some(e)),
     };
+    let (template, template_error) = load_or_built_in(conn, EmailKind::Signed);
     let pdf_name = attachment_name(&document.title, version.number);
     let executed = record.and_then(|r| r.executed.as_ref().ok());
     let attachments_for = |role: RecipientRole| {
@@ -371,25 +373,34 @@ fn email_signed_copies<P: DocumentPublisher, M: Mailer>(
         ));
         return;
     }
-    let subject = signed_subject(company, &document.title);
+    let attached = match (executed, record) {
+        (Some(_), _) => Attached::ExecutedCopy,
+        (None, Some(_)) => Attached::SignedAndRecord,
+        (None, None) => Attached::SignedOnly,
+    };
     let mut missed = Vec::new();
+    let mut subject_note = None;
     for r in &frozen {
         let url = publisher.map(|p| document_page_url(p.public_base(), &document.token, &r.token));
-        let text = crate::invoicing::greeting::append_sign_off(
-            render_signed_email_text(
-                &r.name,
-                &document.title,
-                version.number,
-                &signed_by,
-                url.as_deref(),
-                match (executed, record) {
-                    (Some(_), _) => Attached::ExecutedCopy,
-                    (None, Some(_)) => Attached::SignedAndRecord,
-                    (None, None) => Attached::SignedOnly,
-                },
-            ),
-            sign_off.as_deref(),
+        let Composed {
+            subject,
+            body: text,
+            note,
+        } = signed_email(
+            &template,
+            &SignedEmail {
+                name: &r.name,
+                company,
+                client_name: &client,
+                title: &document.title,
+                version: version.number,
+                signed_by: &signed_by,
+                url: url.as_deref(),
+                attached,
+                sign_off: sign_off.as_deref(),
+            },
         );
+        subject_note = subject_note.or(note);
         let to = format_address(Some(&r.name), &r.email);
         let sent = mailer.send(&OutgoingMail {
             to: &to,
@@ -410,6 +421,12 @@ fn email_signed_copies<P: DocumentPublisher, M: Mailer>(
             "Warning: the signed copies were emailed without the email sign-off ({e})."
         ));
     }
+    if let Some(e) = template_error.filter(|_| missed.len() < frozen.len()) {
+        warnings.push(format!(
+            "Warning: the signed copies were emailed in the built-in wording ({e})."
+        ));
+    }
+    warnings.extend(subject_note.filter(|_| missed.len() < frozen.len()));
     if !missed.is_empty() {
         warnings.push(format!(
             "Warning: emailed the signed copy to {} of {} recipients; not sent to {}. Send them the signed PDF and the signing record yourself.",

@@ -732,6 +732,10 @@ pub struct Generated {
     /// Why an autosend schedule's invoice is still a draft, or `None`. Never
     /// silently empty on a schedule that asked to send.
     pub not_sent: Option<String>,
+    /// What a send went ahead despite, such as a saved subject that came out
+    /// empty and gave way to the built-in one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// A schedule whose walk stopped, and where.
@@ -750,7 +754,49 @@ pub struct ScheduleFailure {
 pub struct ScheduleRunReport {
     pub generated: Vec<Generated>,
     pub failures: Vec<ScheduleFailure>,
+    /// Why the saved invoice email template cannot be used, when it cannot
+    /// and an autosend was left a draft because of it.
+    pub template_problem: Option<String>,
 }
+
+impl ScheduleRunReport {
+    /// The email that tells the operator which autosends the saved invoice
+    /// template held back, or `None` when it held none back.
+    pub fn held_back_alert(&self) -> Option<crate::invoicing::email_templates::OperatorAlert> {
+        let problem = self.template_problem.as_deref()?;
+        let items: Vec<String> = self
+            .generated
+            .iter()
+            .filter(|g| g.not_sent.as_deref() == Some(TEMPLATE_HELD_BACK))
+            .map(|g| {
+                format!(
+                    "#{} for {}, {} ({})",
+                    g.number,
+                    g.client_name,
+                    crate::invoicing::document::money(g.total, &g.currency),
+                    g.period
+                )
+            })
+            .collect();
+        if items.is_empty() {
+            return None;
+        }
+        Some(
+            crate::invoicing::email_templates::OperatorAlert::template_blocked(
+                crate::invoicing::email_templates::EmailKind::Invoice,
+                "scheduled invoice(s)",
+                &items,
+                problem,
+                "Each was left a draft; send it from Invoices once the template is fixed.",
+            ),
+        )
+    }
+}
+
+/// Why an autosend was left a draft when the saved invoice template cannot be
+/// used.
+pub const TEMPLATE_HELD_BACK: &str =
+    "the saved invoice email template cannot be used; fix it in Settings \u{2192} Emails";
 
 impl ScheduleRunReport {
     /// Anything a scheduled job must see in the exit status: a schedule that
@@ -845,8 +891,21 @@ pub fn run_due_schedules<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
             None,
         )
     });
+    // A saved invoice template that fails its check would refuse every send;
+    // each autosend is left a draft instead, and the report carries why.
+    let template_problem = crate::invoicing::email_templates::SavedTemplate::load(
+        conn,
+        crate::invoicing::email_templates::EmailKind::Invoice,
+    )
+    .err()
+    .map(|e| e.to_string());
     for generated in &mut report.generated {
         if !autosend_for(conn, generated.schedule_id)? {
+            continue;
+        }
+        if let (Some(problem), Some(_)) = (&template_problem, senders) {
+            generated.not_sent = Some(TEMPLATE_HELD_BACK.to_string());
+            report.template_problem = Some(problem.clone());
             continue;
         }
         let greeting = match &greeting {
@@ -868,7 +927,10 @@ pub fn run_due_schedules<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
                 senders.publisher,
                 senders.mailer,
             ) {
-                Ok(_) => generated.sent = true,
+                Ok(outcome) => {
+                    generated.sent = true;
+                    generated.warnings = outcome.warnings;
+                }
                 Err(e) => generated.not_sent = Some(e.to_string()),
             },
         }
@@ -957,6 +1019,7 @@ fn describe(
         currency: invoice.currency,
         sent: false,
         not_sent: None,
+        warnings: Vec::new(),
     })
 }
 
@@ -2134,9 +2197,13 @@ mod autosend_tests {
     struct Post {
         to: RefCell<Vec<String>>,
         bodies: RefCell<Vec<String>>,
+        fail: bool,
     }
     impl Mailer for Post {
         fn send(&self, mail: &OutgoingMail<'_>) -> Result<()> {
+            if self.fail {
+                return Err(crate::error::NigelError::Other("mailbox full".into()));
+            }
             self.to.borrow_mut().push(mail.to.to_string());
             self.bodies.borrow_mut().push(mail.text.to_string());
             Ok(())
@@ -2245,6 +2312,156 @@ mod autosend_tests {
                 .unwrap()
                 .status,
             "draft"
+        );
+    }
+
+    #[test]
+    fn a_bad_saved_invoice_template_drafts_the_autosend_and_tells_the_operator() {
+        let (_d, conn) = test_conn();
+        autosend_schedule(&conn);
+        crate::db::set_metadata(
+            &conn,
+            &crate::invoicing::email_templates::EmailKind::Invoice
+                .metadata_key(crate::invoicing::email_templates::Part::Body),
+            "Here is your invoice.",
+        )
+        .unwrap();
+        let branding = crate::invoicing::render_html::Branding {
+            company: "Initech",
+            ..crate::invoicing::render_html::Branding::with_template(DEFAULT_TEMPLATE)
+        };
+        let post = Post::default();
+        let senders = Senders {
+            branding: &branding,
+            gateway: &Gateway,
+            publisher: &Publisher,
+            mailer: &post,
+        };
+
+        let report = run_due_schedules(&conn, "2026-01-15", Some(&senders)).unwrap();
+        let [generated] = report.generated.as_slice() else {
+            panic!("one invoice generated: {report:?}");
+        };
+        assert!(!generated.sent);
+        assert_eq!(generated.not_sent.as_deref(), Some(TEMPLATE_HELD_BACK));
+        assert!(report.has_failures());
+        assert!(post.bodies.borrow().is_empty(), "no client was emailed");
+        assert_eq!(
+            crate::invoicing::invoices::get_invoice(&conn, generated.invoice_id)
+                .unwrap()
+                .status,
+            "draft"
+        );
+        assert!(report
+            .template_problem
+            .as_deref()
+            .unwrap()
+            .contains("${payLink}"));
+
+        let alert = report.held_back_alert().expect("the operator is told");
+        assert!(
+            alert.subject.contains("1 scheduled invoice(s) not sent"),
+            "{}",
+            alert.subject
+        );
+        assert!(
+            alert
+                .text
+                .contains(&format!("#{} for Globex", generated.number)),
+            "{}",
+            alert.text
+        );
+        assert!(alert.text.contains("left a draft"), "{}", alert.text);
+        let operator = Post::default();
+        let mail_on = |day: &str| {
+            crate::notices::send_alert(
+                &conn,
+                &crate::notices::Outlet::Mail {
+                    to: "owner@initech.example",
+                    mailer: &operator,
+                },
+                &alert,
+                day,
+            )
+        };
+        assert_eq!(
+            mail_on("2026-12-01"),
+            crate::notices::AlertOutcome::Sent("owner@initech.example".into())
+        );
+        assert_eq!(*operator.to.borrow(), ["owner@initech.example"]);
+        assert_eq!(
+            mail_on("2026-12-01"),
+            crate::notices::AlertOutcome::AlreadySent
+        );
+        assert_eq!(operator.to.borrow().len(), 1, "one alert a day");
+        assert_eq!(
+            crate::notices::send_alert(
+                &conn,
+                &crate::notices::Outlet::<Post>::Off,
+                &alert,
+                "2026-12-02"
+            ),
+            crate::notices::AlertOutcome::NoRecipient
+        );
+        let failed = Post {
+            fail: true,
+            ..Post::default()
+        };
+        assert!(matches!(
+            crate::notices::send_alert(
+                &conn,
+                &crate::notices::Outlet::Mail {
+                    to: "owner@initech.example",
+                    mailer: &failed,
+                },
+                &alert,
+                "2026-12-02",
+            ),
+            crate::notices::AlertOutcome::Failed(_)
+        ));
+        assert_eq!(
+            mail_on("2026-12-02"),
+            crate::notices::AlertOutcome::Sent("owner@initech.example".into()),
+            "a day with no alert sent yet sends one, after a failure too"
+        );
+    }
+
+    #[test]
+    fn a_scheduled_send_keeps_what_it_went_ahead_despite() {
+        let (_d, conn) = test_conn();
+        autosend_schedule(&conn);
+        crate::db::set_metadata(
+            &conn,
+            &crate::invoicing::email_templates::EmailKind::Invoice
+                .metadata_key(crate::invoicing::email_templates::Part::Subject),
+            "${dueDate}",
+        )
+        .unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER no_due AFTER INSERT ON invoices BEGIN
+               UPDATE invoices SET due_date = NULL WHERE id = NEW.id;
+             END;",
+        )
+        .unwrap();
+        let branding = crate::invoicing::render_html::Branding {
+            company: "Initech",
+            ..crate::invoicing::render_html::Branding::with_template(DEFAULT_TEMPLATE)
+        };
+        let post = Post::default();
+        let senders = Senders {
+            branding: &branding,
+            gateway: &Gateway,
+            publisher: &Publisher,
+            mailer: &post,
+        };
+
+        let report = run_due_schedules(&conn, "2026-01-15", Some(&senders)).unwrap();
+        let sent = report.generated.iter().find(|g| g.sent).expect("one sent");
+        assert_eq!(
+            sent.warnings,
+            [crate::invoicing::email_templates::subject_fallback_note(
+                crate::invoicing::email_templates::EmailKind::Invoice
+            )]
         );
     }
 

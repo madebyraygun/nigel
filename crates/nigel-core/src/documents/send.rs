@@ -13,20 +13,20 @@ use super::record::{
     validate_recipient_set, Displaced,
 };
 use super::render::{
-    attachment_name, email_subject, relative_pdf_href, render_document_email_text,
-    render_document_pages, Copied, PageContext, PageRecipient, PageState,
+    attachment_name, relative_pdf_href, render_document_pages, Copied, PageContext, PageRecipient,
+    PageState,
 };
 use super::store::{get_document, latest_version, read_version_pdf};
 use super::wire::{manifest_for, Manifest, ManifestState};
 use crate::db::get_metadata;
 use crate::error::{NigelError, Result};
+use crate::invoicing::client_emails::{document_email, Composed, DocumentTemplates};
 use crate::invoicing::clients::{get_client, list_contacts};
 use crate::invoicing::gateway::{
     Attachment, DocumentPublisher, Mailer, OutgoingMail, ResponseSource,
 };
 use crate::invoicing::greeting::{
-    append_sign_off, saved_sign_off, EmailPreview, PreviewEmail, PreviewRole,
-    PREVIEW_LINK_PLACEHOLDER,
+    saved_sign_off, EmailPreview, PreviewEmail, PreviewRole, PREVIEW_LINK_PLACEHOLDER,
 };
 use crate::invoicing::logo::{fingerprint, COMPANY_LOGO_KEY, PUBLISHED_LOGO_KEY};
 use crate::invoicing::mailgun::{ensure_message_fits, format_address};
@@ -277,6 +277,7 @@ pub fn preview_document_email(
     )?;
     let client = get_client(conn, document.client_id)?;
     let sign_off = saved_sign_off(conn)?;
+    let templates = DocumentTemplates::load(conn)?;
 
     let set: Vec<NewRecipient> = recipients.iter().map(trimmed).collect();
     validate_recipient_set(&set)?;
@@ -306,7 +307,16 @@ pub fn preview_document_email(
                 role: r.role,
                 name: &r.name,
             };
+            let Composed { subject, body, .. } = document_email(
+                &templates,
+                &page_ctx,
+                &recipient,
+                PREVIEW_LINK_PLACEHOLDER,
+                greeting,
+                sign_off.as_deref(),
+            );
             PreviewEmail {
+                label: None,
                 role: match r.role {
                     RecipientRole::Signer => PreviewRole::Signer,
                     RecipientRole::Collaborator => PreviewRole::Collaborator,
@@ -314,16 +324,8 @@ pub fn preview_document_email(
                 },
                 to: format_address(Some(&r.name), &r.email),
                 cc: Vec::new(),
-                subject: email_subject(company, &document.title, r.role),
-                body: append_sign_off(
-                    render_document_email_text(
-                        &page_ctx,
-                        &recipient,
-                        PREVIEW_LINK_PLACEHOLDER,
-                        greeting,
-                    ),
-                    sign_off.as_deref(),
-                ),
+                subject,
+                body,
                 attachments: vec![filename.clone()],
             }
         })
@@ -562,6 +564,7 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
     .map_err(load)?;
     let client = get_client(conn, document.client_id).map_err(load)?;
     let sign_off = saved_sign_off(conn).map_err(load)?;
+    let templates = DocumentTemplates::load(conn).map_err(load)?;
     trace.done(Step::Load);
 
     let set: Vec<(NewRecipient, String)> = recipients
@@ -653,22 +656,31 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
             name: &r.name,
         };
         let to = format_address(Some(&r.name), &r.email);
-        let subject = email_subject(ctx.company, &document.title, r.role);
-        let text = append_sign_off(
-            render_document_email_text(&page_ctx, &recipient, url, ctx.greeting),
+        let Composed {
+            subject,
+            body: text,
+            note,
+        } = document_email(
+            &templates,
+            &page_ctx,
+            &recipient,
+            url,
+            ctx.greeting,
             sign_off.as_deref(),
         );
-        mailer.send(&OutgoingMail {
-            to: &to,
-            cc: &[],
-            subject: &subject,
-            text: &text,
-            attachments: &[Attachment {
-                filename: &filename,
-                content_type: "application/pdf",
-                bytes: &pdf,
-            }],
-        })
+        mailer
+            .send(&OutgoingMail {
+                to: &to,
+                cc: &[],
+                subject: &subject,
+                text: &text,
+                attachments: &[Attachment {
+                    filename: &filename,
+                    content_type: "application/pdf",
+                    bytes: &pdf,
+                }],
+            })
+            .map(|()| note)
     };
     // The people who respond are emailed before the send is recorded, and a
     // failure rolls it back. CCs follow the record, so the signer's send never
@@ -677,8 +689,10 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
         .iter()
         .zip(&links)
         .partition(|(r, _)| r.role == RecipientRole::Cc);
+    let mut notes: Vec<String> = Vec::new();
     for (r, link) in responding {
-        send_one(r, &link.url).map_err(|e| (Step::Email, e))?;
+        let note = send_one(r, &link.url).map_err(|e| (Step::Email, e))?;
+        notes.extend(note);
         trace.emailed.push(r.email.clone());
     }
     trace.done(Step::Email);
@@ -697,15 +711,20 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
 
     let mut warnings = Vec::new();
     for (r, link) in copied {
-        if let Err(e) = send_one(r, &link.url) {
-            warnings.push(format!(
+        match send_one(r, &link.url) {
+            Ok(note) => notes.extend(note),
+            Err(e) => {
+                warnings.push(format!(
                 "Warning: the document is sent, but {} could not be emailed their copy ({e}). Send them their link yourself: {}",
                 format_address(Some(&r.name), &r.email),
                 link.url
             ));
+            }
         }
     }
     trace.done(Step::Cc);
+    notes.dedup();
+    warnings.extend(notes);
 
     warnings.extend(supersede_earlier_versions(
         conn,

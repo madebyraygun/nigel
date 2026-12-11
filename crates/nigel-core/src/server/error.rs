@@ -420,6 +420,15 @@ impl From<NigelError> for ApiError {
                         serde_json::json!({ "placeholder": name })
                     }
                     GreetingProblem::UnclosedPlaceholder => serde_json::json!({ "unclosed": true }),
+                    GreetingProblem::Empty => serde_json::json!({ "empty": true }),
+                    GreetingProblem::LineBreak => serde_json::json!({ "lineBreak": true }),
+                    GreetingProblem::MissingPlaceholder(name) => {
+                        serde_json::json!({ "required": name })
+                    }
+                    GreetingProblem::TemplateTooLong(max) => serde_json::json!({ "maxChars": max }),
+                    GreetingProblem::ControlCharacter => {
+                        serde_json::json!({ "controlCharacter": true })
+                    }
                 };
                 if let Some(field) = refusal.field {
                     details["field"] = field.into();

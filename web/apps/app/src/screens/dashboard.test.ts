@@ -102,6 +102,24 @@ describe('dashboard screen', () => {
     expect(client.calls.filter((c) => c.startsWith('getCashflow')).length).toBe(1);
   });
 
+  it('warns when a client email is held back by a saved template that cannot be used', async () => {
+    const client = populated();
+    client.emailTemplates = client.emailTemplates.map((t) =>
+      t.key === 'reminder' ? { ...t, problem: 'The body must include ${payLink}.' } : t,
+    );
+    const { el } = await mount(client);
+    const bar = shadow(el).querySelector('[data-emails-notice]');
+    expect(bar?.getAttribute('message')).toContain('Payment reminder');
+    expect(bar?.getAttribute('message')).toContain('Settings → Emails');
+    bar!.dispatchEvent(new CustomEvent('nc-notice-action', { bubbles: true, composed: true }));
+    expect(window.location.hash).toBe('#/settings?section=emails');
+  });
+
+  it('says nothing about emails when every template can be used', async () => {
+    const { el } = await mount();
+    expect(shadow(el).querySelector('[data-emails-notice]')).toBeNull();
+  });
+
   it('shows year-to-date income, expenses and net', async () => {
     const { el } = await mount();
     const cells = strip(el)?.cells ?? [];

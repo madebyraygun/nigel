@@ -91,16 +91,60 @@ describe('settings screen', () => {
     expect(index?.groups.map((g) => g.label)).toEqual(['This book', 'This device']);
     expect(index?.groups.flatMap((g) => g.items.map((i) => i.id))).toEqual([
       'letterhead',
+      'emails',
       'security',
       'bank-sync',
       'location',
       'appearance',
       'updates',
     ]);
-    for (const id of ['letterhead', 'security', 'bank-sync', 'location', 'appearance', 'updates']) {
+    for (const id of ['letterhead', 'emails', 'security', 'bank-sync', 'location', 'appearance', 'updates']) {
       expect(section(el, id), id).toBeTruthy();
     }
     expect(index?.active).toBe('letterhead');
+  });
+
+  it('opens at the section a deep link names', async () => {
+    const client = new FakeApiClient();
+    initializeAppStore(client, { reload: () => {} });
+    const el = document.createElement('nigel-settings-screen');
+    el.client = client;
+    el.section = 'emails';
+    document.body.appendChild(el);
+    await el.updateComplete;
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('wc-settings-index')?.active).toBe('emails');
+  });
+
+  it('shows the emails read-only to anyone but an admin', async () => {
+    const client = new FakeApiClient();
+    client.meResponse = { mode: 'shared', user: null, role: 'read_only' };
+    const { el } = await mount(client);
+    await getAppStore().session.loadPrincipal();
+    await el.updateComplete;
+    const emails = el.shadowRoot!.querySelector('nigel-settings-emails')!;
+    expect(emails.readonly).toBe(true);
+  });
+
+  it('lets an admin edit the emails', async () => {
+    const { el } = await mount();
+    expect(el.shadowRoot!.querySelector('nigel-settings-emails')!.readonly).toBe(false);
+  });
+
+  it('links Letterhead and Emails to each other', async () => {
+    const { el } = await mount();
+    const emails = section(el, 'emails');
+    const letterhead = section(el, 'letterhead');
+    expect(emails?.querySelector('nigel-settings-emails')).toBeTruthy();
+    const toLetterhead = emails?.querySelector('a[href="#letterhead"]') as HTMLElement;
+    const toEmails = letterhead?.querySelector('a[href="#emails"]') as HTMLElement;
+    expect(toLetterhead && toEmails).toBeTruthy();
+    const scroll = vi.fn();
+    if (emails) emails.scrollIntoView = scroll;
+    toEmails.click();
+    await el.updateComplete;
+    expect(scroll).toHaveBeenCalled();
+    expect(el.shadowRoot?.querySelector('wc-settings-index')?.active).toBe('emails');
   });
 
   it('scrolls to a section picked from the index and marks it', async () => {

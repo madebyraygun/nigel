@@ -155,6 +155,99 @@ impl NoticeReport {
     }
 }
 
+/// What became of an alert: an email to the operator sent at once rather than
+/// queued, about client emails a run could not send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AlertOutcome {
+    /// Sent to this address.
+    Sent(String),
+    /// No `notify_email` is set, so there was nobody to tell.
+    NoRecipient,
+    /// It could not be sent, and why.
+    Failed(String),
+    /// One about this email already went out on this day.
+    AlreadySent,
+}
+
+impl AlertOutcome {
+    /// The `notice:` sentence a run prints for it.
+    pub fn line(&self) -> String {
+        match self {
+            AlertOutcome::Sent(to) => format!("emailed {to} about it"),
+            AlertOutcome::NoRecipient => {
+                "set notify_email to be emailed about this when a scheduled run hits it".into()
+            }
+            AlertOutcome::Failed(why) => format!("could not email you about it: {why}"),
+            AlertOutcome::AlreadySent => {
+                "you were already emailed about it today, so not again".into()
+            }
+        }
+    }
+}
+
+/// The `metadata` key holding the day the last alert about `kind` was sent.
+fn alert_sent_key(kind: crate::invoicing::email_templates::EmailKind) -> String {
+    format!("operator_alert_sent.{}", kind.key())
+}
+
+/// Send `alert` through `outlet`, at most once a day for its email: a run
+/// on `today` after one has already been emailed sends nothing. Only a send
+/// that went out is remembered, so a failed one is tried again on the next
+/// run. Never fails the run that calls it.
+pub fn send_alert<M: Mailer>(
+    conn: &Connection,
+    outlet: &Outlet<'_, M>,
+    alert: &crate::invoicing::email_templates::OperatorAlert,
+    today: &str,
+) -> AlertOutcome {
+    let key = alert_sent_key(alert.kind);
+    if crate::db::get_metadata(conn, &key).as_deref() == Some(today) {
+        return AlertOutcome::AlreadySent;
+    }
+    let outcome = match outlet {
+        Outlet::Off => AlertOutcome::NoRecipient,
+        Outlet::Unavailable(why) => AlertOutcome::Failed(why.clone()),
+        Outlet::Mail { to, mailer } => match mailer.send(&OutgoingMail {
+            to,
+            cc: &[],
+            subject: &one_line(&alert.subject),
+            text: &alert.text,
+            attachments: &[],
+        }) {
+            Ok(()) => AlertOutcome::Sent((*to).to_string()),
+            Err(e) => AlertOutcome::Failed(e.to_string()),
+        },
+    };
+    if let AlertOutcome::Sent(to) = &outcome {
+        if let Err(e) = crate::db::set_metadata(conn, &key, today) {
+            return AlertOutcome::Failed(format!(
+                "sent to {to}, but could not record it, so the next run may send it again: {e}"
+            ));
+        }
+    }
+    outcome
+}
+
+/// [`send_alert`] with the settings in effect, the way [`deliver_configured`]
+/// reads them.
+pub fn alert_configured(
+    conn: &Connection,
+    alert: &crate::invoicing::email_templates::OperatorAlert,
+    today: &str,
+) -> AlertOutcome {
+    use crate::settings::{invoicing_config_from, notice_config_from, try_load_settings};
+    match try_load_settings() {
+        Ok(s) => crate::invoicing::wiring::alert_operator(
+            conn,
+            &notice_config_from(&s),
+            &invoicing_config_from(&s),
+            alert,
+            today,
+        ),
+        Err(e) => AlertOutcome::Failed(e.to_string()),
+    }
+}
+
 /// A claim older than this belongs to a run that died mid-send and may be
 /// taken over.
 const STALE_CLAIM: &str = "-10 minutes";

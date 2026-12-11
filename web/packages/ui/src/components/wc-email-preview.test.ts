@@ -74,6 +74,19 @@ describe('wc-email-preview', () => {
     expect(blocks[1].querySelector('[data-to]')?.textContent).toContain('Collaborator');
   });
 
+  it('names a message by its label when the role is the same, such as a reminder stage', async () => {
+    const el = await mount({
+      emails: [
+        { ...EMAIL, label: '3 days before the due date' },
+        { ...EMAIL, label: '3 days overdue' },
+      ],
+    });
+    const labels = [...el.shadowRoot!.querySelectorAll('[data-label]')].map((l) => l.textContent);
+    expect(labels).toEqual(['· 3 days before the due date', '· 3 days overdue']);
+    const bodies = el.shadowRoot!.querySelectorAll('[data-body]');
+    expect(bodies[1].getAttribute('aria-label')).toContain('3 days overdue');
+  });
+
   it('keeps the last preview on screen while a refresh runs', async () => {
     const el = await mount({ emails: [EMAIL], loading: true });
     const root = el.shadowRoot!;
