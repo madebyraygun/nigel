@@ -112,7 +112,7 @@ export class WcManagerDialog extends LitElement {
   private resizeObserver: ResizeObserver | null = null;
 
   protected firstUpdated(): void {
-    if (this.open) this.shown = true;
+    if (this.open) void this.updateComplete.then(() => (this.shown = this.open));
   }
 
   protected updated(): void {
@@ -127,29 +127,36 @@ export class WcManagerDialog extends LitElement {
     this.body = null;
   }
 
-  /** The body part lives in wa-dialog's shadow root, which renders after ours. */
+  /**
+   * The body part lives in wa-dialog's shadow root, which renders after ours.
+   * Nothing here measures during an update: a ResizeObserver reports once when
+   * it starts watching and again on every resize, and the scroll listener
+   * covers the rest, so `overflowing` is only ever set from outside one.
+   */
   private watchBody(): void {
     const dialog = this.renderRoot.querySelector('wa-dialog');
     const body = dialog?.shadowRoot?.querySelector<HTMLElement>('[part~="body"]') ?? null;
-    if (!body || body === this.body) {
-      this.measure();
-      return;
-    }
+    if (!body || body === this.body) return;
     this.body?.removeEventListener('scroll', this.measure);
-    this.resizeObserver?.disconnect();
     this.body = body;
     body.addEventListener('scroll', this.measure, { passive: true });
-    if (typeof ResizeObserver !== 'undefined') {
-      this.resizeObserver = new ResizeObserver(this.measure);
-      this.resizeObserver.observe(body);
-      for (const child of this.children) this.resizeObserver.observe(child);
-    }
-    this.measure();
+    this.observe();
   }
+
+  /** The body and what is slotted into it, which changes when a form replaces a spinner. */
+  private observe = (): void => {
+    this.resizeObserver?.disconnect();
+    if (!this.body || typeof ResizeObserver === 'undefined') return;
+    this.resizeObserver = new ResizeObserver(this.measure);
+    this.resizeObserver.observe(this.body);
+    const slot = this.renderRoot.querySelector<HTMLSlotElement>('slot:not([name])');
+    for (const child of slot?.assignedElements() ?? []) this.resizeObserver.observe(child);
+  };
 
   private measure = (): void => {
     const body = this.body;
-    this.overflowing = body !== null && body.scrollHeight > body.clientHeight + 1;
+    const overflowing = body !== null && body.scrollHeight > body.clientHeight + 1;
+    if (overflowing !== this.overflowing) this.overflowing = overflowing;
   };
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
@@ -177,6 +184,7 @@ export class WcManagerDialog extends LitElement {
   private handleAfterShow = (event: Event) => {
     if (event.target !== event.currentTarget) return;
     this.watchBody();
+    this.measure();
   };
 
   private handleAfterHide = (event: Event) => {
@@ -196,7 +204,7 @@ export class WcManagerDialog extends LitElement {
         ${this.error
           ? html`<p class="error" role="alert">${this.error}</p>`
           : nothing}
-        <slot></slot>
+        <slot @slotchange=${this.observe}></slot>
         <div slot="footer" class="footer">
           <wa-button
             data-cancel

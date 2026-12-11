@@ -78,8 +78,7 @@ describe('wc-manager-dialog', () => {
     };
 
     size(899, 779);
-    el.requestUpdate();
-    await el.updateComplete;
+    body!.dispatchEvent(new Event('scroll'));
     await el.updateComplete;
     expect(el.hasAttribute('overflowing')).toBe(true);
 
@@ -87,6 +86,43 @@ describe('wc-manager-dialog', () => {
     body!.dispatchEvent(new Event('scroll'));
     await el.updateComplete;
     expect(el.hasAttribute('overflowing')).toBe(false);
+  });
+
+  it('watches what is slotted in, so a form that replaces a spinner is measured', async () => {
+    const watched: Element[] = [];
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element): void {
+        watched.push(target);
+        this.callback([], this as unknown as ResizeObserver);
+      }
+      unobserve(): void {}
+      disconnect(): void {
+        watched.length = 0;
+      }
+    } as unknown as typeof ResizeObserver;
+    try {
+      const el = document.createElement('wc-manager-dialog');
+      Object.assign(el, { heading: 'Edit client', open: true });
+      const spinner = document.createElement('wa-spinner');
+      el.appendChild(spinner);
+      document.body.appendChild(el);
+      await el.updateComplete;
+      const dialog = el.shadowRoot?.querySelector('wa-dialog');
+      await (dialog as unknown as { updateComplete: Promise<unknown> }).updateComplete;
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(watched).toContain(spinner);
+
+      const form = document.createElement('form');
+      spinner.replaceWith(form);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(watched).toContain(form);
+      expect(watched).not.toContain(spinner);
+    } finally {
+      globalThis.ResizeObserver = original;
+    }
   });
 
   it('is 720px wide only when asked', async () => {

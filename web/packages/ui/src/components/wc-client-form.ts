@@ -99,11 +99,12 @@ type RowAction = 'billing' | 'up' | 'down' | 'remove';
  * then the billing address and notes side by side.
  *
  * Each contact is one row: a To or Cc tag, its name, title and email in
- * inputs that read as text until touched, and a menu that sends invoices to
- * the row, moves it or removes it. The menu holds what used to be a radio,
- * two arrows and a Remove button, and as a `wa-dropdown` it is reached from
- * the keyboard — the reason the row is reordered with buttons rather than a
- * drag, which `wc-line-items` records too.
+ * inputs that read as text until touched, and a ••• menu that sends invoices
+ * to the row, moves it up or down, or removes it. The menu is a `wa-dropdown`,
+ * so every one of those is reachable from the keyboard; a drag handle would
+ * have no keyboard equivalent, which is `wc-line-items`' reasoning too. Focus
+ * follows the contact a menu item acted on, and after a removal it lands on
+ * the nearest row left, or on Add contact once there is none.
  *
  * The email carries inline helper text because `client_missing_email` is the
  * send failure most likely to be hit and the cheapest one to prevent: an
@@ -137,7 +138,7 @@ export class WcClientForm extends LitElement {
       .hint {
         margin: var(--wa-space-2xs) 0 0;
         color: var(--wa-color-muted);
-        font-size: var(--wa-font-size-xs);
+        font-size: var(--wa-font-size-xs, 12px);
         line-height: 17px;
       }
 
@@ -179,7 +180,7 @@ export class WcClientForm extends LitElement {
         resize: vertical;
       }
 
-      /* Billing address and notes side by side, stacked once the dialog is
+      /* Billing address and notes side by side, stacked once the form is
          narrower than 560px. */
       .pair {
         display: grid;
@@ -223,7 +224,7 @@ export class WcClientForm extends LitElement {
         border-radius: 7px 7px 0 0;
         background: var(--wa-color-surface-alt);
         color: var(--wa-color-muted);
-        font-size: var(--wa-font-size-xs);
+        font-size: var(--wa-font-size-xs, 12px);
       }
 
       .row.head .cells span {
@@ -274,7 +275,7 @@ export class WcClientForm extends LitElement {
         background: transparent;
         color: var(--wa-color-text);
         font: inherit;
-        font-size: max(var(--wa-font-size-s), var(--nc-font-size-field-floor));
+        font-size: max(var(--wa-font-size-base), var(--nc-font-size-field-floor));
         text-overflow: ellipsis;
       }
 
@@ -314,14 +315,39 @@ export class WcClientForm extends LitElement {
         grid-column: 2;
         margin: 0;
         padding: 3px 0 0 calc((100% - 8px) * 17 / 30 + 8px);
-        font-size: var(--wa-font-size-xs);
+        font-size: var(--wa-font-size-xs, 12px);
       }
-
 
       .add {
         margin-top: var(--wa-space-xs);
       }
 
+      /* A value too long for its column shows in full on hover. Not a title
+         attribute: that would read the value a second time after the field
+         announces it. The empty alt text keeps the copy out of the
+         accessibility tree. */
+      .field {
+        position: relative;
+        min-width: 0;
+      }
+
+      .field[data-truncated]:hover:not(:focus-within)::after {
+        content: attr(data-full) / '';
+        position: absolute;
+        top: calc(100% + 2px);
+        left: 0;
+        z-index: 1;
+        width: max-content;
+        max-width: 280px;
+        padding: 3px 8px;
+        border-radius: 6px;
+        background: var(--wa-color-text);
+        color: var(--wa-form-control-background-color);
+        font-size: var(--wa-font-size-xs, 12px);
+        line-height: 17px;
+        overflow-wrap: anywhere;
+        pointer-events: none;
+      }
     `,
   ];
 
@@ -334,18 +360,31 @@ export class WcClientForm extends LitElement {
   @property({ type: Boolean })
   disabled = false;
 
-  /** The row Add contact asked for, whose Name takes focus once it renders. */
-  private focusRow: number | null = null;
+  /**
+   * Where focus goes once the change a row action emitted has rendered: a
+   * row's Name, a row's ••• button, or Add contact. Applied after
+   * `wa-dropdown` has handed focus back to its own trigger, which belongs to
+   * the row position rather than the contact, or is gone with a removed row.
+   */
+  private pendingFocus: string | null = null;
 
   protected updated(): void {
-    if (this.focusRow === null) return;
-    const field = this.renderRoot.querySelector<HTMLInputElement>(
-      `[data-contact-name][data-row="${this.focusRow}"]`,
-    );
-    if (!field) return;
-    this.focusRow = null;
-    field.focus();
+    if (this.pendingFocus === null) return;
+    const target = this.renderRoot.querySelector<HTMLElement>(this.pendingFocus);
+    if (!target) return;
+    this.pendingFocus = null;
+    target.focus();
   }
+
+  private focusName(row: number): string {
+    return `[data-contact-name][data-row="${row}"]`;
+  }
+
+  /** Lets the hover copy of a value show only when the field cuts it off. */
+  private markTruncated = (event: Event): void => {
+    const input = event.currentTarget as HTMLInputElement;
+    input.parentElement?.toggleAttribute('data-truncated', input.scrollWidth > input.clientWidth);
+  };
 
   private emit(next: Partial<ClientFormValue>): void {
     this.dispatchEvent(
@@ -375,7 +414,7 @@ export class WcClientForm extends LitElement {
   }
 
   private addContact = (): void => {
-    this.focusRow = this.value.contacts.length;
+    this.pendingFocus = this.focusName(this.value.contacts.length);
     this.emit({ contacts: [...this.value.contacts, { ...EMPTY_CONTACT }] });
   };
 
@@ -386,6 +425,10 @@ export class WcClientForm extends LitElement {
       index < this.value.billingIndex
         ? this.value.billingIndex - 1
         : Math.min(this.value.billingIndex, Math.max(contacts.length - 1, 0));
+    this.pendingFocus =
+      contacts.length === 0
+        ? '[data-add-contact]'
+        : this.focusName(Math.min(index, contacts.length - 1));
     this.emit({ contacts, billingIndex });
   }
 
@@ -397,6 +440,7 @@ export class WcClientForm extends LitElement {
     let billingIndex = this.value.billingIndex;
     if (billingIndex === index) billingIndex = target;
     else if (billingIndex === target) billingIndex = index;
+    this.pendingFocus = `[data-row-actions="${target}"]`;
     this.emit({ contacts, billingIndex });
   }
 
@@ -459,51 +503,64 @@ export class WcClientForm extends LitElement {
     const n = index + 1;
     const who = contact.name.trim() || contact.email.trim() || `contact ${n}`;
     const label = (what: string) => `${what} for contact ${n}`;
+    const tagId = `contact-tag-${index}`;
+    const errorId = `contact-error-${index}`;
     return html`
       <div class="row ${index % 2 === 1 ? 'alt' : ''}" data-contact=${index}>
-        <span class="tag ${billing ? 'to' : ''}" data-tag>${billing ? 'To' : 'Cc'}</span>
+        <span class="tag ${billing ? 'to' : ''}" id=${tagId} data-tag
+          >${billing ? 'To' : 'Cc'}</span
+        >
         <div class="cells">
-          <input
-            class="cell name"
-            data-contact-name
-            data-row=${index}
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="Name"
-            aria-label=${label('Name')}
-            title=${contact.name || nothing}
-            .value=${contact.name}
-            ?disabled=${this.disabled}
-            @input=${this.handleContactField(index, 'name')}
-          />
-          <input
-            class="cell title"
-            data-contact-title
-            data-row=${index}
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="Title"
-            aria-label=${label('Title')}
-            title=${contact.title || nothing}
-            .value=${contact.title}
-            ?disabled=${this.disabled}
-            @input=${this.handleContactField(index, 'title')}
-          />
-          <input
-            class="cell email"
-            data-contact-email
-            data-row=${index}
-            type="email"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="Email"
-            aria-label=${label('Email')}
-            aria-invalid=${error ? 'true' : nothing}
-            title=${contact.email || nothing}
-            .value=${contact.email}
-            ?disabled=${this.disabled}
-            @input=${this.handleContactField(index, 'email')}
-          />
+          <span class="field" data-full=${contact.name || nothing}>
+            <input
+              class="cell name"
+              data-contact-name
+              data-row=${index}
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Name"
+              aria-label=${label('Name')}
+              aria-describedby=${tagId}
+              .value=${contact.name}
+              ?disabled=${this.disabled}
+              @input=${this.handleContactField(index, 'name')}
+              @pointerenter=${this.markTruncated}
+            />
+          </span>
+          <span class="field" data-full=${contact.title || nothing}>
+            <input
+              class="cell title"
+              data-contact-title
+              data-row=${index}
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Title"
+              aria-label=${label('Title')}
+              aria-describedby=${tagId}
+              .value=${contact.title}
+              ?disabled=${this.disabled}
+              @input=${this.handleContactField(index, 'title')}
+              @pointerenter=${this.markTruncated}
+            />
+          </span>
+          <span class="field" data-full=${contact.email || nothing}>
+            <input
+              class="cell email"
+              data-contact-email
+              data-row=${index}
+              type="email"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Email"
+              aria-label=${label('Email')}
+              aria-describedby=${error ? `${tagId} ${errorId}` : tagId}
+              aria-invalid=${error ? 'true' : nothing}
+              .value=${contact.email}
+              ?disabled=${this.disabled}
+              @input=${this.handleContactField(index, 'email')}
+              @pointerenter=${this.markTruncated}
+            />
+          </span>
         </div>
         <wa-dropdown
           placement="bottom-end"
@@ -523,7 +580,7 @@ export class WcClientForm extends LitElement {
         </wa-dropdown>
         ${
           error
-            ? html`<p class="error" role="alert" data-contact-error=${index}>${error}</p>`
+            ? html`<p class="error" role="alert" id=${errorId} data-contact-error=${index}>${error}</p>`
             : nothing
         }
       </div>

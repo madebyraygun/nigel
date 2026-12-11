@@ -215,6 +215,62 @@ describe('nigel-clients-screen', () => {
       expect(body.email).toBeUndefined();
     });
 
+    /** Acme with a second, copied contact. */
+    function withDana(): FakeApiClient {
+      const fake = client();
+      fake.clientContacts[1] = [
+        { id: 100, clientId: 1, email: 'ap@acme.test', name: null, title: null, isBilling: true, position: 0 },
+        { id: 101, clientId: 1, email: 'dana@acme.test', name: 'Dana', title: null, isBilling: false, position: 1 },
+      ];
+      return fake;
+    }
+
+    function rowMenu(el: NigelClientsScreen, index: number): HTMLElement & { open: boolean } {
+      const menu = form(el).shadowRoot?.querySelector<HTMLElement & { open: boolean }>(
+        `[data-row-menu="${index}"]`,
+      );
+      if (!menu) throw new Error(`no menu on row ${index}`);
+      return menu;
+    }
+
+    it('patches the new To once it is chosen from a row menu', async () => {
+      const { el, fake } = await mount(withDana());
+      await rowAction(el, 'edit', 1);
+
+      const menu = rowMenu(el, 1);
+      const item = menu.querySelector('wa-dropdown-item[value="billing"]');
+      menu.dispatchEvent(new CustomEvent('wa-select', { detail: { item } }));
+      await settle(el);
+      await save(el);
+
+      const call = fake.calls.find((c) => c.startsWith('updateClient:1:'));
+      expect(call).toBeDefined();
+      const body = JSON.parse(call!.slice('updateClient:1:'.length));
+      expect(body.contacts).toEqual([
+        { email: 'ap@acme.test', name: null, title: null, isBilling: false },
+        { email: 'dana@acme.test', name: 'Dana', title: null, isBilling: true },
+      ]);
+    });
+
+    it('closes only the row menu on Escape, never the dialog under it', async () => {
+      const { el } = await mount(withDana());
+      await rowAction(el, 'edit', 1);
+      let cancelled = 0;
+      el.addEventListener('nc-manager-cancel', () => (cancelled += 1));
+
+      const menu = rowMenu(el, 0);
+      menu.open = true;
+      await settle(el);
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }),
+      );
+      await settle(el);
+
+      expect(menu.open).toBe(false);
+      expect(cancelled).toBe(0);
+      expect(dialog(el)).not.toBeNull();
+    });
+
     it('closes rather than patching when the contact list did not move', async () => {
       const { el, fake } = await mount();
       await rowAction(el, 'edit', 1);

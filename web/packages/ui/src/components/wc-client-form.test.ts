@@ -257,6 +257,105 @@ describe('wc-client-form', () => {
     expect(el.shadowRoot?.activeElement).toBe(name);
   });
 
+  /** Feed every emitted value back in, as the Clients screen does. */
+  function controlled(el: WcClientForm): void {
+    el.addEventListener('nc-client-form-change', (event) => {
+      el.value = (event as CustomEvent<NcClientFormChangeDetail>).detail.value;
+    });
+  }
+
+  const three: ClientFormValue = {
+    ...two,
+    contacts: [...two.contacts, { email: 'sam@acme.test', name: 'Sam', title: '' }],
+  };
+
+  it('moves focus to the next row once a row is removed', async () => {
+    const el = await mount({ value: three });
+    controlled(el);
+    choose(el, 1, 'remove');
+    await el.updateComplete;
+    expect(el.shadowRoot?.activeElement).toBe(
+      el.shadowRoot?.querySelector('[data-contact-name][data-row="1"]'),
+    );
+    expect((el.shadowRoot?.activeElement as HTMLInputElement).value).toBe('Sam');
+  });
+
+  it('moves focus to the row above once the last row is removed', async () => {
+    const el = await mount({ value: three });
+    controlled(el);
+    choose(el, 2, 'remove');
+    await el.updateComplete;
+    expect((el.shadowRoot?.activeElement as HTMLInputElement).value).toBe('Dana');
+  });
+
+  it('moves focus to Add contact once the only row is removed', async () => {
+    const el = await mount({ value: filled });
+    controlled(el);
+    choose(el, 0, 'remove');
+    await el.updateComplete;
+    expect(el.shadowRoot?.activeElement).toBe(button(el, '[data-add-contact]'));
+  });
+
+  it('keeps focus on the contact that moved, not on the row it left', async () => {
+    const el = await mount({ value: three });
+    controlled(el);
+    choose(el, 0, 'down');
+    await el.updateComplete;
+    expect(el.shadowRoot?.activeElement).toBe(button(el, '[data-row-actions]', 1));
+    expect(el.value.contacts[1].name).toBe('Ada Payne');
+
+    choose(el, 1, 'up');
+    await el.updateComplete;
+    expect(el.shadowRoot?.activeElement).toBe(button(el, '[data-row-actions]', 0));
+    expect(el.value.contacts[0].name).toBe('Ada Payne');
+  });
+
+  it('describes every field of a row by its To or Cc tag', async () => {
+    const el = await mount({ value: two });
+    for (const [index, tag] of [
+      [0, 'To'],
+      [1, 'Cc'],
+    ] as const) {
+      for (const input of el.shadowRoot?.querySelectorAll(`[data-contact="${index}"] input`) ??
+        []) {
+        const ids = input.getAttribute('aria-describedby')?.split(' ') ?? [];
+        expect(el.shadowRoot?.getElementById(ids[0])?.textContent?.trim()).toBe(tag);
+      }
+    }
+  });
+
+  it('describes a refused Email by its error, and reads no value twice', async () => {
+    const el = await mount({
+      value: two,
+      errors: { contacts: { 1: 'This address is already on the list' } },
+    });
+    const email = el.shadowRoot?.querySelectorAll('[data-contact-email]')[1];
+    const ids = email?.getAttribute('aria-describedby')?.split(' ') ?? [];
+    expect(ids.map((id) => el.shadowRoot?.getElementById(id)?.textContent?.trim())).toEqual([
+      'Cc',
+      'This address is already on the list',
+    ]);
+    // A title would be announced after the value it repeats.
+    expect(el.shadowRoot?.querySelectorAll('[data-contact] input[title]')).toHaveLength(0);
+  });
+
+  it('offers the full value on hover only when the field cuts it off', async () => {
+    const el = await mount({ value: filled });
+    const input = el.shadowRoot!.querySelector<HTMLInputElement>('[data-contact-email]')!;
+    const field = input.parentElement!;
+    expect(field.dataset.full).toBe('ap@acme.test');
+    const widths = (scroll: number, client: number) => {
+      Object.defineProperty(input, 'scrollWidth', { configurable: true, value: scroll });
+      Object.defineProperty(input, 'clientWidth', { configurable: true, value: client });
+    };
+    widths(240, 120);
+    input.dispatchEvent(new Event('pointerenter'));
+    expect(field.hasAttribute('data-truncated')).toBe(true);
+    widths(80, 120);
+    input.dispatchEvent(new Event('pointerenter'));
+    expect(field.hasAttribute('data-truncated')).toBe(false);
+  });
+
   it('explains To and Cc once there are two contacts', async () => {
     const one = await mount({ value: filled });
     expect(one.shadowRoot?.querySelector('[data-to-hint]')).toBeNull();
