@@ -8,7 +8,7 @@ const one: ClientFormValue = {
   name: 'Acme Co',
   contacts: [{ email: 'ap@acme.test', name: 'Ada Payne', title: 'AP Manager' }],
   billingIndex: 0,
-  billingAddress: '1 Main St, Springfield',
+  billingAddress: '1 Main St\nSuite 200\nSpringfield',
   notes: 'Net 30, PO required',
 };
 

@@ -763,6 +763,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_multi_line_billing_address_keeps_its_line_breaks() {
+        let (_dir, db_path) = seeded_db();
+        let (app, token) = app_for(&db_path);
+        let address = "9 Cubicle Way\nSuite 200\nSpringfield, ST 00000";
+
+        let (status, edited) = patch_json(
+            &app,
+            "/api/clients/1",
+            &token,
+            &serde_json::json!({ "billingAddress": address }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{edited}");
+        assert_eq!(edited["billingAddress"], address);
+
+        let reloaded = ok_json(&app, "/api/clients/1", &token).await;
+        assert_eq!(reloaded["billingAddress"], address, "{reloaded}");
+    }
+
+    #[tokio::test]
     async fn a_duplicate_client_name_is_a_409_with_the_name() {
         let (_dir, db_path) = seeded_db();
         let (app, token) = app_for(&db_path);

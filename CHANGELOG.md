@@ -11,6 +11,7 @@
 
 ### Fixed
 - **The web app fits a phone after sign-in** — on an iPhone, tapping a sign-in field zoomed the page because field text was under 16px, and the zoom carried over to the dashboard, cutting off its heading and the review button and hiding the menu button above the screen. On a touch screen every text field now sets at least 16px, so iOS no longer zooms; pinch-zoom still works. Desktop sizes are unchanged
+- **A billing address keeps its line breaks in the web app** — the client form's billing address is now a multi-line field, so a two-line address shows on two lines and an edit no longer saves it run together on one
 
 ## [1.2.0] - 2026-12-10
 
