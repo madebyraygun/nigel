@@ -361,12 +361,6 @@ pub fn build_test_mailer(cfg: &InvoicingConfig, company: &str) -> Result<Mailgun
     .map(|(mailer, _)| mailer)
 }
 
-/// Send the pending operator notices with the configured mailer, or discharge
-/// them when no recipient is set.
-///
-/// A recipient with no way to reach it (Mailgun unconfigured, or an address
-/// that cannot go in a header) is a failure per pending notice, which stays
-/// queued: the operator asked for these emails and is told why none arrived.
 /// The operator's address checked and a mailer to reach it, or why not;
 /// `None` when no address is set.
 fn operator_mailer(
@@ -378,25 +372,33 @@ fn operator_mailer(
     Some((to.to_string(), checked_operator_mailer(conn, to, cfg)))
 }
 
-/// Send `alert` to the operator now, with the notices' recipient and mailer.
+/// Send `alert` to the operator, at most once a day for its email, with the
+/// notices' recipient and mailer.
 pub fn alert_operator(
     conn: &Connection,
     notice: &NoticeConfig,
     cfg: &InvoicingConfig,
     alert: &crate::invoicing::email_templates::OperatorAlert,
+    today: &str,
 ) -> crate::notices::AlertOutcome {
+    use crate::notices::send_alert;
     match operator_mailer(conn, notice, cfg) {
-        None => crate::notices::send_alert(&Outlet::<MailgunClient>::Off, alert),
-        Some((to, Ok(mailer))) => crate::notices::send_alert(
+        None => send_alert(conn, &Outlet::<MailgunClient>::Off, alert, today),
+        Some((to, Ok(mailer))) => send_alert(
+            conn,
             &Outlet::Mail {
                 to: &to,
                 mailer: &mailer,
             },
             alert,
+            today,
         ),
-        Some((_, Err(e))) => {
-            crate::notices::send_alert(&Outlet::<MailgunClient>::Unavailable(e.to_string()), alert)
-        }
+        Some((_, Err(e))) => send_alert(
+            conn,
+            &Outlet::<MailgunClient>::Unavailable(e.to_string()),
+            alert,
+            today,
+        ),
     }
 }
 
@@ -429,6 +431,12 @@ fn checked_operator_mailer(
         .map(|(mailer, _)| mailer)
 }
 
+/// Send the pending operator notices with the configured mailer, or discharge
+/// them when no recipient is set.
+///
+/// A recipient with no way to reach it (Mailgun unconfigured, or an address
+/// that cannot go in a header) is a failure per pending notice, which stays
+/// queued: the operator asked for these emails and is told why none arrived.
 pub fn deliver_notices(
     conn: &Connection,
     notice: &NoticeConfig,

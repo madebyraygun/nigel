@@ -35,6 +35,7 @@ pub const BODY_MAX_CHARS: usize = 10_000;
 /// The longest label a paragraph of placeholders may open with and still be
 /// left out when they are all empty, such as `Notes:` or `Pay now:`.
 const LABEL_MAX_CHARS: usize = 40;
+const LABEL_WORDS_MAX: usize = 3;
 
 /// One email a client receives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -427,22 +428,29 @@ fn empty_placeholder_line(line: &str, values: &TemplateValues) -> bool {
 }
 
 /// Whether a paragraph has nothing to say: its placeholders all come out
-/// empty and its own words are none, or one short label ending in a colon.
+/// empty and it has no words of its own, or only a [`label`] that opens it
+/// with every placeholder after.
 fn empty_paragraph(text: &str, values: &TemplateValues) -> bool {
     if !only_empty_placeholders(text, values) {
         return false;
     }
-    let words = own_words(text);
-    let lines: Vec<&str> = words
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    match lines.as_slice() {
-        [] => true,
-        [label] => label.ends_with(':') && label.chars().count() <= LABEL_MAX_CHARS,
-        _ => false,
-    }
+    let tokens = placeholder_tokens(text);
+    let first = tokens.first().map_or(text.len(), |(start, _, _)| *start);
+    let before = text[..first].trim();
+    own_words(&text[first..]).trim().is_empty() && (before.is_empty() || label(before))
+}
+
+/// A short label such as `Notes:` or `Payment instructions:` — one line of
+/// at most `LABEL_WORDS_MAX` words ending in an ASCII colon, with no other
+/// colon in it.
+fn label(text: &str) -> bool {
+    let Some(words) = text.strip_suffix(':') else {
+        return false;
+    };
+    !text.contains('\n')
+        && !words.contains(':')
+        && text.chars().count() <= LABEL_MAX_CHARS
+        && words.split_whitespace().count() <= LABEL_WORDS_MAX
 }
 
 /// One line filled. Where a placeholder came out empty, the space it leaves
@@ -784,6 +792,8 @@ pub fn subject_fallback_note(kind: EmailKind) -> String {
 /// An email to the operator about client emails that a run left unsent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorAlert {
+    /// The email whose template held the run back; one alert a day each.
+    pub kind: EmailKind,
     pub subject: String,
     pub text: String,
 }
@@ -803,13 +813,14 @@ impl OperatorAlert {
         let key = kind.key();
         let list: String = items.iter().map(|item| format!("  - {item}\n")).collect();
         Self {
+            kind,
             subject: format!(
                 "Nigel: {} {what} not sent; the {} email needs fixing",
                 items.len(),
                 label.to_lowercase()
             ),
             text: format!(
-                "Nigel did not send {} {what}, because the saved \u{201c}{label}\u{201d} email template cannot be used.\n\n{list}\nWhy: {problem}\n\nFix it in Settings \u{2192} Emails, or with `nigel email show {key}` and `nigel email set {key}`. {then}\n",
+                "Nigel did not send {} {what}, because the saved \u{201c}{label}\u{201d} email template cannot be used.\n\n{list}\nWhy: {problem}\n\nFix it in Settings \u{2192} Emails, or with `nigel email show {key}`, then `nigel email set {key}` or `nigel email reset {key}`. {then}\n",
                 items.len()
             ),
         }

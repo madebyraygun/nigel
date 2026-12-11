@@ -732,6 +732,10 @@ pub struct Generated {
     /// Why an autosend schedule's invoice is still a draft, or `None`. Never
     /// silently empty on a schedule that asked to send.
     pub not_sent: Option<String>,
+    /// What a send went ahead despite, such as a saved subject that came out
+    /// empty and gave way to the built-in one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// A schedule whose walk stopped, and where.
@@ -923,7 +927,10 @@ pub fn run_due_schedules<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
                 senders.publisher,
                 senders.mailer,
             ) {
-                Ok(_) => generated.sent = true,
+                Ok(outcome) => {
+                    generated.sent = true;
+                    generated.warnings = outcome.warnings;
+                }
                 Err(e) => generated.not_sent = Some(e.to_string()),
             },
         }
@@ -1012,6 +1019,7 @@ fn describe(
         currency: invoice.currency,
         sent: false,
         not_sent: None,
+        warnings: Vec::new(),
     })
 }
 
@@ -2189,9 +2197,13 @@ mod autosend_tests {
     struct Post {
         to: RefCell<Vec<String>>,
         bodies: RefCell<Vec<String>>,
+        fail: bool,
     }
     impl Mailer for Post {
         fn send(&self, mail: &OutgoingMail<'_>) -> Result<()> {
+            if self.fail {
+                return Err(crate::error::NigelError::Other("mailbox full".into()));
+            }
             self.to.borrow_mut().push(mail.to.to_string());
             self.bodies.borrow_mut().push(mail.text.to_string());
             Ok(())
@@ -2361,21 +2373,95 @@ mod autosend_tests {
         );
         assert!(alert.text.contains("left a draft"), "{}", alert.text);
         let operator = Post::default();
-        let outcome = crate::notices::send_alert(
-            &crate::notices::Outlet::Mail {
-                to: "owner@initech.example",
-                mailer: &operator,
-            },
-            &alert,
-        );
+        let mail_on = |day: &str| {
+            crate::notices::send_alert(
+                &conn,
+                &crate::notices::Outlet::Mail {
+                    to: "owner@initech.example",
+                    mailer: &operator,
+                },
+                &alert,
+                day,
+            )
+        };
         assert_eq!(
-            outcome,
+            mail_on("2026-12-01"),
             crate::notices::AlertOutcome::Sent("owner@initech.example".into())
         );
         assert_eq!(*operator.to.borrow(), ["owner@initech.example"]);
         assert_eq!(
-            crate::notices::send_alert(&crate::notices::Outlet::<Post>::Off, &alert),
+            mail_on("2026-12-01"),
+            crate::notices::AlertOutcome::AlreadySent
+        );
+        assert_eq!(operator.to.borrow().len(), 1, "one alert a day");
+        assert_eq!(
+            crate::notices::send_alert(
+                &conn,
+                &crate::notices::Outlet::<Post>::Off,
+                &alert,
+                "2026-12-02"
+            ),
             crate::notices::AlertOutcome::NoRecipient
+        );
+        let failed = Post {
+            fail: true,
+            ..Post::default()
+        };
+        assert!(matches!(
+            crate::notices::send_alert(
+                &conn,
+                &crate::notices::Outlet::Mail {
+                    to: "owner@initech.example",
+                    mailer: &failed,
+                },
+                &alert,
+                "2026-12-02",
+            ),
+            crate::notices::AlertOutcome::Failed(_)
+        ));
+        assert_eq!(
+            mail_on("2026-12-02"),
+            crate::notices::AlertOutcome::Sent("owner@initech.example".into()),
+            "a day with no alert sent yet sends one, after a failure too"
+        );
+    }
+
+    #[test]
+    fn a_scheduled_send_keeps_what_it_went_ahead_despite() {
+        let (_d, conn) = test_conn();
+        autosend_schedule(&conn);
+        crate::db::set_metadata(
+            &conn,
+            &crate::invoicing::email_templates::EmailKind::Invoice
+                .metadata_key(crate::invoicing::email_templates::Part::Subject),
+            "${dueDate}",
+        )
+        .unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER no_due AFTER INSERT ON invoices BEGIN
+               UPDATE invoices SET due_date = NULL WHERE id = NEW.id;
+             END;",
+        )
+        .unwrap();
+        let branding = crate::invoicing::render_html::Branding {
+            company: "Initech",
+            ..crate::invoicing::render_html::Branding::with_template(DEFAULT_TEMPLATE)
+        };
+        let post = Post::default();
+        let senders = Senders {
+            branding: &branding,
+            gateway: &Gateway,
+            publisher: &Publisher,
+            mailer: &post,
+        };
+
+        let report = run_due_schedules(&conn, "2026-01-15", Some(&senders)).unwrap();
+        let sent = report.generated.iter().find(|g| g.sent).expect("one sent");
+        assert_eq!(
+            sent.warnings,
+            [crate::invoicing::email_templates::subject_fallback_note(
+                crate::invoicing::email_templates::EmailKind::Invoice
+            )]
         );
     }
 

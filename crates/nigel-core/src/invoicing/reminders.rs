@@ -1726,17 +1726,34 @@ mod tests {
         );
         assert!(alert.text.contains("${payLink}"), "{}", alert.text);
         let operator = FakeMail::default();
-        assert_eq!(
+        let alert_on = |day: &str| {
             crate::notices::send_alert(
+                &conn,
                 &crate::notices::Outlet::Mail {
                     to: "owner@initech.example",
                     mailer: &operator,
                 },
                 &alert,
-            ),
+                day,
+            )
+        };
+        assert_eq!(
+            alert_on("2026-08-15"),
             crate::notices::AlertOutcome::Sent("owner@initech.example".into())
         );
         assert_eq!(operator.sent.borrow()[0].0, "owner@initech.example");
+        assert_eq!(
+            alert_on("2026-08-15"),
+            crate::notices::AlertOutcome::AlreadySent,
+            "an hourly timer or a rerun the same day does not repeat it"
+        );
+        assert_eq!(operator.sent.borrow().len(), 1);
+        assert_eq!(
+            alert_on("2026-08-16"),
+            crate::notices::AlertOutcome::Sent("owner@initech.example".into()),
+            "the next day it is sent again while the template is still broken"
+        );
+        assert_eq!(operator.sent.borrow().len(), 2);
 
         crate::invoicing::email_templates::reset(&conn, EmailKind::Reminder).unwrap();
         let report = run(&conn, "2026-08-16", &default_policy(), &mail);

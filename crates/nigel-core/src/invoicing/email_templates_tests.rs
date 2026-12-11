@@ -332,6 +332,64 @@ fn a_paragraph_of_a_short_label_and_empty_placeholders_is_left_out() {
 }
 
 #[test]
+fn a_sentence_ending_in_a_colon_is_the_operators_wording_not_a_label() {
+    let bare = TemplateValues::from_greeting(
+        &GreetingValues {
+            client_name: "Cedar Systems".into(),
+            ..GreetingValues::default()
+        },
+        None,
+        None,
+    )
+    .with("terms", "")
+    .with("paymentInstructions", "");
+    let cases = [
+        (
+            "${greeting}\nHere is a summary of your invoice:",
+            "Here is a summary of your invoice:",
+        ),
+        (
+            "Late fees apply after 30 days:\n${terms}",
+            "Late fees apply after 30 days:",
+        ),
+        (
+            "IMPORTANT: our bank details changed:\n${paymentInstructions}",
+            "IMPORTANT: our bank details changed:",
+        ),
+        ("Notes\u{FF1A}\n${terms}", "Notes\u{FF1A}"),
+        ("Notes\n${terms}", "Notes"),
+    ];
+    for (template, kept) in cases {
+        assert_eq!(
+            fill_body(EmailKind::Invoice, template, &bare),
+            kept,
+            "{template}"
+        );
+    }
+}
+
+#[test]
+fn a_label_counts_only_when_it_opens_the_paragraph_before_every_placeholder() {
+    let v = values().with("terms", "").with("notes", "");
+    for template in [
+        "Terms:\n${terms}",
+        "Payment terms: ${terms}",
+        "Notes: ${notes} ${terms}",
+    ] {
+        assert_eq!(
+            fill_body(EmailKind::Invoice, template, &v),
+            "",
+            "{template}"
+        );
+    }
+    assert_eq!(
+        fill_body(EmailKind::Invoice, "${notes}\nTerms:\n${terms}", &v),
+        "Terms:",
+        "a label after a placeholder is wording"
+    );
+}
+
+#[test]
 fn a_subject_that_fills_to_nothing_gives_way_to_the_built_in_one() {
     let saved = SavedTemplate {
         subject: Some("${dueDate}".into()),
@@ -413,4 +471,6 @@ fn an_operator_alert_says_what_did_not_go_why_and_where_to_fix_it() {
         .contains("Why: The body must include ${payLink}."));
     assert!(alert.text.contains("Settings \u{2192} Emails"));
     assert!(alert.text.contains("nigel email show reminder"));
+    assert!(alert.text.contains("nigel email reset reminder"));
+    assert_eq!(alert.kind, EmailKind::Reminder);
 }

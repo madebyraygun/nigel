@@ -388,7 +388,7 @@ pub fn run(today: &str) -> Result<()> {
         );
     }
     if let Some(alert) = report.held_back_alert() {
-        let outcome = nigel_core::notices::alert_configured(&conn, &alert);
+        let outcome = nigel_core::notices::alert_configured(&conn, &alert, today);
         eprintln!("notice: {}", outcome.line());
     }
     if report.has_failures() {
@@ -431,6 +431,9 @@ fn print_report(report: &ScheduleRunReport) {
             money(generated.total),
             generated.period
         );
+        for warning in &generated.warnings {
+            eprintln!("notice: #{}: {warning}", generated.number);
+        }
     }
     for failure in &report.failures {
         eprintln!(
@@ -456,6 +459,7 @@ mod tests {
             currency: "USD".into(),
             sent: not_sent.is_none(),
             not_sent: not_sent.map(str::to_string),
+            warnings: Vec::new(),
         }
     }
 

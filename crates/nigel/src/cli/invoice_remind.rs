@@ -101,7 +101,7 @@ pub fn run(today: &str, dry_run: bool, show_email: bool) -> Result<()> {
         }
         crate::cli::notify::deliver(&conn);
         if let Some(alert) = held_back_alert(&report) {
-            let outcome = nigel_core::notices::alert_configured(&conn, &alert);
+            let outcome = nigel_core::notices::alert_configured(&conn, &alert, today);
             eprintln!(
                 "notice: reminders held back by the email template; {}",
                 outcome.line()
