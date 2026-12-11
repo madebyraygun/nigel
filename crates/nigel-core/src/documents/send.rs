@@ -22,7 +22,8 @@ use crate::invoicing::gateway::{
     Attachment, DocumentPublisher, Mailer, OutgoingMail, ResponseSource,
 };
 use crate::invoicing::greeting::{
-    EmailPreview, PreviewEmail, PreviewRole, PREVIEW_LINK_PLACEHOLDER,
+    append_sign_off, saved_sign_off, EmailPreview, PreviewEmail, PreviewRole,
+    PREVIEW_LINK_PLACEHOLDER,
 };
 use crate::invoicing::logo::{fingerprint, COMPANY_LOGO_KEY, PUBLISHED_LOGO_KEY};
 use crate::invoicing::mailgun::{ensure_message_fits, format_address};
@@ -269,6 +270,7 @@ pub fn preview_document_email(
         "",
     )?;
     let client = get_client(conn, document.client_id)?;
+    let sign_off = saved_sign_off(conn)?;
 
     let set: Vec<NewRecipient> = recipients.iter().map(trimmed).collect();
     validate_recipient_set(&set)?;
@@ -307,11 +309,14 @@ pub fn preview_document_email(
                 to: format_address(Some(&r.name), &r.email),
                 cc: Vec::new(),
                 subject: email_subject(company, &document.title, r.role),
-                body: render_document_email_text(
-                    &page_ctx,
-                    &recipient,
-                    PREVIEW_LINK_PLACEHOLDER,
-                    greeting,
+                body: append_sign_off(
+                    render_document_email_text(
+                        &page_ctx,
+                        &recipient,
+                        PREVIEW_LINK_PLACEHOLDER,
+                        greeting,
+                    ),
+                    sign_off.as_deref(),
                 ),
                 attachments: vec![filename.clone()],
             }
@@ -539,6 +544,7 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
     )
     .map_err(load)?;
     let client = get_client(conn, document.client_id).map_err(load)?;
+    let sign_off = saved_sign_off(conn).map_err(load)?;
     trace.done(Step::Load);
 
     let set: Vec<(NewRecipient, String)> = recipients
@@ -628,7 +634,10 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
         };
         let to = format_address(Some(&r.name), &r.email);
         let subject = email_subject(ctx.company, &document.title, r.role);
-        let text = render_document_email_text(&page_ctx, &recipient, url, ctx.greeting);
+        let text = append_sign_off(
+            render_document_email_text(&page_ctx, &recipient, url, ctx.greeting),
+            sign_off.as_deref(),
+        );
         mailer.send(&OutgoingMail {
             to: &to,
             cc: &[],
@@ -783,6 +792,121 @@ mod tests {
         assert_eq!(
             latest_version(&conn, id).unwrap().email_greeting.as_deref(),
             Some(template)
+        );
+    }
+
+    #[test]
+    fn the_saved_sign_off_closes_every_document_email_and_its_preview() {
+        let (dir, conn) = test_conn();
+        let id = seed_document(
+            &conn,
+            dir.path(),
+            seed_client(&conn, "Harbor & Vale"),
+            "Website rebuild",
+        );
+        let bare = preview_document_email(&conn, dir.path(), id, &[sam(), pat()], "Initech", None)
+            .unwrap();
+        crate::db::set_metadata(&conn, "company_name", "Initech").unwrap();
+        crate::db::set_metadata(
+            &conn,
+            crate::invoicing::greeting::SIGN_OFF_KEY,
+            "Thanks,\n${companyName}",
+        )
+        .unwrap();
+        let signed =
+            preview_document_email(&conn, dir.path(), id, &[sam(), pat()], "Initech", None)
+                .unwrap();
+        for (bare, signed) in bare.emails.iter().zip(&signed.emails) {
+            assert!(bare
+                .body
+                .ends_with(&format!("{PREVIEW_LINK_PLACEHOLDER}\n")));
+            assert_eq!(
+                signed.body,
+                format!("{}\n\nThanks,\nInitech\n", bare.body.trim_end())
+            );
+        }
+
+        let mailer = FakeMailer::default();
+        let ctx = SendContext {
+            data_dir: dir.path(),
+            company: "Initech",
+            response_url: None,
+            today: "2026-10-05",
+            greeting: None,
+        };
+        let outcome = send_document(
+            &conn,
+            id,
+            &[pat(), sam()],
+            &ctx,
+            &FakeDocumentPublisher::default(),
+            &mailer,
+            &FakeResponseSource::default(),
+        )
+        .unwrap();
+        for ((email, mail), link) in signed
+            .emails
+            .iter()
+            .zip(mailer.sent.borrow().iter())
+            .zip(&outcome.links)
+        {
+            assert_eq!(
+                email.body.replace(PREVIEW_LINK_PLACEHOLDER, &link.url),
+                mail.text
+            );
+        }
+    }
+
+    #[test]
+    fn a_saved_sign_off_that_fails_its_check_refuses_the_send_before_anything_is_published() {
+        let (dir, conn) = test_conn();
+        let id = seed_document(
+            &conn,
+            dir.path(),
+            seed_client(&conn, "Harbor & Vale"),
+            "Website rebuild",
+        );
+        crate::db::set_metadata(
+            &conn,
+            crate::invoicing::greeting::SIGN_OFF_KEY,
+            "Thanks, ${documentTitle}",
+        )
+        .unwrap();
+        assert!(
+            preview_document_email(&conn, dir.path(), id, &[sam(), pat()], "Initech", None)
+                .is_err()
+        );
+        let mailer = FakeMailer::default();
+        let publisher = FakeDocumentPublisher::default();
+        let ctx = SendContext {
+            data_dir: dir.path(),
+            company: "Initech",
+            response_url: None,
+            today: "2026-10-05",
+            greeting: None,
+        };
+        let err = send_document(
+            &conn,
+            id,
+            &[pat(), sam()],
+            &ctx,
+            &publisher,
+            &mailer,
+            &FakeResponseSource::default(),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("The saved email sign-off: "),
+            "{err}"
+        );
+        assert!(mailer.sent.borrow().is_empty());
+        assert!(
+            publisher.objects.borrow().is_empty(),
+            "nothing was published"
+        );
+        assert_eq!(
+            get_document(&conn, id).unwrap().status,
+            DocumentStatus::Draft
         );
     }
 

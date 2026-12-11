@@ -779,9 +779,11 @@ for its own recipient:
 
 A placeholder from the table with nothing to fill it — `${dueDate}` on an
 invoice with no due date — becomes empty text. A greeting that names any other
-placeholder is refused, both when it is saved as a default and when it is sent,
-so a typo never reaches a client as literal text. The recorded greeting keeps
-its placeholders as written.
+placeholder, or opens one with `${` and never closes it (`Hi ${firstName,`),
+is refused, both when it is saved as a default and when it is sent, so a typo
+never reaches a client as literal text. The recorded greeting keeps
+its placeholders as written. Payment reminders have a greeting of their own,
+with two more placeholders — see [the reminder email](#the-email).
 
 Each kind has a default, empty until you set one: **Invoice email greeting** and
 **Document email greeting** in the web UI's Settings, stored as the
@@ -813,6 +815,35 @@ recipient's personal page — is printed as `[link created when sent]`. The web
 UI's send dialogs show the same preview from `POST
 /api/invoices/{number}/email-preview` and `POST /api/documents/{id}/email-preview`,
 which publish, charge and email nothing.
+
+### The email sign-off
+
+One sign-off closes every email a client receives from Nigel: the invoice
+email, each document email (the request to review or sign, and the signed copy
+that follows, and every email to a [CC](#ccs), including the ones saying it was
+declined or withdrawn), and every payment reminder. It is **Email sign-off** in the web
+UI's Settings → Letterhead, stored as the `email_sign_off` metadata key, with
+the greeting's limits: plain text, at most 2,000 characters, trimmed. It goes
+after the email's last line, with a blank line before it:
+
+```
+…
+The invoice is also attached as a PDF.
+
+Thanks,
+Initech
+```
+
+It belongs to the books, not to a send: there is no per-send override. Empty,
+the default, adds nothing, so every email reads exactly as it does without the
+setting. Its only placeholder is `${companyName}`, since one sign-off closes
+every email alike. Any other placeholder, or one opened with `${` and never
+closed, is refused when it is saved; a saved value that fails that check
+refuses an invoice or document send, and a reminder run, before anything goes
+out. A signed-copy email, or a CC's email that a document was declined or
+withdrawn, goes without it, since what it reports is already recorded, and a
+warning says so once an email has gone. The send previews print the
+sign-off too.
 
 ### Who the email is from
 
@@ -1664,6 +1695,7 @@ deliberate act:
 
 ```bash
 nigel invoice remind run --dry-run     # what a run would send; syncs, sends and records nothing
+nigel invoice remind run --dry-run --show-email  # the same, with each email printed in full
 nigel invoice remind enable            # show the first run, ask, and turn reminders on for these books
 nigel invoice remind disable           # and off again
 nigel invoice remind run               # send every reminder currently due
@@ -1776,7 +1808,8 @@ nothing.
 
 ### The email
 
-A reminder is four short lines of plain text and nothing else:
+With no greeting and no sign-off saved, a reminder is four short lines of plain
+text and nothing else:
 
 ```
 Subject: Reminder: invoice 1249
@@ -1800,6 +1833,46 @@ The amount is the balance the published page and the PDF show, so a partly paid
 invoice quotes what is left. There are no line items and no PDF attached: both
 are one click away on the page, and repeating them makes a reminder read as a
 second invoice. The wording is the same at every point in the cadence.
+
+**The greeting and sign-off.** **Reminder email greeting** in Settings →
+Letterhead (the `reminder_email_greeting` metadata key) opens every reminder,
+and the shared [email sign-off](#the-email-sign-off) closes it. A reminder goes
+unattended, so it always carries the saved values; empty, it reads as above.
+The greeting takes the invoice greeting's placeholders and two more:
+
+| Placeholder | Filled with |
+|---|---|
+| `${firstName}`, `${fullName}` | the billing contact's name; **the client's name when the contact has none**, so `Hi ${firstName},` never reads `Hi ,` |
+| `${clientName}`, `${companyName}` | the client's name, your company name |
+| `${invoiceNumber}`, `${amountDue}`, `${dueDate}` | as on the invoice email; `${amountDue}` is the balance the reminder quotes |
+| `${dueStatus}` | where the invoice stands, as the body says it: `due in 3 days`, `due today`, `1 day overdue`, `2 days overdue` |
+| `${daysOverdue}` | a bare number: the days since the due date, and `0` on the due date and on every reminder before it. It has no unit, so write `${dueStatus}` for words |
+
+```
+Subject: Reminder: invoice 1249
+
+Hi Cedar Systems,
+
+Invoice 1249 was due 2026-08-14 — 2 days ago.
+
+Amount outstanding: $2,400.00
+
+Pay now: https://billing.example.com/i/ab12cd34/index.html
+
+If you've already paid, please ignore this.
+
+Thanks,
+Initech
+```
+
+A saved greeting or sign-off that fails its check — one written to the books
+some other way — refuses the whole run before any email goes.
+
+**Seeing the emails.** `remind run --dry-run --show-email` prints each email
+the run would send in full after the list: recipients, subject and body, with
+the greeting and sign-off filled. The link is the invoice's real page when
+`public_base_url` is set, and `[the invoice's published page]` otherwise.
+`--show-email` needs `--dry-run`.
 
 ### Running it from cron or launchd
 

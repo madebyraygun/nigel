@@ -471,9 +471,15 @@ fn dispatch(command: Commands) -> error::Result<()> {
                 InvoiceTemplateCommands::Path => cli::invoice::template_show_path(),
             },
             InvoiceCommands::Remind { command } => match command {
-                InvoiceRemindCommands::Run { today, dry_run } => {
-                    cli::invoice_remind::run(today.as_deref().unwrap_or(&cli::today()), dry_run)
-                }
+                InvoiceRemindCommands::Run {
+                    today,
+                    dry_run,
+                    show_email,
+                } => cli::invoice_remind::run(
+                    today.as_deref().unwrap_or(&cli::today()),
+                    dry_run,
+                    show_email,
+                ),
                 InvoiceRemindCommands::On { number } => {
                     cli::invoice_remind::set_for_invoice(number, true)
                 }

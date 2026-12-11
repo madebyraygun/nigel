@@ -129,6 +129,7 @@ nigel invoice schedule end 1 --forgive            # Write those periods off, the
 nigel invoice schedule run                        # Generate everything due (cron/launchd; never prompts)
 nigel invoice remind run --dry-run                # Show what would be sent; sync, send and record nothing
 nigel invoice remind run --dry-run --today 2026-09-01  # Preview as of another date (--today needs --dry-run)
+nigel invoice remind run --dry-run --show-email   # Also print each email in full: headers, greeting, body, sign-off
 nigel invoice remind enable                       # Show the first run, ask, then turn reminders on for these books
 nigel invoice remind enable --yes                 # The same without the question, for a script
 nigel invoice remind disable                      # Turn them off again

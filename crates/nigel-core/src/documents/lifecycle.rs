@@ -428,16 +428,26 @@ pub fn notify_ccs_of_closing<P: DocumentPublisher, M: Mailer>(
         }
     };
     let subject = cc_closing_subject(company, &document.title, closing);
+    // The decline or withdrawal is already recorded, so a sign-off that cannot
+    // be read costs these emails their closing line, never the emails.
+    let (sign_off, sign_off_error) = match crate::invoicing::greeting::saved_sign_off(conn) {
+        Ok(sign_off) => (sign_off, None),
+        Err(e) => (None, Some(e)),
+    };
     let mut warnings = Vec::new();
+    let mut missed = 0;
     for r in &ccs {
         let url = publisher.map(|p| document_page_url(p.public_base(), &document.token, &r.token));
-        let text = render_cc_closing_email_text(
-            &r.name,
-            company,
-            &document.title,
-            version.number,
-            closing,
-            url.as_deref(),
+        let text = crate::invoicing::greeting::append_sign_off(
+            render_cc_closing_email_text(
+                &r.name,
+                company,
+                &document.title,
+                version.number,
+                closing,
+                url.as_deref(),
+            ),
+            sign_off.as_deref(),
         );
         let to = format_address(Some(&r.name), &r.email);
         if let Err(e) = mailer.send(&OutgoingMail {
@@ -450,7 +460,13 @@ pub fn notify_ccs_of_closing<P: DocumentPublisher, M: Mailer>(
             warnings.push(format!(
                 "Warning: could not email {to}, who is copied on document #{id} ({e}); let them know yourself."
             ));
+            missed += 1;
         }
+    }
+    if let Some(e) = sign_off_error.filter(|_| missed < ccs.len()) {
+        warnings.push(format!(
+            "Warning: the people copied were emailed without the email sign-off ({e})."
+        ));
     }
     warnings
 }

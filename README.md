@@ -53,7 +53,8 @@ Draft invoices for your clients, publish each one as a web page and PDF, and ema
 a Stripe payment link. Payments come back from Stripe, or are recorded by hand. Put a
 retainer on a recurring schedule, and send payment reminders on a cadence around the due
 date. Reminders are off until you turn them on. Your letterhead appears on the page and
-the PDF. Publishing uses your own Cloudflare R2 bucket, Mailgun domain and Stripe account.
+the PDF, and the letterhead settings hold your own email greetings and one sign-off for
+every email a client receives. Publishing uses your own Cloudflare R2 bucket, Mailgun domain and Stripe account.
 See [docs/invoicing.md](docs/invoicing.md).
 
 ![Invoices](docs/screenshots/invoices.png)

@@ -759,3 +759,218 @@ fn declining_tells_the_ccs_and_a_document_without_ccs_tells_nobody() {
         "no CCs, so no mailer is needed: {warnings:?}"
     );
 }
+
+/// The four emails a CC gets over a signing, as sent with `sign_off` saved:
+/// sent, signed, declined and withdrawn, each from its own document. The sent
+/// one is checked against its preview on the way.
+fn cc_emails_with(sign_off: Option<&str>) -> [String; 4] {
+    let save = |conn: &Connection| {
+        if let Some(sign_off) = sign_off {
+            crate::db::set_metadata(conn, "company_name", "Initech").unwrap();
+            crate::db::set_metadata(conn, crate::invoicing::greeting::SIGN_OFF_KEY, sign_off)
+                .unwrap();
+        }
+    };
+    let cc_mail = |mailer: &FakeMailer| {
+        mailer
+            .sent
+            .borrow()
+            .iter()
+            .find(|m| m.to.contains("alex@"))
+            .expect("the CC is emailed")
+            .text
+            .clone()
+    };
+
+    let (dir, conn) = test_conn();
+    save(&conn);
+    let id = seed_document(
+        &conn,
+        dir.path(),
+        seed_client(&conn, "Cedar Systems"),
+        "Website rebuild",
+    );
+    let preview = preview_document_email(
+        &conn,
+        dir.path(),
+        id,
+        &[pat(), alex()],
+        "Initech",
+        Some("Hi {{FULL_NAME}}, here it is."),
+    )
+    .unwrap();
+    let (publisher, mailer, source) = (
+        FakeDocumentPublisher::default(),
+        FakeMailer::default(),
+        FakeResponseSource::default(),
+    );
+    let outcome = send_document_traced(
+        &conn,
+        id,
+        &[pat(), alex()],
+        &ctx(dir.path()),
+        &publisher,
+        &mailer,
+        &source,
+    )
+    .unwrap();
+    let sent = cc_mail(&mailer);
+    let link = &outcome
+        .links
+        .iter()
+        .find(|l| l.email.contains("alex@"))
+        .unwrap()
+        .url;
+    let previewed = preview
+        .emails
+        .iter()
+        .find(|e| e.to.contains("alex@"))
+        .unwrap();
+    assert_eq!(previewed.body.replace(PREVIEW_LINK_PLACEHOLDER, link), sent);
+
+    record_manual_accept(&conn, id, "Pat Example", None, "2026-10-06").unwrap();
+    record_countersign(&conn, id, "Lee Example", None, "2026-10-07").unwrap();
+    let mailer = FakeMailer::default();
+    complete_execution(
+        &conn,
+        dir.path(),
+        id,
+        "Initech",
+        Ok(&publisher),
+        Some(&source),
+        Ok(&mailer),
+    );
+    let signed = cc_mail(&mailer);
+
+    let closing = |closing: CcClosing| {
+        let (dir, conn) = test_conn();
+        save(&conn);
+        let s = sent_with_cc(&conn, dir.path());
+        match closing {
+            CcClosing::Declined => record_decline(&conn, s.id, None, "2026-10-06").unwrap(),
+            CcClosing::Withdrawn => {
+                withdraw_with_teardown(
+                    &conn,
+                    s.id,
+                    "2026-10-06",
+                    "Initech",
+                    Some(&s.publisher),
+                    Some(&s.source),
+                )
+                .unwrap();
+            }
+        }
+        let mailer = FakeMailer::default();
+        let warnings = notify_ccs_of_closing(
+            &conn,
+            s.id,
+            "Initech",
+            closing,
+            Some(&s.publisher),
+            Ok(&mailer),
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        cc_mail(&mailer)
+    };
+    // Each document has its own tokens, so the link is set aside to compare
+    // one run's emails with another's.
+    let unlinked = |text: String| {
+        text.lines()
+            .map(|line| {
+                if line.starts_with("https://docs.example.test/d/") {
+                    "<link>"
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    };
+    [
+        sent,
+        signed,
+        closing(CcClosing::Declined),
+        closing(CcClosing::Withdrawn),
+    ]
+    .map(unlinked)
+}
+
+#[test]
+fn the_sign_off_closes_every_cc_email_and_an_empty_one_changes_nothing() {
+    let bare = cc_emails_with(None);
+    let empty = cc_emails_with(Some(""));
+    assert_eq!(
+        bare, empty,
+        "an empty sign-off leaves every CC email as it was"
+    );
+    let signed = cc_emails_with(Some("Thanks,\n${companyName}"));
+    for (bare, signed) in bare.iter().zip(&signed) {
+        assert_eq!(
+            *signed,
+            format!("{}\n\nThanks,\nInitech\n", bare.trim_end())
+        );
+    }
+}
+
+#[test]
+fn a_bad_saved_sign_off_refuses_a_send_with_ccs_and_leaves_a_closing_email_without_it() {
+    let (dir, conn) = test_conn();
+    let id = seed_document(
+        &conn,
+        dir.path(),
+        seed_client(&conn, "Cedar Systems"),
+        "Website rebuild",
+    );
+    crate::db::set_metadata(
+        &conn,
+        crate::invoicing::greeting::SIGN_OFF_KEY,
+        "Thanks, ${documentTitle}",
+    )
+    .unwrap();
+    let mailer = FakeMailer::default();
+    assert!(send_document(
+        &conn,
+        id,
+        &[pat(), alex()],
+        &ctx(dir.path()),
+        &FakeDocumentPublisher::default(),
+        &mailer,
+        &FakeResponseSource::default(),
+    )
+    .is_err());
+    assert!(
+        mailer.sent.borrow().is_empty(),
+        "nobody, CC included, is emailed"
+    );
+
+    let (dir, conn) = test_conn();
+    let s = sent_with_cc(&conn, dir.path());
+    crate::db::set_metadata(
+        &conn,
+        crate::invoicing::greeting::SIGN_OFF_KEY,
+        "Thanks, ${documentTitle}",
+    )
+    .unwrap();
+    record_decline(&conn, s.id, None, "2026-10-06").unwrap();
+    let mailer = FakeMailer::default();
+    let warnings = notify_ccs_of_closing(
+        &conn,
+        s.id,
+        "Initech",
+        CcClosing::Declined,
+        Some(&s.publisher),
+        Ok(&mailer),
+    );
+    assert_eq!(
+        mailer.sent.borrow().len(),
+        1,
+        "the decline is recorded, so the CC still hears"
+    );
+    assert!(!mailer.sent.borrow()[0].text.contains("Thanks,"));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("without the email sign-off"),
+        "{warnings:?}"
+    );
+}

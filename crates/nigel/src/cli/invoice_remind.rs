@@ -3,11 +3,12 @@ use rusqlite::Connection;
 use nigel_core::db::get_connection;
 use nigel_core::error::{NigelError, Result};
 use nigel_core::invoicing::document::money;
+use nigel_core::invoicing::greeting::{format_email_preview, EmailPreview};
 use nigel_core::invoicing::invoices::get_invoice_by_number;
 use nigel_core::invoicing::reminders::{
-    preview_reminders, reminder_policy, reminders_switched_on, run_reminders,
-    set_reminders_enabled, switch_reminders, Delivery, Reminded, ReminderPolicy, ReminderRunReport,
-    ReminderSenders, SendState, Skipped,
+    preview_reminder_emails, preview_reminders, reminder_policy, reminders_switched_on,
+    run_reminders, set_reminders_enabled, switch_reminders, Delivery, Reminded, ReminderPolicy,
+    ReminderRunReport, ReminderSenders, SendState, Skipped,
 };
 use nigel_core::invoicing::stripe::StripeClient;
 use nigel_core::invoicing::sync::SyncReport;
@@ -45,13 +46,16 @@ fn open_books() -> Result<Connection> {
 /// payments first and refuses without a Stripe key; a dry run syncs nothing and
 /// previews against the payments already recorded. The exit status is non-zero
 /// when a reminder that was due did not go, or went and was not recorded.
-pub fn run(today: &str, dry_run: bool) -> Result<()> {
+///
+/// `show_email`, on a dry run, prints each email in full after the list.
+pub fn run(today: &str, dry_run: bool, show_email: bool) -> Result<()> {
     let settings = try_load_settings()?;
     let conn = open_books()?;
     let policy = reminder_policy(&conn, &settings.reminder_offsets)?;
 
     let report = if dry_run {
-        preview_reminders(&conn, today, &policy)?
+        let public_base = invoicing_config_from(&settings).public_base_url;
+        preview_reminder_emails(&conn, today, &policy, public_base.as_deref())?
     } else if !policy.enabled {
         println!("{}", headline(&ReminderRunReport::default()));
         return Ok(());
@@ -100,6 +104,9 @@ pub fn run(today: &str, dry_run: bool) -> Result<()> {
     };
 
     print_report(&report);
+    if show_email {
+        print!("{}", email_previews(&report));
+    }
     if report.has_failures() {
         return Err(NigelError::Other(
             "Some reminders were not sent, or went and could not be recorded. \
@@ -205,6 +212,26 @@ fn print_report(report: &ReminderRunReport) {
     print_lines(report);
 }
 
+/// Every email a dry run would send, as the terminal preview prints them, or
+/// a line saying there are none.
+fn email_previews(report: &ReminderRunReport) -> String {
+    let emails: Vec<_> = report
+        .reminders
+        .iter()
+        .filter_map(|r| r.email.clone())
+        .collect();
+    if emails.is_empty() {
+        return "No reminder emails to show.\n".to_string();
+    }
+    format!(
+        "\n{}",
+        format_email_preview(&EmailPreview {
+            emails,
+            link_placeholders: Vec::new(),
+        })
+    )
+}
+
 fn skipped_line(skipped: &Skipped) -> String {
     format!(
         "  #{}  {}  skipped: {}",
@@ -288,6 +315,7 @@ mod tests {
             offset_days: Some(14),
             superseded: vec![1, 7],
             state: SendState::Sent,
+            email: None,
         }
     }
 
@@ -414,6 +442,47 @@ mod tests {
             headline(&report(vec![passed_only], true, false)),
             "Sent 0 reminder(s)."
         );
+    }
+
+    #[test]
+    fn show_email_prints_each_email_in_full_and_needs_a_dry_run() {
+        use nigel_core::invoicing::greeting::{PreviewEmail, PreviewRole};
+        let email = PreviewEmail {
+            role: PreviewRole::Client,
+            to: "Pat Example <pat@cedar.test>".into(),
+            cc: Vec::new(),
+            subject: "Reminder: invoice 1249".into(),
+            body: "Hi Pat,\n\nInvoice 1249 was due 2026-08-14.\n\nThanks,\nInitech".into(),
+            attachments: Vec::new(),
+        };
+        let text = email_previews(&report(
+            vec![Reminded {
+                email: Some(email),
+                ..with(SendState::WouldSend)
+            }],
+            true,
+            true,
+        ));
+        for line in [
+            "To: Pat Example <pat@cedar.test>",
+            "Subject: Reminder: invoice 1249",
+            "Hi Pat,\n\nInvoice 1249 was due 2026-08-14.\n\nThanks,\nInitech",
+        ] {
+            assert!(text.contains(line), "missing {line:?} in:\n{text}");
+        }
+        assert_eq!(
+            email_previews(&report(vec![], true, true)),
+            "No reminder emails to show.\n"
+        );
+
+        use clap::Parser;
+        let parse = |args: &[&str]| {
+            crate::cli::Cli::try_parse_from(
+                ["nigel", "invoice", "remind", "run"].iter().chain(args),
+            )
+        };
+        assert!(parse(&["--show-email"]).is_err(), "--show-email alone");
+        assert!(parse(&["--dry-run", "--show-email"]).is_ok());
     }
 
     #[test]

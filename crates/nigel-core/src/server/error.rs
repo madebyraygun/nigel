@@ -419,6 +419,7 @@ impl From<NigelError> for ApiError {
                     GreetingProblem::UnknownPlaceholder(name) => {
                         serde_json::json!({ "placeholder": name })
                     }
+                    GreetingProblem::UnclosedPlaceholder => serde_json::json!({ "unclosed": true }),
                 };
                 if let Some(field) = refusal.field {
                     details["field"] = field.into();
