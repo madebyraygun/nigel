@@ -205,7 +205,7 @@ switches between existing ones. `nigel status` shows the open books and a summar
 - `server_public_url` is the one non-loopback address a shared `nigel serve` answers on.
   See [docs/api.md](docs/api.md) for the security model.
 
-Per-book settings, such as the business name, the letterhead and the reminder switch, are
+Per-book settings, such as the business name, the letterhead and the reminder switch and cadence, are
 kept in the database, so they travel with the books.
 
 ## Feature flags
