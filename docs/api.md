@@ -1413,9 +1413,9 @@ refused with `423 locked` until an encrypted database is unlocked. Three are
 | `/api/invoices/sync` | `POST` | — | `SyncResult` |
 | `/api/documents` | `POST` | multipart: `clientId`, `kind`, `title`, `file` | `DocumentDetail` (`201`) |
 | `/api/documents/:id` | `PATCH` | `title?`, `kind?` | `DocumentDetail` |
-| `/api/documents/:id/replace` | `POST` | multipart: `file` | `DocumentDetail` |
+| `/api/documents/:id/replace` | `POST` | multipart: `file`, `abandonSend?` | `DocumentDetail` |
 | `/api/documents/:id/revise` | `POST` | multipart: `file` | `DocumentActionResult` |
-| `/api/documents/:id/send` | `POST` | `confirm` (must be `true`), `signer?`, `collaborators?`, `cc?`, `greeting?` | `DocumentSendResult` |
+| `/api/documents/:id/send` | `POST` | `confirm` (must be `true`), `signer?`, `collaborators?`, `cc?`, `greeting?`, `checksum?` | `DocumentSendResult` |
 | `/api/documents/:id/email-preview` | `POST` | `signer?`, `collaborators?`, `cc?`, `greeting?` | `EmailPreview` |
 | `/api/documents/:id/accept` | `POST` | `name`, `title?`, `date?` | `DocumentActionResult` |
 | `/api/documents/:id/request-changes` | `POST` | `name`, `note`, `date?` | `DocumentActionResult` |
@@ -2095,11 +2095,19 @@ are untouched. It makes the same checks as filing: an archived client is `409`
 document is `409` `duplicate_document`. It is refused with `409`
 `unchanged_pdf` when the PDF is identical to the current file or an earlier
 version, `409` `version_sent` naming the sent version and pointing to revise
-when the latest version has been sent, and `409` `send_in_progress` while a send
-of the version is under way. A refused replace leaves the old file and its
-checksum as they were. Nothing else holds an unsent version's file — responses,
-published pages and executed copies belong to sent versions — so the old file is
-not kept.
+when the latest version has been sent, `409` `send_in_progress` while a send
+of the version is under way, and `409` `document_changed` when another replace
+landed first. A refused replace leaves the old file and its checksum as they
+were. The old file is not kept: an unsent version has no responses, signing
+record or executed copy. A send that failed part-way may have published the old
+PDF and pages and emailed some of its recipients; the next send publishes over
+the PDF and the pages it sends.
+
+A send that stopped part-way can leave recipients recorded on the version, and
+every replace is then `send_in_progress`. Send it again, or post the text field
+`abandonSend` as `true` with the replace to clear them first; a send still
+running is then refused when it records itself, as `pdf_changed`. Any other
+value of `abandonSend` is `400`.
 
 Revising adds the next version as a draft, refused with `409`
 `unchanged_revision` when the PDF is identical to an earlier version of the same
@@ -2145,6 +2153,12 @@ collaborator, with a note in `warnings`, and a CC who could not be emailed is a
 warning with their link: the send stands. Each CC gets a link in `links` with role `cc`, and the
 detail lists them per version as `ccs`, each with its `pageUrl`; a CC is never in
 `recipients`, which holds only the people who can respond.
+
+`checksum` names the PDF the sender looked at, as the detail reports it. When
+the draft now holds another PDF — it was replaced after the send dialog opened —
+the send is `409` `pdf_changed` at `load` and nothing is published or mailed.
+A replace that lands while the send runs, after it read the PDF, stops it the
+same way at `freeze`, before anything goes out.
 
 Without `"confirm": true` the answer is `400` `confirmation_required` and
 nothing is read or written, the invoice send's rule for the same reason. With no
@@ -2510,8 +2524,9 @@ its own words instead of parsing ours:
 | `already_active` | — | Reactivating a document kind that is already active |
 | `unchanged_revision` | — | Revising with a PDF identical to an earlier version |
 | `unchanged_pdf` | — | Replacing a draft's PDF with the file it already has or one identical to an earlier version |
-| `send_in_progress` | — | Replacing a draft's PDF while a send of that version is under way |
-| `document_changed` | — | Replacing a draft's PDF when its version changed during the replace |
+| `send_in_progress` | — | Replacing a draft's PDF while a send of that version is under way, or after one stopped part-way (see `abandonSend`) |
+| `document_changed` | — | Replacing a draft's PDF when another replace landed first |
+| `pdf_changed` | `step` | Sending a draft whose PDF was replaced after the send loaded it, or whose PDF is not the `checksum` the send named |
 | `signer_count` | `step` | Sending to anything but exactly one signer |
 | `signer_name_required` | `step` | Sending to a signer with no name to type when accepting |
 | `version_sent` | `step` (on send) | Freezing recipients on, or unfreezing, a version that is already sent or superseded; replacing the PDF of a document whose latest version is sent |

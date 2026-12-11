@@ -240,6 +240,12 @@ export function documentSendStepViews(options: {
 }
 
 /** The newest version that has been sent, or null when no version has been sent. */
+/** The document's newest version: the one a send sends. */
+export function latestVersionOf(detail: DocumentDetail): DocumentVersionDetail | null {
+  if (detail.versions.length === 0) return null;
+  return detail.versions.reduce((latest, version) => (version.number > latest.number ? version : latest));
+}
+
 export function latestSentVersion(detail: DocumentDetail): DocumentVersionDetail | null {
   const sent = detail.versions.filter((version) => version.sentAt !== null);
   if (sent.length === 0) return null;

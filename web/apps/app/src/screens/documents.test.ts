@@ -725,6 +725,7 @@ describe('nigel-documents-screen', () => {
         collaborators: [{ name: 'Sam Example', email: 'sam@cedar.test' }],
         cc: [],
         greeting: '',
+        checksum: `sha256:${'a'.repeat(64)}`,
       })}`,
     );
     const sent = sendDialog(el);
@@ -871,6 +872,7 @@ describe('nigel-documents-screen', () => {
           collaborators: [],
           cc: [],
           greeting: 'Hi Pat.',
+          checksum: `sha256:${'a'.repeat(64)}`,
         })}`,
       );
       sendDialog(el)?.dispatchEvent(new CustomEvent('nc-send-close'));
@@ -1046,7 +1048,7 @@ describe('nigel-documents-screen', () => {
     await settle(el);
 
     expect(find(el, '[data-action-error]').getAttribute('message')).toContain(
-      'Revise the document to change it.',
+      'To send a different PDF, revise the document.',
     );
   });
 

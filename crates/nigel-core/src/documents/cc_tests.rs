@@ -40,6 +40,7 @@ fn ctx(dir: &Path) -> SendContext<'_> {
         response_url: Some("https://docs.example.test/d/respond"),
         today: "2026-10-05",
         greeting: Some("Hi {{FULL_NAME}}, here it is."),
+        expected_checksum: None,
     }
 }
 
@@ -1012,8 +1013,8 @@ fn replacing_a_revision_keeps_the_carried_ccs_and_they_get_the_new_pdf() {
     assert_eq!(carried, [alex()]);
 
     let mailer = FakeMailer::default();
-    let mut next = vec![pat()];
-    next.extend(carried);
+    let (next, notes) = with_carried_ccs(vec![pat()], carried);
+    assert!(notes.is_empty(), "{notes:?}");
     send_document(
         &conn,
         s.id,
@@ -1057,6 +1058,7 @@ fn a_draft_frozen_with_a_cc_mid_send_refuses_a_replace() {
     freeze_recipients(
         &conn,
         v.id,
+        &v.checksum,
         &[
             (pat(), gen_document_token()),
             (alex(), gen_document_token()),

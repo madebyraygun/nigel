@@ -8,7 +8,7 @@ use serde::{Serialize, Serializer};
 use super::guards::{ensure_allowed, ensure_client_active_for_documents, Action};
 use super::lifecycle::supersede_earlier_versions;
 use super::model::{gen_document_token, DocumentStatus, NewRecipient, Recipient, RecipientRole};
-use super::record::{freeze_recipients, mark_sent, unfreeze, validate_recipient_set};
+use super::record::{freeze_recipients, mark_sent, pdf_changed, unfreeze, validate_recipient_set};
 use super::render::{
     attachment_name, email_subject, relative_pdf_href, render_document_email_text,
     render_document_pages, Copied, PageContext, PageRecipient, PageState,
@@ -238,6 +238,9 @@ pub struct SendContext<'a> {
     /// The opening paragraph of every recipient's email, already resolved and
     /// trimmed; recorded on the version as sent.
     pub greeting: Option<&'a str>,
+    /// The checksum of the PDF the sender looked at. When given, a send whose
+    /// version now holds another PDF is refused before anything goes out.
+    pub expected_checksum: Option<&'a str>,
 }
 
 /// The emails a send of this document to `recipients` would deliver, one per
@@ -532,6 +535,18 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
     ensure_allowed(document_id, document.status, Action::Send).map_err(load)?;
     ensure_client_active_for_documents(conn, document.client_id).map_err(load)?;
     let version = latest_version(conn, document_id).map_err(load)?;
+    if ctx
+        .expected_checksum
+        .is_some_and(|expected| expected != version.checksum)
+    {
+        return Err(load(pdf_changed()));
+    }
+    if ctx
+        .expected_checksum
+        .is_some_and(|expected| expected != version.checksum)
+    {
+        return Err(load(pdf_changed()));
+    }
     let pdf = read_version_pdf(ctx.data_dir, &version).map_err(load)?;
     let filename = attachment_name(&document.title, version.number);
     ensure_message_fits(
@@ -586,7 +601,8 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
     trace.done(Step::Render);
 
     trace.frozen_version = Some(version.id);
-    let frozen = freeze_recipients(conn, version.id, &set).map_err(|e| (Step::Freeze, e))?;
+    let frozen = freeze_recipients(conn, version.id, &version.checksum, &set)
+        .map_err(|e| (Step::Freeze, e))?;
     trace.done(Step::Freeze);
 
     let publish = |e| (Step::Publish, e);
@@ -663,8 +679,15 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
     }
     trace.done(Step::Email);
 
-    mark_sent(conn, version.id, &client.name, ctx.today, ctx.greeting)
-        .map_err(|e| (Step::Record, e))?;
+    mark_sent(
+        conn,
+        version.id,
+        &version.checksum,
+        &client.name,
+        ctx.today,
+        ctx.greeting,
+    )
+    .map_err(|e| (Step::Record, e))?;
     trace.done(Step::Record);
 
     let mut warnings = Vec::new();
@@ -745,6 +768,7 @@ mod tests {
             response_url: None,
             today: "2026-10-05",
             greeting,
+            expected_checksum: None,
         };
         let outcome = send_document(
             &conn,
@@ -833,6 +857,7 @@ mod tests {
             response_url: None,
             today: "2026-10-05",
             greeting: None,
+            expected_checksum: None,
         };
         let outcome = send_document(
             &conn,
@@ -884,6 +909,7 @@ mod tests {
             response_url: None,
             today: "2026-10-05",
             greeting: None,
+            expected_checksum: None,
         };
         let err = send_document(
             &conn,
@@ -1091,6 +1117,7 @@ mod tests {
             response_url: Some("https://docs.example.test/d/respond"),
             today: "2026-10-05",
             greeting: None,
+            expected_checksum: None,
         }
     }
 

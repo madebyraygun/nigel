@@ -2243,8 +2243,9 @@ nigel document send 3 --no-message         # No greeting
 of a draft for another, keeping its client, kind and title, and prints the new
 checksum. A draft is the latest version while it is unsent: a newly filed
 document, or a revision that has not been sent yet. The version keeps its
-number, and the old file is not kept, since nothing else refers to an unsent
-version's file. The new PDF passes the same checks as one being filed: it must
+number, and the old file is not kept: an unsent version has no responses or
+signed copy. If an earlier send of the draft failed part-way, it may already
+have emailed the old PDF to someone; the next send gives everyone the new one. The new PDF passes the same checks as one being filed: it must
 be a PDF, the client must not be archived, and it must not already be filed for
 the client on another live document; the file the draft already has, or one
 identical to an earlier version, is refused too. Once the latest version is

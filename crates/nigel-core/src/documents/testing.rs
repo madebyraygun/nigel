@@ -355,6 +355,7 @@ pub fn sent_document_with_fakes(
         response_url: Some("https://docs.example.test/d/respond"),
         today: "2026-10-05",
         greeting: None,
+        expected_checksum: None,
     };
     crate::documents::send::send_document(
         conn,

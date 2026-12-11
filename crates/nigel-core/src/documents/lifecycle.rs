@@ -540,6 +540,7 @@ mod tests {
             response_url: None,
             today: "2026-10-08",
             greeting: None,
+            expected_checksum: None,
         };
         send_document(
             &conn,
@@ -590,6 +591,7 @@ mod tests {
             response_url: Some("https://docs.example.test/d/respond"),
             today: "2026-10-08",
             greeting: None,
+            expected_checksum: None,
         };
         // Version 2 goes to the signer alone; Sam's version 1 page is still live.
         let outcome =
@@ -646,6 +648,7 @@ mod tests {
             response_url: None,
             today: "2026-10-08",
             greeting: None,
+            expected_checksum: None,
         };
         let outcome =
             send_document(&conn, id, &[pat()], &ctx, &p, &FakeMailer::default(), &s).unwrap();
@@ -751,6 +754,7 @@ mod tests {
             response_url: Some("https://docs.example.test/d/respond"),
             today: "2026-10-08",
             greeting: None,
+            expected_checksum: None,
         };
         send_document(
             &conn,

@@ -806,6 +806,7 @@ export const CONFLICT_REASONS = [
   'unchanged_pdf',
   'send_in_progress',
   'document_changed',
+  'pdf_changed',
   'signer_count',
   'signer_name_required',
   'version_sent',
@@ -1531,6 +1532,8 @@ export interface DocumentEmailPreviewRequest extends EmailGreetingOption {
   collaborators?: DocumentRecipientInput[];
   /** Absent copies the last sent version's CCs; `[]` copies nobody. */
   cc?: DocumentRecipientInput[];
+  /** The checksum of the PDF on screen; the send is refused as `pdf_changed` if the draft now holds another. */
+  checksum?: string;
 }
 
 /** The stages of a send, in execution order. */
@@ -1742,7 +1745,7 @@ export interface DocumentDetail {
   clientName: string;
   versions: DocumentVersionDetail[];
   canEdit: boolean;
-  /** The latest version is unsent, so its PDF can be swapped for another. */
+  /** The latest version is unsent and the client is not archived, so its PDF can be swapped for another. */
   canReplace: boolean;
   canSend: boolean;
   canRevise: boolean;

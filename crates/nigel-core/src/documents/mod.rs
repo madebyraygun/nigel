@@ -10,6 +10,8 @@ pub mod guards;
 pub mod kinds;
 pub mod lifecycle;
 pub mod model;
+#[cfg(test)]
+mod race_tests;
 pub mod record;
 pub mod render;
 pub mod replace;

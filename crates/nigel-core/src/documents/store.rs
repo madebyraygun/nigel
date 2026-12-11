@@ -670,13 +670,22 @@ mod tests {
         freeze_recipients(
             &conn,
             v.id,
+            &v.checksum,
             &[(
                 NewRecipient::new(RecipientRole::Signer, "Pat Example", "pat@cedar.test"),
                 gen_document_token(),
             )],
         )
         .unwrap();
-        mark_sent(&conn, v.id, "Cedar Systems", "2026-10-05", None).unwrap();
+        mark_sent(
+            &conn,
+            v.id,
+            &v.checksum,
+            "Cedar Systems",
+            "2026-10-05",
+            None,
+        )
+        .unwrap();
         record_decline(&conn, declined, None, "2026-10-06").unwrap();
         let live = file("Website rebuild, once more").expect("refiled after a decline");
 

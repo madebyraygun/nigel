@@ -19,7 +19,7 @@ use nigel_core::documents::record::{
     record_countersign, record_decline, record_manual_accept, record_manual_change_request,
 };
 use nigel_core::documents::render::CcClosing;
-use nigel_core::documents::replace::replace_draft_pdf;
+use nigel_core::documents::replace::{replace_draft_pdf_with, ReplaceOptions};
 use nigel_core::documents::send::{
     default_signer, preview_document_email, send_document_traced, with_carried_ccs, write_preview,
     DocumentSendFailure, SendContext,
@@ -369,6 +369,7 @@ pub fn send(
         response_url: clients.response_url(),
         today,
         greeting: greeting.as_deref(),
+        expected_checksum: Some(&version.checksum),
     };
     let out = send_with(
         &conn,
@@ -452,12 +453,16 @@ pub(crate) fn decline_with<P: DocumentPublisher, R: ResponseSource, M: Mailer>(
     Ok(warnings)
 }
 
-pub fn replace(id: i64, file: &Path, today: &str) -> Result<()> {
+pub fn replace(id: i64, file: &Path, abandon_send: bool, today: &str) -> Result<()> {
     let pdf = std::fs::read(file)
         .map_err(|e| NigelError::Invalid(format!("Could not read {}: {e}", file.display())))?;
     let data_dir = get_data_dir();
     let conn = get_connection(&data_dir.join("nigel.db"))?;
-    println!("{}", replace_with(&conn, &data_dir, id, &pdf, today)?);
+    let options = ReplaceOptions { abandon_send };
+    println!(
+        "{}",
+        replace_with(&conn, &data_dir, id, &pdf, options, today)?
+    );
     Ok(())
 }
 
@@ -466,9 +471,10 @@ pub(crate) fn replace_with(
     data_dir: &Path,
     id: i64,
     pdf: &[u8],
+    options: ReplaceOptions,
     today: &str,
 ) -> Result<String> {
-    let outcome = replace_draft_pdf(conn, data_dir, id, pdf, today)?;
+    let outcome = replace_draft_pdf_with(conn, data_dir, id, pdf, today, options)?;
     let document = get_document(conn, id)?;
     Ok(format!(
         "Replaced the PDF of document #{id}: {} (version {}, draft, {})",
@@ -1105,6 +1111,7 @@ mod tests {
             response_url: None,
             today: "2026-10-05",
             greeting: None,
+            expected_checksum: None,
         };
         let (p, m, s) = (
             FakeDocumentPublisher::default(),
@@ -1158,7 +1165,15 @@ mod tests {
         let client = seed_client(&conn, "Cedar Systems");
         let id = seed_document(&conn, dir.path(), client, "Website rebuild");
         let pdf = fixture_pdf("corrected");
-        let msg = replace_with(&conn, dir.path(), id, &pdf, "2026-10-06").unwrap();
+        let msg = replace_with(
+            &conn,
+            dir.path(),
+            id,
+            &pdf,
+            ReplaceOptions::default(),
+            "2026-10-06",
+        )
+        .unwrap();
         assert_eq!(
             msg,
             format!(
@@ -1224,6 +1239,7 @@ mod tests {
             response_url: Some("https://docs.example.test/d/respond"),
             today: "2026-10-05",
             greeting: None,
+            expected_checksum: None,
         };
         send_with(
             conn,

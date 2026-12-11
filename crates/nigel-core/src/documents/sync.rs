@@ -467,6 +467,7 @@ mod tests {
             response_url: None,
             today: "2026-10-08",
             greeting: None,
+            expected_checksum: None,
         };
         send_document(
             &conn,

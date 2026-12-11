@@ -1,13 +1,13 @@
 //! Documents: the list, one document in full, the active kinds, the sandboxed
 //! preview of the page a signer would receive, filing, editing, replacing a
-//! draft's PDF and revising,
-//! the send, the manual responses, countersigning, withdrawal, the response
-//! sync and an executed document's signing record.
+//! draft's PDF and revising, the send, the manual responses, countersigning,
+//! withdrawal, the response sync and an executed document's signing record.
 //!
-//! A filed, replacing or revised PDF arrives as multipart and goes through the uploads
-//! spool like a statement does: its name is sanitized, its bytes must open with
-//! the PDF header, and it is parked owner-only on disk, read back, handed to the
-//! data layer and removed whatever the outcome.
+//! A PDF being filed, replacing a draft's or revising a document arrives as
+//! multipart and goes through the uploads spool like a statement does: its name
+//! is sanitized, its bytes must open with the PDF header, and it is parked
+//! owner-only on disk, read back, handed to the data layer and removed whatever
+//! the outcome.
 //!
 //! Every `can*` flag the detail response reports is `guards::can` — the table
 //! the data layer enforces — plus the archived-client check for the actions
@@ -46,7 +46,7 @@ use crate::documents::record::{
 use crate::documents::render::{
     attachment_name, render_recipient_page, CcClosing, PageContext, PageRecipient, PageState,
 };
-use crate::documents::replace::replace_draft_pdf;
+use crate::documents::replace::{replace_draft_pdf_with, ReplaceOptions};
 use crate::documents::send::{
     default_signer, preview_document_email, preview_recipients, send_document_traced,
     with_carried_ccs, DocumentSendStep, RecipientLink, SendContext,
@@ -534,20 +534,33 @@ async fn edit(
 }
 
 /// `POST /api/documents/{id}/replace` — swap the PDF of a draft's latest,
-/// unsent version, keeping its client, kind, title and version number.
+/// unsent version, keeping its client, kind, title and version number. An
+/// `abandonSend` field of `true` first clears a send that stopped part-way.
 async fn replace(
     State(state): State<AppState>,
     ApiPath(id): ApiPath<i64>,
     multipart: Result<Multipart, MultipartRejection>,
 ) -> ApiResult<Json<DocumentDetail>> {
-    let (filename, bytes) = read_form(multipart).await?.pdf()?;
+    let form = read_form(multipart).await?;
+    let abandon_send = match form.field("abandonSend") {
+        Err(_) => false,
+        Ok("true") => true,
+        Ok("false") => false,
+        Ok(other) => {
+            return Err(ApiError::bad_request(format!(
+                "`abandonSend` must be `true` or `false`, not `{other}`."
+            )))
+        }
+    };
+    let (filename, bytes) = form.pdf()?;
     let today = crate::clock::today();
 
     let detail = with_conn_api(&state, {
         let state = state.clone();
         move |conn| {
             through_spool(&state.db_path(), &filename, &bytes, |pdf| {
-                replace_draft_pdf(conn, &state.data_dir(), id, pdf, &today)
+                let options = ReplaceOptions { abandon_send };
+                replace_draft_pdf_with(conn, &state.data_dir(), id, pdf, &today, options)
                     .map_err(|e| not_found_because(e, "document_not_found"))?;
                 detail_for(conn, &state.data_dir(), id)
             })
@@ -637,6 +650,9 @@ struct SendRequest {
     /// The emails' opening paragraph: absent is the saved default, `""` is
     /// none, anything else is that text, trimmed.
     greeting: Option<String>,
+    /// The checksum of the PDF the sender looked at. When the draft now holds
+    /// another PDF the send is refused as `pdf_changed`.
+    checksum: Option<String>,
 }
 
 /// The body of an email preview request: the send's recipients and greeting,
@@ -819,6 +835,7 @@ fn send_with<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
         response_url,
         today,
         greeting: greeting.as_deref(),
+        expected_checksum: request.checksum.as_deref(),
     };
     let mut outcome = send_document_traced(conn, id, &recipients, &ctx, publisher, mailer, source)?;
     outcome.warnings.splice(0..0, carried_notes);
@@ -2076,6 +2093,7 @@ mod tests {
                 })
                 .collect(),
             cc: None,
+            checksum: None,
             greeting: None,
         }
     }
@@ -2211,6 +2229,80 @@ mod tests {
         };
         assert_eq!(err.into_response().status(), StatusCode::BAD_REQUEST);
         assert!(mailer.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn send_with_a_stale_checksum_is_a_409_and_emails_nobody() {
+        use axum::response::IntoResponse;
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let conn = crate::db::open_connection(&db_path, None).unwrap();
+        let mailer = FakeMailer::default();
+        let mut request = send_request(&[]);
+        request.checksum = Some(crate::documents::model::checksum_of(b"%PDF-1.7 previewed"));
+        let Err(err) = super::send_with(
+            &conn,
+            db_path.parent().unwrap(),
+            1,
+            request,
+            "Initech",
+            Some("https://docs.example.test/d/respond"),
+            "2026-10-05",
+            &FakeDocumentPublisher::default(),
+            &mailer,
+            &FakeResponseSource::default(),
+        ) else {
+            panic!("a send naming another PDF is refused");
+        };
+        assert_eq!(err.into_response().status(), StatusCode::CONFLICT);
+        assert!(mailer.sent.borrow().is_empty());
+    }
+
+    #[tokio::test]
+    async fn replacing_with_abandon_send_clears_a_stopped_send() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        {
+            let conn = crate::db::open_connection(&db_path, None).unwrap();
+            let v = super::latest_version(&conn, 1).unwrap();
+            conn.execute(
+                "INSERT INTO document_recipients (version_id, role, name, email, token, position)
+                 VALUES (?1, 'signer', 'Pat Example', 'pat@acme.test', 'stuck', 0)",
+                [v.id],
+            )
+            .unwrap();
+        }
+        let (app, token) = app_for(&db_path);
+        let (status, body) = post_multipart(
+            &app,
+            "/api/documents/1/replace",
+            &token,
+            &[],
+            Some(("corrected.pdf", &new_pdf())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["details"]["reason"], "send_in_progress");
+
+        let (status, body) = post_multipart(
+            &app,
+            "/api/documents/1/replace",
+            &token,
+            &[("abandonSend", "maybe")],
+            Some(("corrected.pdf", &new_pdf())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        let (status, body) = post_multipart(
+            &app,
+            "/api/documents/1/replace",
+            &token,
+            &[("abandonSend", "true")],
+            Some(("corrected.pdf", &new_pdf())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
     }
 
     /// A sent document with Alex copied on its latest version.

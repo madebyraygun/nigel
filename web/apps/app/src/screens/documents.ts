@@ -46,6 +46,7 @@ import {
   documentSendStepViews,
   documentTableRows,
   latestSentVersion,
+  latestVersionOf,
   previewRequestFrom,
   previewRecipientNotes,
   carriedOverCcs,
@@ -877,6 +878,7 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
   ): Promise<void> {
     const detail = this.detail;
     if (!detail) return;
+    const dialog = this.dialog ?? undefined;
     this.busy = true;
     try {
       const result = await call(detail.id);
@@ -890,7 +892,7 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
         return;
       }
       this.closeDialog();
-      this.actionError = documentsGuardrailMessage(error);
+      this.actionError = documentsGuardrailMessage(error, dialog);
       await this.refresh(true);
     } finally {
       this.busy = false;
@@ -962,9 +964,11 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
     this.emailDraft.close();
 
     try {
+      const shown = latestVersionOf(detail)?.checksum;
       const result = await this.client.sendDocument(detail.id, {
         ...sendRequestFrom(this.recipients),
         ...(greeting === undefined ? {} : { greeting }),
+        ...(shown === undefined ? {} : { checksum: shown }),
       });
       this.sendSteps = documentSendStepViews({ running: false, result });
       this.sendWarnings = [...result.configWarnings, ...result.warnings];

@@ -32,10 +32,15 @@ function missingKeysSentence(subject: string, missing: string[]): string {
  * **unrecognized 409 reason** does too, because inventing a sentence would
  * hide the only information there is.
  */
-export function documentsGuardrailMessage(error: unknown): string {
+export function documentsGuardrailMessage(error: unknown, action?: string): string {
   const details = conflictDetailsOf(error);
   if (details) {
     const sentence = conflictSentence(details);
+    // Only a replace is refused for a sent version with revise as the way on;
+    // a send meeting another send is not.
+    if (sentence && details.reason === 'version_sent' && action === 'replace') {
+      return `${sentence} To send a different PDF, revise the document.`;
+    }
     if (sentence) return sentence;
   }
 
@@ -71,13 +76,15 @@ function conflictSentence(details: ConflictDetails): string | null {
     case 'unchanged_pdf':
       return 'This PDF is the one the draft already has, or matches an earlier version. Choose a different file.';
     case 'send_in_progress':
-      return 'This draft is being sent right now. Try again once the send finishes.';
+      return 'This draft has recipients recorded for a send that has not finished. If a send is running, try again once it finishes. If one stopped part-way, `nigel document replace --abandon-send` clears it.';
     case 'document_changed':
       return 'This document changed while its PDF was being replaced. The view has been refreshed.';
     case 'signer_count':
       return 'A document is sent to exactly one signer.';
     case 'version_sent':
-      return 'That version has already been sent, so its PDF and recipients are fixed. Revise the document to change it.';
+      return 'That version has already been sent, so its PDF and recipients are fixed. The view has been refreshed.';
+    case 'pdf_changed':
+      return 'The draft’s PDF was replaced after this send began, so the send was stopped. Check the new PDF and send again.';
     case 'signer_name_required':
       return 'The signer needs a name, because accepting means typing it.';
     case 'kind_inactive':

@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::documents::guards::{self, ensure_allowed, Action};
 use crate::documents::model::{
@@ -154,9 +154,35 @@ pub fn validate_recipient_set<'a>(
     Ok(())
 }
 
+/// The refusal when the version's PDF is no longer the one a send loaded or
+/// the sender looked at: a replace landed first.
+pub fn pdf_changed() -> NigelError {
+    NigelError::Conflict {
+        code: "pdf_changed",
+        message: "The draft's PDF was replaced, so this send was stopped. Check the new PDF and send again.".into(),
+    }
+}
+
+/// The version's checksum is still `checksum`, read inside `tx`.
+fn ensure_checksum(tx: &Connection, version_id: i64, checksum: &str) -> Result<()> {
+    let current: String = tx.query_row(
+        "SELECT checksum FROM document_versions WHERE id = ?1",
+        [version_id],
+        |r| r.get(0),
+    )?;
+    if current == checksum {
+        Ok(())
+    } else {
+        Err(pdf_changed())
+    }
+}
+
+/// Record who a send goes to, on a version whose PDF is still `checksum`,
+/// the one the send loaded.
 pub fn freeze_recipients(
     conn: &Connection,
     version_id: i64,
+    checksum: &str,
     set: &[(NewRecipient, String)],
 ) -> Result<Vec<Recipient>> {
     ensure_latest_unsent(conn, version_id)?;
@@ -170,7 +196,9 @@ pub fn freeze_recipients(
         );
     let copied = set.iter().filter(|(r, _)| r.role == RecipientRole::Cc);
 
-    let tx = conn.unchecked_transaction()?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    ensure_latest_unsent(&tx, version_id)?;
+    ensure_checksum(&tx, version_id, checksum)?;
     delete_frozen(&tx, version_id)?;
     for (position, (r, token)) in ordered.enumerate() {
         tx.execute(
@@ -224,17 +252,20 @@ pub fn unfreeze(conn: &Connection, version_id: i64) -> Result<()> {
 }
 
 /// Record the version as sent, freezing `client_name` as the name its pages
-/// were rendered with.
+/// were rendered with. `checksum` is the PDF the send loaded and delivered.
 pub fn mark_sent(
     conn: &Connection,
     version_id: i64,
+    checksum: &str,
     client_name: &str,
     today: &str,
     email_greeting: Option<&str>,
 ) -> Result<()> {
-    let document_id = ensure_latest_unsent(conn, version_id)?;
+    ensure_latest_unsent(conn, version_id)?;
     let today = validate_date(today, "send date")?;
-    let tx = conn.unchecked_transaction()?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let document_id = ensure_latest_unsent(&tx, version_id)?;
+    ensure_checksum(&tx, version_id, checksum)?;
     tx.execute(
         "UPDATE document_versions SET sent_at = ?2, client_name = ?3, email_greeting = ?4
           WHERE id = ?1",
@@ -556,6 +587,7 @@ mod tests {
         let recipients = freeze_recipients(
             conn,
             v.id,
+            &v.checksum,
             &[
                 (
                     NewRecipient {
@@ -576,7 +608,7 @@ mod tests {
             ],
         )
         .unwrap();
-        mark_sent(conn, v.id, "Cedar Systems", "2026-10-02", None).unwrap();
+        mark_sent(conn, v.id, &v.checksum, "Cedar Systems", "2026-10-02", None).unwrap();
         (id, v.id, recipients[0].id, recipients[1].id)
     }
 
@@ -605,6 +637,7 @@ mod tests {
         let err = freeze_recipients(
             &conn,
             v.id,
+            &v.checksum,
             &[one(RecipientRole::Signer, "  ", "pat@cedar.test")],
         )
         .unwrap_err();
@@ -621,6 +654,7 @@ mod tests {
         let err = freeze_recipients(
             &conn,
             v.id,
+            &v.checksum,
             &[
                 signer(),
                 one(RecipientRole::Collaborator, "", "sam@cedar.test"),
@@ -638,6 +672,7 @@ mod tests {
             let err = freeze_recipients(
                 &conn,
                 v.id,
+                &v.checksum,
                 &[
                     signer(),
                     one(RecipientRole::Collaborator, "Sam Example", bad),
@@ -686,7 +721,7 @@ mod tests {
             vec![collab("sam@cedar.test")],
             vec![signer("a@cedar.test"), signer("b@cedar.test")],
         ] {
-            let err = freeze_recipients(&conn, v.id, &set).unwrap_err();
+            let err = freeze_recipients(&conn, v.id, &v.checksum, &set).unwrap_err();
             assert!(matches!(
                 err,
                 NigelError::Conflict {
@@ -699,6 +734,7 @@ mod tests {
             freeze_recipients(
                 &conn,
                 v.id,
+                &v.checksum,
                 &[signer("pat@cedar.test"), collab("sam@cedar.test")]
             )
             .unwrap()
@@ -730,6 +766,7 @@ mod tests {
         let frozen = freeze_recipients(
             &conn,
             v.id,
+            &v.checksum,
             &[
                 new(RecipientRole::Collaborator, "Sam Example", "sam@cedar.test"),
                 new(RecipientRole::Signer, "Pat Example", "pat@cedar.test"),
@@ -746,6 +783,7 @@ mod tests {
         let again = freeze_recipients(
             &conn,
             v.id,
+            &v.checksum,
             &[new(RecipientRole::Signer, "Pat Example", "pat@cedar.test")],
         )
         .unwrap();
@@ -785,6 +823,7 @@ mod tests {
         let err = freeze_recipients(
             &conn,
             v.id,
+            &v.checksum,
             &[
                 r(RecipientRole::Signer, "pat@cedar.test"),
                 r(RecipientRole::Collaborator, "PAT@Cedar.test"),
@@ -973,6 +1012,7 @@ mod tests {
         freeze_recipients(
             &conn,
             v2.id,
+            &v2.checksum,
             &[(
                 NewRecipient {
                     role: RecipientRole::Signer,
@@ -983,7 +1023,15 @@ mod tests {
             )],
         )
         .unwrap();
-        mark_sent(&conn, v2.id, "Cedar Systems", "2026-10-08", None).unwrap();
+        mark_sent(
+            &conn,
+            v2.id,
+            &v2.checksum,
+            "Cedar Systems",
+            "2026-10-08",
+            None,
+        )
+        .unwrap();
         let r = OnlineResponse {
             version_id: v,
             recipient_id: signer,
