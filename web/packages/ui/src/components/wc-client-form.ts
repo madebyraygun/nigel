@@ -321,33 +321,6 @@ export class WcClientForm extends LitElement {
       .add {
         margin-top: var(--wa-space-xs);
       }
-
-      /* A value too long for its column shows in full on hover. Not a title
-         attribute: that would read the value a second time after the field
-         announces it. The empty alt text keeps the copy out of the
-         accessibility tree. */
-      .field {
-        position: relative;
-        min-width: 0;
-      }
-
-      .field[data-truncated]:hover:not(:focus-within)::after {
-        content: attr(data-full) / '';
-        position: absolute;
-        top: calc(100% + 2px);
-        left: 0;
-        z-index: 1;
-        width: max-content;
-        max-width: 280px;
-        padding: 3px 8px;
-        border-radius: 6px;
-        background: var(--wa-color-text);
-        color: var(--wa-form-control-background-color);
-        font-size: var(--wa-font-size-xs, 12px);
-        line-height: 17px;
-        overflow-wrap: anywhere;
-        pointer-events: none;
-      }
     `,
   ];
 
@@ -368,7 +341,23 @@ export class WcClientForm extends LitElement {
    */
   private pendingFocus: string | null = null;
 
+  private resizeObserver: ResizeObserver | null = null;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (typeof ResizeObserver === 'undefined') return;
+    this.resizeObserver = new ResizeObserver(this.syncTitles);
+    this.resizeObserver.observe(this);
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+  }
+
   protected updated(): void {
+    this.syncTitles();
     if (this.pendingFocus === null) return;
     const target = this.renderRoot.querySelector<HTMLElement>(this.pendingFocus);
     if (!target) return;
@@ -380,10 +369,12 @@ export class WcClientForm extends LitElement {
     return `[data-contact-name][data-row="${row}"]`;
   }
 
-  /** Lets the hover copy of a value show only when the field cuts it off. */
-  private markTruncated = (event: Event): void => {
-    const input = event.currentTarget as HTMLInputElement;
-    input.parentElement?.toggleAttribute('data-truncated', input.scrollWidth > input.clientWidth);
+  /** A cut-off value is offered in full as the field's tooltip, and only then. */
+  private syncTitles = (): void => {
+    for (const input of this.renderRoot.querySelectorAll<HTMLInputElement>('input.cell')) {
+      if (input.value !== '' && input.scrollWidth > input.clientWidth) input.title = input.value;
+      else input.removeAttribute('title');
+    }
   };
 
   private emit(next: Partial<ClientFormValue>): void {
@@ -511,56 +502,47 @@ export class WcClientForm extends LitElement {
           >${billing ? 'To' : 'Cc'}</span
         >
         <div class="cells">
-          <span class="field" data-full=${contact.name || nothing}>
-            <input
-              class="cell name"
-              data-contact-name
-              data-row=${index}
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="Name"
-              aria-label=${label('Name')}
-              aria-describedby=${tagId}
-              .value=${contact.name}
-              ?disabled=${this.disabled}
-              @input=${this.handleContactField(index, 'name')}
-              @pointerenter=${this.markTruncated}
-            />
-          </span>
-          <span class="field" data-full=${contact.title || nothing}>
-            <input
-              class="cell title"
-              data-contact-title
-              data-row=${index}
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="Title"
-              aria-label=${label('Title')}
-              aria-describedby=${tagId}
-              .value=${contact.title}
-              ?disabled=${this.disabled}
-              @input=${this.handleContactField(index, 'title')}
-              @pointerenter=${this.markTruncated}
-            />
-          </span>
-          <span class="field" data-full=${contact.email || nothing}>
-            <input
-              class="cell email"
-              data-contact-email
-              data-row=${index}
-              type="email"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="Email"
-              aria-label=${label('Email')}
-              aria-describedby=${error ? `${tagId} ${errorId}` : tagId}
-              aria-invalid=${error ? 'true' : nothing}
-              .value=${contact.email}
-              ?disabled=${this.disabled}
-              @input=${this.handleContactField(index, 'email')}
-              @pointerenter=${this.markTruncated}
-            />
-          </span>
+          <input
+            class="cell name"
+            data-contact-name
+            data-row=${index}
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Name"
+            aria-label=${label('Name')}
+            aria-describedby=${tagId}
+            .value=${contact.name}
+            ?disabled=${this.disabled}
+            @input=${this.handleContactField(index, 'name')}
+          />
+          <input
+            class="cell title"
+            data-contact-title
+            data-row=${index}
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Title"
+            aria-label=${label('Title')}
+            aria-describedby=${tagId}
+            .value=${contact.title}
+            ?disabled=${this.disabled}
+            @input=${this.handleContactField(index, 'title')}
+          />
+          <input
+            class="cell email"
+            data-contact-email
+            data-row=${index}
+            type="email"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Email"
+            aria-label=${label('Email')}
+            aria-describedby=${error ? `${tagId} ${errorId}` : tagId}
+            aria-invalid=${error ? 'true' : nothing}
+            .value=${contact.email}
+            ?disabled=${this.disabled}
+            @input=${this.handleContactField(index, 'email')}
+          />
         </div>
         <wa-dropdown
           placement="bottom-end"

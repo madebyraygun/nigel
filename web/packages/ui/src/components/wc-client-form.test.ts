@@ -324,7 +324,7 @@ describe('wc-client-form', () => {
     }
   });
 
-  it('describes a refused Email by its error, and reads no value twice', async () => {
+  it('describes a refused Email by its error', async () => {
     const el = await mount({
       value: two,
       errors: { contacts: { 1: 'This address is already on the list' } },
@@ -335,25 +335,28 @@ describe('wc-client-form', () => {
       'Cc',
       'This address is already on the list',
     ]);
-    // A title would be announced after the value it repeats.
-    expect(el.shadowRoot?.querySelectorAll('[data-contact] input[title]')).toHaveLength(0);
   });
 
-  it('offers the full value on hover only when the field cuts it off', async () => {
-    const el = await mount({ value: filled });
-    const input = el.shadowRoot!.querySelector<HTMLInputElement>('[data-contact-email]')!;
-    const field = input.parentElement!;
-    expect(field.dataset.full).toBe('ap@acme.test');
-    const widths = (scroll: number, client: number) => {
+  it('gives a cut-off value a title, and a value that fits none', async () => {
+    // jsdom lays nothing out, so each field reports the widths it is given.
+    const widths = (input: HTMLInputElement, scroll: number, client: number) => {
       Object.defineProperty(input, 'scrollWidth', { configurable: true, value: scroll });
       Object.defineProperty(input, 'clientWidth', { configurable: true, value: client });
     };
-    widths(240, 120);
-    input.dispatchEvent(new Event('pointerenter'));
-    expect(field.hasAttribute('data-truncated')).toBe(true);
-    widths(80, 120);
-    input.dispatchEvent(new Event('pointerenter'));
-    expect(field.hasAttribute('data-truncated')).toBe(false);
+    const el = await mount({ value: filled });
+    const email = el.shadowRoot!.querySelector<HTMLInputElement>('[data-contact-email]')!;
+    const name = el.shadowRoot!.querySelector<HTMLInputElement>('[data-contact-name]')!;
+    widths(email, 240, 120);
+    widths(name, 80, 120);
+    el.requestUpdate();
+    await el.updateComplete;
+    expect(email.title).toBe('ap@acme.test');
+    expect(name.hasAttribute('title')).toBe(false);
+
+    widths(email, 100, 120);
+    el.requestUpdate();
+    await el.updateComplete;
+    expect(email.hasAttribute('title')).toBe(false);
   });
 
   it('explains To and Cc once there are two contacts', async () => {
