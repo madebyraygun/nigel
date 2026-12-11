@@ -6,7 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-08-17 13:27'
-updated_date: '2026-10-23 19:48'
+updated_date: '2026-12-11 15:42'
 labels:
   - epic
   - invoicing
@@ -53,4 +53,6 @@ Config and the publisher first, then the compose mailer and attested sent, then 
 
 <!-- SECTION:NOTES:BEGIN -->
 Direction (decision-12): local delivery builds the same delivery package as Nigel Cloud delivery (only the published item), so the two are interchangeable behind one interface.
+
+A prerequisite for the Mac app, not an extra: `local` is the Mac app user's default delivery, and without it a store user cannot send an invoice at all. Epic 150 depends on this epic, and 2.0 ships it whether or not Nigel Cloud is ready (decision-9, decision-11).
 <!-- SECTION:NOTES:END -->

@@ -32,25 +32,38 @@ status=0
 # are already public — and the tree is clean, so any hit is a regression.
 # nigel.rygn.io is the project's own Pages domain and is deliberately kept.
 gate='Raygun|RAYGUN|\bDalton\b|\bRooney\b|(^|[^.a-z])rygn\.io|/Users/[a-z]|P\.O\. Box'
+# The policy and product documents name the org as the trademark owner and as Nigel's
+# maker: org identity in the sense described above, not book data. There, and only
+# there, the bare name `Raygun` passes; every other identity string is still gated, and
+# the name stays gated in code, tests, fixtures, templates and every other doc.
+org_paths=('TRADEMARK.md' 'docs/product/' 'backlog/decisions/')
+org_gate='RAYGUN|\bDalton\b|\bRooney\b|(^|[^.a-z])rygn\.io|/Users/[a-z]|P\.O\. Box'
 # Fixture and placeholder values are allowed; anything else shaped like them is not.
 # Stated as an allowlist so the real values never have to appear in this file.
-# The licensing entity's legal name is org metadata in the sense described above: the
-# CLA has no force unless it names the actual licensor.
+# The org's legal name is org metadata in the sense described above.
 allow='P\.O\. Box 1234|/Users/(sam|you|<|\$)|Raygun Design, LLC'
 
 # Real book figures are large and oddly precise; statutory and fixture amounts are
 # neither. Prose only — Rust test constants are not where this leaks. Advisory.
 warn='\$[0-9]{2,3},[0-9]{3}\.[0-9]{2}|\b[0-9]{2}-[0-9]{7}\b|\b[0-9]{3}-[0-9]{2}-[0-9]{4}\b'
 
+not_org=()
+for path in "${org_paths[@]}"; do not_org+=(":(exclude)$path"); done
+
 if [ "$mode" = "--staged" ]; then
-  gate_subject=$(git diff --cached -U0 -- . ":(exclude)$self" | grep '^+' | grep -v '^+++')
+  gate_subject=$(git diff --cached -U0 -- . ":(exclude)$self" "${not_org[@]}" | grep '^+' | grep -v '^+++')
+  org_subject=$(git diff --cached -U0 -- "${org_paths[@]}" | grep '^+' | grep -v '^+++')
   warn_subject=$(git diff --cached -U0 -- 'backlog/' 'docs/' '*.md' | grep '^+' | grep -v '^+++')
 else
-  gate_subject=$(git grep -nIE "$gate" -- . ':(exclude)site/' ":(exclude)$self" 2>/dev/null)
+  gate_subject=$(git grep -nIE "$gate" -- . ':(exclude)site/' ":(exclude)$self" "${not_org[@]}" 2>/dev/null)
+  org_subject=$(git grep -nIE "$org_gate" -- "${org_paths[@]}" 2>/dev/null)
   warn_subject=$(git grep -nIE "$warn" -- 'backlog/' 'docs/' 2>/dev/null)
 fi
 
-hits=$(printf '%s\n' "$gate_subject" | grep -E "$gate" | grep -vE "$allow" || true)
+hits=$( {
+  printf '%s\n' "$gate_subject" | grep -E "$gate"
+  printf '%s\n' "$org_subject" | grep -E "$org_gate"
+} | grep -vE "$allow" || true)
 if [ -n "$hits" ]; then
   echo "FAIL: identity strings that must not be committed"
   printf '%s\n' "$hits" | sed 's/^/  /'

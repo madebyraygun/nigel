@@ -412,9 +412,9 @@ asks for a system OpenSSL.
 ## Where builds come from
 
 This repository's CI compiles and tests the desktop crate on Linux and macOS, and publishes
-no installer and no update manifest. The signed, notarized, auto-updating build is sold, and
-`backlog/decisions/decision-3` records why producing it here would put the packaging, the
-signing identities and the update feed in a public repository.
+no installer and no update manifest. The Mac app is to be a free download from the Mac App
+Store, packaged, signed and uploaded outside this repository so that the signing identities
+and store credentials stay out of a public one (`backlog/decisions/decision-3`).
 
 The source is MIT, so building it yourself is supported rather than tolerated: a checkout,
 `npm run build` in `web/`, and `cargo run` from `crates/nigel-desktop` gives the same
