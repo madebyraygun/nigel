@@ -2,9 +2,10 @@ use clap::{CommandFactory, Parser};
 
 use nigel::cli::{
     self, AccountsCommands, BrowseCommands, CategoriesCommands, Cli, ClientCommands, Commands,
-    DocumentCommands, EmailCommands, ImportsCommands, InvoiceCommands, InvoiceRemindCommands,
-    InvoiceScheduleCommands, InvoiceTemplateCommands, PasswordCommand, ReportCommands,
-    RulesCommands, SyncCommands, UserCommands,
+    DocumentCommands, EmailCommands, ImportsCommands, InvoiceCommands,
+    InvoiceRemindCadenceCommands, InvoiceRemindCommands, InvoiceScheduleCommands,
+    InvoiceTemplateCommands, PasswordCommand, ReportCommands, RulesCommands, SyncCommands,
+    UserCommands,
 };
 use nigel_core::error;
 
@@ -495,6 +496,23 @@ fn dispatch(command: Commands) -> error::Result<()> {
                 InvoiceRemindCommands::Disable => {
                     cli::invoice_remind::set_global(false, false, &cli::today())
                 }
+                InvoiceRemindCommands::Cadence { due, command } => match command {
+                    None => cli::invoice_remind::show_cadence(due.as_deref(), &cli::today()),
+                    Some(InvoiceRemindCadenceCommands::Set {
+                        before,
+                        after,
+                        every,
+                        stop_after,
+                    }) => cli::invoice_remind::set_cadence(
+                        nigel_core::invoicing::cadence::Cadence {
+                            before,
+                            after,
+                            every,
+                            stop_after_days: stop_after,
+                        },
+                        &cli::today(),
+                    ),
+                },
             },
             InvoiceCommands::Schedule { command } => match command {
                 InvoiceScheduleCommands::Add {

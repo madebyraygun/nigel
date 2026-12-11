@@ -116,8 +116,8 @@ struct InvoiceDetail {
     /// discharged, the ones still to come as of `as_of`, and why none are when
     /// none are.
     reminders: ReminderState,
-    /// Why `reminders.pending` was worked out on the default cadence: the
-    /// settings file could not be read. Absent when it was.
+    /// Why `reminders.pending` may not match settings.json: the file could not
+    /// be read, so its deprecated `reminder_offsets` were not. Absent when it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     reminders_warning: Option<String>,
 }
@@ -173,16 +173,16 @@ fn detail_for(conn: &Connection, invoice: Invoice, today: &str) -> ApiResult<Inv
     // Only what is still to come depends on settings, and pay and send read
     // the detail after their write has committed: a broken settings.json is
     // a warning on the screen, never a failed request that invites a retry.
-    let (offsets, reminders_warning) = match crate::settings::try_load_settings() {
+    let (legacy, reminders_warning) = match crate::settings::try_load_settings() {
         Ok(settings) => (settings.reminder_offsets, None),
         Err(e) => (
-            reminders::DEFAULT_OFFSETS.to_vec(),
+            None,
             Some(format!(
-                "Upcoming reminders are shown on the default cadence: {e}"
+                "Upcoming reminders are shown without settings.json, which could not be read: {e}"
             )),
         ),
     };
-    let policy = reminders::reminder_policy(conn, &offsets)?;
+    let policy = reminders::reminder_policy(conn, legacy.as_deref())?;
     let reminders = reminders::reminder_state(conn, &invoice, paid, &policy, today)?;
 
     let invoice = inv::with_effective_status(invoice, paid, today);
@@ -1497,9 +1497,12 @@ mod tests {
             reminders["pending"],
             json!([
                 {"offsetDays": 14, "dueOn": "2026-04-20"},
-                {"offsetDays": 30, "dueOn": "2026-05-06"},
-            ])
+                {"offsetDays": 21, "dueOn": "2026-04-27"},
+                {"offsetDays": 28, "dueOn": "2026-05-04"},
+            ]),
+            "the default cadence, its repeats shown a few at a time"
         );
+        assert_eq!(reminders["then"], "every week until paid", "{body}");
 
         // The other reasons nothing is pending, read off the seeded invoices.
         for (number, stopped) in [

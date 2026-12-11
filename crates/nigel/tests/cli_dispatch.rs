@@ -6010,7 +6010,9 @@ fn reminders_are_off_until_enabled_from_the_cli() {
 
     remind(&env, &["enable", "--yes"]).success().stdout(
         predicate::str::contains("Reminders are on.")
-            .and(predicate::str::contains("-3, +1, +7, +14, +30"))
+            .and(predicate::str::contains(
+                "Cadence: 3 days before, 7 days after, then every week until paid.",
+            ))
             .and(predicate::str::contains("#1248  Acme Co")),
     );
     remind(&env, &["run", "--today", "2026-09-01", "--dry-run"])
@@ -6028,6 +6030,67 @@ fn reminders_are_off_until_enabled_from_the_cli() {
     remind(&env, &["run"])
         .success()
         .stdout(predicate::str::contains("Reminders are off."));
+}
+
+#[test]
+fn the_reminder_cadence_is_shown_and_saved_from_the_cli() {
+    let env = TestEnv::new();
+    init_with_an_open_invoice(&env);
+
+    remind(&env, &["cadence", "--due", "2027-01-15"])
+        .success()
+        .stdout(
+            predicate::str::contains(
+                "Cadence: 3 days before, 7 days after, then every week until paid.",
+            )
+            .and(predicate::str::contains("This is the default"))
+            .and(predicate::str::contains("  2027-01-22  7 days after due"))
+            .and(predicate::str::contains("  then every week until paid")),
+        );
+
+    remind(
+        &env,
+        &[
+            "cadence",
+            "set",
+            "--before",
+            "3",
+            "--after",
+            "7",
+            "--every",
+            "14",
+            "--stop-after",
+            "60",
+        ],
+    )
+    .success()
+    .stdout(
+        predicate::str::contains(
+            "Cadence saved: 3 days before, 7 days after, then every 2 weeks until 60 days overdue.",
+        )
+        .and(predicate::str::contains("passed over, not sent late")),
+    );
+    remind(&env, &["cadence", "--due", "2027-01-15"])
+        .success()
+        .stdout(
+            predicate::str::contains("every 2 weeks until 60 days overdue")
+                .and(predicate::str::contains("This is the default").not())
+                .and(predicate::str::contains("  2027-03-05  49 days after due"))
+                .and(predicate::str::contains("  then").not()),
+        );
+
+    // Refused whole: nothing is saved.
+    remind(&env, &["cadence", "set", "--after", "0"])
+        .failure()
+        .stderr(predicate::str::contains("from 1 to 365"));
+    remind(&env, &["cadence", "set", "--after", "7,7"])
+        .failure()
+        .stderr(predicate::str::contains("listed twice"));
+    remind(&env, &["cadence"])
+        .success()
+        .stdout(predicate::str::contains(
+            "every 2 weeks until 60 days overdue",
+        ));
 }
 
 /// A live run checks Stripe for payments before it mails anyone, so without a

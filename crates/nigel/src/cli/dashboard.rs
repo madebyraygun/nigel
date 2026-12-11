@@ -786,10 +786,14 @@ impl Dashboard {
             },
             8 => {
                 let offsets = nigel_core::settings::load_settings().reminder_offsets;
-                let reminders = nigel_core::invoicing::reminders::reminder_policy(conn, &offsets)
-                    .unwrap_or_else(|_| {
-                        nigel_core::invoicing::reminders::ReminderPolicy::new(false, &offsets)
-                    });
+                let reminders =
+                    nigel_core::invoicing::reminders::reminder_policy(conn, offsets.as_deref())
+                        .unwrap_or_else(|_| {
+                            nigel_core::invoicing::reminders::ReminderPolicy::with_cadence(
+                                false,
+                                nigel_core::invoicing::cadence::Cadence::default(),
+                            )
+                        });
                 self.screen = DashboardScreen::Invoices(
                     InvoiceManager::new(conn, &self.greeting).with_reminder_policy(reminders),
                 )

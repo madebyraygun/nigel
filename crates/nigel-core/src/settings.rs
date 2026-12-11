@@ -8,8 +8,19 @@ fn default_true() -> bool {
     true
 }
 
-fn default_reminder_offsets() -> Vec<i64> {
-    crate::invoicing::reminders::DEFAULT_OFFSETS.to_vec()
+/// `reminder_offsets` as written, except the former default: every save of
+/// settings.json wrote that back whether or not anyone chose it, so it reads
+/// as unset and the books' own cadence, or the current default, applies.
+fn chosen_reminder_offsets<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<i64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let offsets = Option::<Vec<i64>>::deserialize(deserializer)?;
+    Ok(offsets.filter(|offsets| {
+        offsets.as_slice() != crate::invoicing::cadence::FORMER_DEFAULT_OFFSETS.as_slice()
+    }))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,10 +66,15 @@ pub struct Settings {
     pub server_public_url: Option<String>,
     #[serde(default)]
     pub client_ip_header: Option<String>,
-    /// The reminder cadence, in days relative to an invoice's due date —
-    /// negative before it, positive after.
-    #[serde(default = "default_reminder_offsets")]
-    pub reminder_offsets: Vec<i64>,
+    /// Deprecated: the reminder cadence belongs to the books. Days relative to
+    /// an invoice's due date — negative before it, positive after — read as
+    /// the books' cadence until one is saved in them.
+    #[serde(
+        default,
+        deserialize_with = "chosen_reminder_offsets",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reminder_offsets: Option<Vec<i64>>,
     /// Where the operator notices go: a client's acceptance of a document and
     /// every recorded payment. Unset sends nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,7 +109,7 @@ impl Default for Settings {
             document_response_url: None,
             server_public_url: None,
             client_ip_header: None,
-            reminder_offsets: default_reminder_offsets(),
+            reminder_offsets: None,
             notify_email: None,
             simplefin_access_url: None,
         }
@@ -926,10 +942,39 @@ mod tests {
     }
 
     #[test]
-    fn a_settings_file_from_before_reminders_has_the_default_cadence() {
+    fn a_settings_file_without_reminder_offsets_names_no_cadence() {
         let json = r#"{"data_dir": "/tmp/t", "from_email": "billing@mg.example.com"}"#;
         let s: Settings = serde_json::from_str(json).unwrap();
-        assert_eq!(s.reminder_offsets, vec![-3, 1, 7, 14, 30]);
+        assert_eq!(s.reminder_offsets, None);
+        let written = serde_json::to_string(&s).unwrap();
+        assert!(!written.contains("reminder_offsets"), "{written}");
+    }
+
+    #[test]
+    fn the_former_default_written_back_by_every_save_names_no_cadence() {
+        let json = r#"{"data_dir": "/tmp/t", "reminder_offsets": [-3, 1, 7, 14, 30]}"#;
+        let s: Settings = serde_json::from_str(json).unwrap();
+        assert_eq!(s.reminder_offsets, None);
+    }
+
+    #[test]
+    fn reminder_offsets_someone_chose_are_kept() {
+        for (json, offsets) in [
+            (
+                r#"{"data_dir": "/tmp/t", "reminder_offsets": [-5, 10]}"#,
+                vec![-5, 10],
+            ),
+            (r#"{"data_dir": "/tmp/t", "reminder_offsets": []}"#, vec![]),
+        ] {
+            let s: Settings = serde_json::from_str(json).unwrap();
+            assert_eq!(s.reminder_offsets, Some(offsets), "{json}");
+            let again: Settings =
+                serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+            assert_eq!(
+                again.reminder_offsets, s.reminder_offsets,
+                "kept across a save"
+            );
+        }
     }
 
     #[test]
