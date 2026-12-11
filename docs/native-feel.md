@@ -88,12 +88,16 @@ iOS Safari zooms the page when someone focuses a field whose text is under
 16px, and the app never reloads to undo it, so a zoom taken on the sign-in
 form leaves the dashboard behind it wider than the phone. Under
 `(pointer: coarse)` the theme sets `--nc-font-size-field-floor` to 16px
-(0px under a mouse), and every field that takes typing reads
-`max(<its size>, var(--nc-font-size-field-floor))`: Web Awesome fields
-through `--wa-form-control-value-font-size`, `wa-textarea` through a part
-rule in `controlsCss`, and a native `input`, `textarea` or `select` in its
-own rule. `field-font-floor.test.ts` in `apps/app` scans the app and
-`@nigel/ui` for a field that sets its font without it. Zoom itself stays
+(0px under a mouse), and every text field reads
+`max(<its size>, var(--nc-font-size-field-floor))`: `wa-input` through
+`--wa-form-control-value-font-size`, `wa-textarea` and `wa-select`'s display
+input through a part rule in `controlsCss`, and a native `input`, `textarea`
+or `select` in its own rule. `field-font-floor.test.ts` in `apps/app` scans
+the app, `@nigel/ui` and `@nigel/theme` for a rule that sets a field's font
+and whose last font declaration does not read the floor. It knows a field by
+element, by a class or id the same file puts on a native field, or by a Web
+Awesome field's `input`, `textarea` or `display-input` part. It reads source,
+so a native field with no font rule of its own is not seen. Zoom itself stays
 on: the viewport tag never carries `maximum-scale` or `user-scalable=no`.
 
 ## The shell

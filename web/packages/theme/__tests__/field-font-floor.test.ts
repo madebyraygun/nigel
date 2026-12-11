@@ -19,9 +19,9 @@ describe('field font floor', () => {
     );
   });
 
-  it('holds wa-textarea, which sets its text from its host, to the floor', () => {
+  it('holds wa-textarea and wa-select, which set their text from the host, to the floor', () => {
     expect(controlsCss.cssText).toMatch(
-      /wa-textarea::part\(textarea\)\s*\{\s*font-size:\s*max\(1em,\s*var\(--nc-font-size-field-floor\)\);/,
+      /wa-textarea::part\(textarea\),\s*wa-select::part\(display-input\)\s*\{\s*font-size:\s*max\(1em,\s*var\(--nc-font-size-field-floor\)\);/,
     );
   });
 });

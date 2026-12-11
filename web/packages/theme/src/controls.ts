@@ -284,9 +284,11 @@ export const controlsCss = css`
   }
 
   /* wa-input sets its value in --wa-form-control-value-font-size, which
-     carries the touch-screen floor from the theme. wa-textarea inherits its
-     host's size instead, so it is held to the same floor here. */
-  wa-textarea::part(textarea) {
+     carries the touch-screen floor from the theme. wa-textarea and
+     wa-select's display input inherit their host's size instead, so they are
+     held to the same floor here. */
+  wa-textarea::part(textarea),
+  wa-select::part(display-input) {
     font-size: max(1em, var(--nc-font-size-field-floor));
   }
 
