@@ -54,7 +54,7 @@ export class WcRegisterToolbar extends LitElement {
         font-size: var(--nc-font-size-control);
         color: var(--wa-color-text);
         --wa-form-control-height: 32px;
-        --wa-form-control-value-font-size: var(--nc-font-size-control);
+        --wa-form-control-value-font-size: max(var(--nc-font-size-control), var(--nc-font-size-field-floor));
         --wa-form-control-padding-inline: 10px;
       }
 

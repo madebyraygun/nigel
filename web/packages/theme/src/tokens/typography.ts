@@ -47,6 +47,12 @@ export const typographyCss = css`
     /* Every table's column and row headings, in every table. */
     --nc-font-weight-table-heading: 700;
 
+    /* The smallest text a field may set in. iOS Safari zooms the page when
+       someone focuses a field set below 16px, and the zoom outlasts the
+       screen they typed on, so on a touch screen every field reads
+       max(its own size, this). A mouse keeps the design's sizes. */
+    --nc-font-size-field-floor: 0px;
+
     --nc-letter-spacing-tight: -0.02em;
     --nc-letter-spacing-label: 0.08em;
 
@@ -58,5 +64,11 @@ export const typographyCss = css`
     /* Every figure in the app sets on tabular numerals. Inherited, so it
        reaches into every shadow root from here. */
     font-variant-numeric: tabular-nums;
+  }
+
+  @media (pointer: coarse) {
+    :root {
+      --nc-font-size-field-floor: 16px;
+    }
   }
 `;

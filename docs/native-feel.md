@@ -82,6 +82,24 @@ sentences — a client's billing address, an invoice's notes and terms, a
 memo — keep spellcheck on, because that is exactly the content a spelling
 correction is for.
 
+## Field text on a touch screen
+
+iOS Safari zooms the page when someone focuses a field whose text is under
+16px, and the app never reloads to undo it, so a zoom taken on the sign-in
+form leaves the dashboard behind it wider than the phone. Under
+`(pointer: coarse)` the theme sets `--nc-font-size-field-floor` to 16px
+(0px under a mouse), and every text field reads
+`max(<its size>, var(--nc-font-size-field-floor))`: `wa-input` through
+`--wa-form-control-value-font-size`, `wa-textarea` and `wa-select`'s display
+input through a part rule in `controlsCss`, and a native `input`, `textarea`
+or `select` in its own rule. `field-font-floor.test.ts` in `apps/app` scans
+the app, `@nigel/ui` and `@nigel/theme` for a rule that sets a field's font
+and whose last font declaration does not read the floor. It knows a field by
+element, by a class or id the same file puts on a native field, or by a Web
+Awesome field's `input`, `textarea` or `display-input` part. It reads source,
+so a native field with no font rule of its own is not seen. Zoom itself stays
+on: the viewport tag never carries `maximum-scale` or `user-scalable=no`.
+
 ## The shell
 
 The frame follows the app-refresh handoff (`docs/design/app-refresh/README.md`,

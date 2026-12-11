@@ -395,6 +395,7 @@ export class WcInvoiceForm extends LitElement {
 
       textarea {
         font: inherit;
+        font-size: max(1em, var(--nc-font-size-field-floor));
         width: 100%;
         box-sizing: border-box;
         padding: var(--wa-space-xs) var(--wa-space-s);

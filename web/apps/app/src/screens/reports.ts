@@ -164,6 +164,7 @@ export class NigelReportsScreen extends SignalWatcher(LitElement) {
 
     select {
       font: inherit;
+      font-size: max(1em, var(--nc-font-size-field-floor));
       padding: var(--wa-space-2xs, 4px) var(--wa-space-s, 8px);
       border: 1px solid var(--wa-color-border);
       border-radius: var(--wa-radius-sm, 6px);

@@ -125,7 +125,7 @@ export class WcCommandPalette extends LitElement {
       background: transparent;
       color: var(--wa-color-text);
       font: inherit;
-      font-size: 15px;
+      font-size: max(15px, var(--nc-font-size-field-floor));
       user-select: text;
       -webkit-user-select: text;
     }

@@ -77,6 +77,7 @@ export class WcReviewForm extends LitElement {
       width: 100%;
       box-sizing: border-box;
       font: inherit;
+      font-size: max(1em, var(--nc-font-size-field-floor));
       color: inherit;
       background: var(--wa-color-surface);
       border: 1px solid var(--wa-color-border);
