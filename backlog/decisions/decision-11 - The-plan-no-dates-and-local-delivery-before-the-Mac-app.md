@@ -29,24 +29,31 @@ Three constraints order what remains:
 
 No release has a date, the Mac App Store release included. The order is the decision.
 
-1. **Now: the users screen and role-aware menus.** The admin users screen and navigation
-   and actions gated by role (the second half of TASK-32.8).
+1. **Now, side by side: the users screen, and the Mac app's first phase.**
+   - **The users screen and role-aware menus.** The admin users screen and navigation and
+     actions gated by role (the second half of TASK-32.8).
+   - **The Mac app's first phase.** The Swift shell's phase 1 (144.1–144.5: the FFI
+     staticlib, the xcframework, the app scaffold, the bridge and hosted mode), sandboxed
+     from the first commit (150.1) with the books in a location the sandbox allows
+     (150.2), toward a TestFlight build. Alongside it, an audit of the features that exist
+     only in the CLI, so each gets the GUI the Mac app's user needs
+     (`docs/design-constraints.md`).
 2. **Next: the free-first housekeeping.** The docs, decisions and backlog are brought into
    line with the free-first strategy: `docs/product/foundation.md`, `TRADEMARK.md`, the
-   CLA's removal, decisions 2, 9 and 11, and the tasks they change (115.1–115.3, 33.5,
-   33.6, 144.14, 150, 151).
+   CLA's removal, decisions 2, 9 and 11, and the tasks they change (115, 115.1–115.3,
+   33.5, 33.6, 144.12, 144.14, 150, 150.4, 151).
 3. **Then the rest of 2.0, in the order Raygun's own books need it,** within the
    constraints above: integer money (59); retiring the TUI dashboard (decision-8); the rest
    of multiuser (32.4–32.7, the deployment guide 32.9, server packaging 151); invoices,
    contracts and the web app refresh; storage and secrets (163, then 161, then 160); and
    bookkeeper access to a self-hosted server (164).
-4. **When there is time: the Mac app, with local delivery first.**
+4. **The rest of the Mac app, with local delivery before any store release.**
    - **Local delivery (epic 114) is a prerequisite of the Mac app, not an extra.** It is
      the store user's default delivery, and epic 150 depends on it. It ships in or before
-     the Mac app's first release, whether or not Nigel Cloud is ready.
-   - **The Swift shell (epic 144) and the store work (epic 150)** follow. Remote mode
-     (144.16) waits on 32.2 and 32.9. The release (153) follows the App Review kit and
-     TestFlight (150.8–150.10).
+     the Mac app's first store release, whether or not Nigel Cloud is ready.
+   - **The Swift shell's later phases (epic 144) and the rest of the store work (epic
+     150)** follow phase 1. Remote mode (144.16) waits on 32.2 and 32.9. The release (153)
+     follows the App Review kit and TestFlight (150.8–150.10).
 5. **When there is time, and on no dated path: Nigel Cloud.** Cloud delivery and the
    in-app purchase (115.3), then hosted documents (115.4) and encrypted backup and sync
    (115.5). 2.0 ships without Cloud if Cloud is not ready. Cloud's role in bookkeeper
@@ -54,7 +61,8 @@ No release has a date, the Mac App Store release included. The order is the deci
 
 ## Consequences
 
-- Work for Raygun's own books is never deferred for the Mac app or Nigel Cloud.
+- Nigel Cloud never delays work on Raygun's own books, and the Mac app runs beside that
+  work, not ahead of it.
 - Integer money still lands before the 2.0 release (decision-7), and its migration takes
   the next number when it lands.
 - Shared mode records who is signed in but not yet who changed each row. That is
