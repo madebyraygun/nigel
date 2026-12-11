@@ -1,15 +1,16 @@
 //! Documents: the list, one document in full, the active kinds, the sandboxed
-//! preview of the page a signer would receive, filing, editing and revising,
-//! the send, the manual responses, countersigning, withdrawal, the response
-//! sync and an executed document's signing record.
+//! preview of the page a signer would receive, filing, editing, replacing a
+//! draft's PDF and revising, the send, the manual responses, countersigning,
+//! withdrawal, the response sync and an executed document's signing record.
 //!
-//! A filed or revised PDF arrives as multipart and goes through the uploads
-//! spool like a statement does: its name is sanitized, its bytes must open with
-//! the PDF header, and it is parked owner-only on disk, read back, handed to the
-//! data layer and removed whatever the outcome.
+//! A PDF being filed, replacing a draft's or revising a document arrives as
+//! multipart and goes through the uploads spool like a statement does: its name
+//! is sanitized, its bytes must open with the PDF header, and it is parked
+//! owner-only on disk, read back, handed to the data layer and removed whatever
+//! the outcome.
 //!
 //! Every `can*` flag the detail response reports is `guards::can` — the table
-//! the data layer enforces — plus the archived-client check for the two actions
+//! the data layer enforces — plus the archived-client check for the actions
 //! whose data-layer functions make it, so a flag never disagrees with the 409
 //! it predicts.
 //!
@@ -45,6 +46,7 @@ use crate::documents::record::{
 use crate::documents::render::{
     attachment_name, render_recipient_page, CcClosing, PageContext, PageRecipient, PageState,
 };
+use crate::documents::replace::replace_draft_pdf;
 use crate::documents::send::{
     default_signer, preview_document_email, preview_recipients, send_document_traced,
     with_carried_ccs, DocumentSendStep, RecipientLink, SendContext,
@@ -95,6 +97,10 @@ pub fn routes() -> Router<AppState> {
         .route("/documents/{id}/countersign", post(countersign))
         .route("/documents/{id}/withdraw", post(withdraw))
         .route("/documents/{id}/revise", post(revise).layer(upload_limit()))
+        .route(
+            "/documents/{id}/replace",
+            post(replace).layer(upload_limit()),
+        )
         .route("/documents/{id}/preview", get(preview_html))
         .route("/documents/{id}/preview.pdf", get(preview_pdf))
         .route(
@@ -125,6 +131,7 @@ struct DocumentDetail {
     client_name: String,
     versions: Vec<VersionDetail>,
     can_edit: bool,
+    can_replace: bool,
     can_send: bool,
     can_revise: bool,
     can_accept: bool,
@@ -262,6 +269,7 @@ fn detail_for(conn: &Connection, data_dir: &Path, id: i64) -> ApiResult<Document
         client_name: record.client_name,
         versions,
         can_edit: can(status, Action::Edit),
+        can_replace: can(status, Action::Replace) && client_active,
         can_send: can(status, Action::Send) && client_active,
         can_revise: can(status, Action::Revise) && client_active,
         can_accept: can(status, Action::Accept),
@@ -525,6 +533,30 @@ async fn edit(
     Ok(Json(detail))
 }
 
+/// `POST /api/documents/{id}/replace` — swap the PDF of a draft's latest,
+/// unsent version, keeping its client, kind, title and version number.
+async fn replace(
+    State(state): State<AppState>,
+    ApiPath(id): ApiPath<i64>,
+    multipart: Result<Multipart, MultipartRejection>,
+) -> ApiResult<Json<DocumentDetail>> {
+    let (filename, bytes) = read_form(multipart).await?.pdf()?;
+    let today = crate::clock::today();
+
+    let detail = with_conn_api(&state, {
+        let state = state.clone();
+        move |conn| {
+            through_spool(&state.db_path(), &filename, &bytes, |pdf| {
+                replace_draft_pdf(conn, &state.data_dir(), id, pdf, &today)
+                    .map_err(|e| not_found_because(e, "document_not_found"))?;
+                detail_for(conn, &state.data_dir(), id)
+            })
+        }
+    })
+    .await?;
+    Ok(Json(detail))
+}
+
 /// `POST /api/documents/{id}/revise` — add a new draft version.
 ///
 /// When an earlier version was sent, its pages are closed and republished
@@ -605,6 +637,9 @@ struct SendRequest {
     /// The emails' opening paragraph: absent is the saved default, `""` is
     /// none, anything else is that text, trimmed.
     greeting: Option<String>,
+    /// The checksum of the PDF the sender looked at. When the draft now holds
+    /// another PDF the send is refused as `pdf_changed`.
+    checksum: Option<String>,
 }
 
 /// The body of an email preview request: the send's recipients and greeting,
@@ -787,6 +822,7 @@ fn send_with<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
         response_url,
         today,
         greeting: greeting.as_deref(),
+        expected_checksum: request.checksum.as_deref(),
     };
     let mut outcome = send_document_traced(conn, id, &recipients, &ctx, publisher, mailer, source)?;
     outcome.warnings.splice(0..0, carried_notes);
@@ -1925,13 +1961,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replacing_a_drafts_pdf_answers_the_detail_with_the_new_file() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let (app, token) = app_for(&db_path);
+        let before = ok_json(&app, "/api/documents/1", &token).await;
+        assert_eq!(before["canReplace"], true, "{before}");
+
+        let (status, body) = post_multipart(
+            &app,
+            "/api/documents/1/replace",
+            &token,
+            &[],
+            Some(("corrected.pdf", &new_pdf())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "draft", "{body}");
+        assert_eq!(body["title"], before["title"], "{body}");
+        assert_eq!(body["kind"], before["kind"], "{body}");
+        assert_eq!(body["versions"].as_array().unwrap().len(), 1, "{body}");
+        assert_ne!(
+            body["versions"][0]["checksum"], before["versions"][0]["checksum"],
+            "{body}"
+        );
+        let response = get_response(&app, "/api/documents/1/preview.pdf", &token).await;
+        assert_eq!(body_bytes(response).await, new_pdf());
+        assert_eq!(
+            std::fs::read_dir(crate::server::uploads::uploads_dir(&db_path))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn replacing_with_a_bad_pdf_is_a_400_and_the_draft_is_unchanged() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let (app, token) = app_for(&db_path);
+        let before = ok_json(&app, "/api/documents/1", &token).await;
+
+        let (status, body) = post_multipart(
+            &app,
+            "/api/documents/1/replace",
+            &token,
+            &[],
+            Some(("fake.pdf", b"<html>%PDF-1.7</html>")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let after = ok_json(&app, "/api/documents/1", &token).await;
+        assert_eq!(after["versions"], before["versions"]);
+    }
+
+    #[tokio::test]
+    async fn replacing_on_a_sent_document_is_a_409_pointing_to_revise() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let sent = sent_document(&db_path);
+        let (app, token) = app_for(&db_path);
+        let detail = ok_json(&app, &format!("/api/documents/{sent}"), &token).await;
+        assert_eq!(detail["canReplace"], false, "{detail}");
+
+        let (status, body) = post_multipart(
+            &app,
+            &format!("/api/documents/{sent}/replace"),
+            &token,
+            &[],
+            Some(("late.pdf", &new_pdf())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["details"]["reason"], "version_sent", "{body}");
+        assert!(body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("document revise"));
+    }
+
+    #[tokio::test]
     async fn the_multipart_routes_are_locked_with_the_database() {
         let _config = TempConfig::new();
         let (_dir, db_path) = seeded_db();
         encrypt(&db_path);
         let (app, token) = app_for(&db_path);
 
-        for uri in ["/api/documents", "/api/documents/1/revise"] {
+        for uri in [
+            "/api/documents",
+            "/api/documents/1/revise",
+            "/api/documents/1/replace",
+        ] {
             let (status, body) = post_multipart(
                 &app,
                 uri,
@@ -1960,6 +2080,7 @@ mod tests {
                 })
                 .collect(),
             cc: None,
+            checksum: None,
             greeting: None,
         }
     }
@@ -2095,6 +2216,67 @@ mod tests {
         };
         assert_eq!(err.into_response().status(), StatusCode::BAD_REQUEST);
         assert!(mailer.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn send_with_a_stale_checksum_is_a_409_and_emails_nobody() {
+        use axum::response::IntoResponse;
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let conn = crate::db::open_connection(&db_path, None).unwrap();
+        let mailer = FakeMailer::default();
+        let mut request = send_request(&[]);
+        request.checksum = Some(crate::documents::model::checksum_of(b"%PDF-1.7 previewed"));
+        let Err(err) = super::send_with(
+            &conn,
+            db_path.parent().unwrap(),
+            1,
+            request,
+            "Initech",
+            Some("https://docs.example.test/d/respond"),
+            "2026-10-05",
+            &FakeDocumentPublisher::default(),
+            &mailer,
+            &FakeResponseSource::default(),
+        ) else {
+            panic!("a send naming another PDF is refused");
+        };
+        assert_eq!(err.into_response().status(), StatusCode::CONFLICT);
+        assert!(mailer.sent.borrow().is_empty());
+    }
+
+    #[tokio::test]
+    async fn replacing_while_a_send_holds_recipients_is_a_409_send_in_progress() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        {
+            let conn = crate::db::open_connection(&db_path, None).unwrap();
+            let v = super::latest_version(&conn, 1).unwrap();
+            conn.execute(
+                "INSERT INTO document_recipients (version_id, role, name, email, token, position)
+                 VALUES (?1, 'signer', 'Pat Example', 'pat@acme.test', 'mid-send', 0)",
+                [v.id],
+            )
+            .unwrap();
+        }
+        let (app, token) = app_for(&db_path);
+        let before = ok_json(&app, "/api/documents/1", &token).await;
+        let (status, body) = post_multipart(
+            &app,
+            "/api/documents/1/replace",
+            &token,
+            &[],
+            Some(("corrected.pdf", &new_pdf())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["details"]["reason"], "send_in_progress");
+        assert_eq!(
+            body["error"]["message"],
+            "Document #1 has a send in progress, so its PDF cannot be replaced."
+        );
+        let after = ok_json(&app, "/api/documents/1", &token).await;
+        assert_eq!(after["versions"], before["versions"]);
     }
 
     /// A sent document with Alex copied on its latest version.

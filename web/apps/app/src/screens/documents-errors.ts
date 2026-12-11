@@ -32,10 +32,15 @@ function missingKeysSentence(subject: string, missing: string[]): string {
  * **unrecognized 409 reason** does too, because inventing a sentence would
  * hide the only information there is.
  */
-export function documentsGuardrailMessage(error: unknown): string {
+export function documentsGuardrailMessage(error: unknown, action?: string): string {
   const details = conflictDetailsOf(error);
   if (details) {
     const sentence = conflictSentence(details);
+    // Only a replace is refused for a sent version with revise as the way on;
+    // a send meeting another send is not.
+    if (sentence && details.reason === 'version_sent' && action === 'replace') {
+      return `${sentence} To send a different PDF, revise the document.`;
+    }
     if (sentence) return sentence;
   }
 
@@ -68,10 +73,20 @@ function conflictSentence(details: ConflictDetails): string | null {
       return 'This PDF is already filed for this client.';
     case 'unchanged_revision':
       return 'This PDF is identical to the current version. A revision needs different content.';
+    case 'unchanged_pdf':
+      return 'This PDF is the one the draft already has, or matches an earlier version. Choose a different file.';
+    case 'send_in_progress':
+      return 'This draft has a send in progress, so its PDF cannot be replaced.';
+    case 'document_changed':
+      return 'This document changed while its PDF was being replaced. The view has been refreshed.';
     case 'signer_count':
       return 'A document is sent to exactly one signer.';
     case 'version_sent':
-      return 'That version has already been sent, so its recipients are fixed.';
+      return 'That version has already been sent, so its PDF and recipients are fixed. The view has been refreshed.';
+    case 'recipients_changed':
+      return 'Another send of this draft replaced this send’s recipients, so this send was not recorded. Check the document before sending again.';
+    case 'pdf_changed':
+      return 'The draft’s PDF was replaced after this send began, so the send was stopped. Check the new PDF and send again.';
     case 'signer_name_required':
       return 'The signer needs a name, because accepting means typing it.';
     case 'kind_inactive':

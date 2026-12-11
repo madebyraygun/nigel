@@ -2232,20 +2232,33 @@ typed; it does not have to match the signer's name on file.
 ```bash
 nigel document kinds                       # Proposal, Estimate, Agreement, …
 nigel document add --client 1 --kind Proposal --title "Website rebuild" --file ~/proposal.pdf
+nigel document replace 3 --file ~/proposal-fixed.pdf   # Swap the draft's PDF
 nigel document preview 3                   # Writes the pages and PDF locally; no network, no configuration
 nigel document send 3                      # Confirm, then publish and email
 nigel document send 3 --message "Here is the SOW we discussed."
 nigel document send 3 --no-message         # No greeting
 ```
 
-`add` files the PDF as a draft and prints its checksum. A new database starts
-with three kinds — Proposal, Estimate and Agreement. `kinds` lists the
-document kinds, including inactive ones; `kinds add`, `kinds rename <id> <name>`,
+`add` files the PDF as a draft and prints its checksum. `replace` swaps the PDF
+of a draft for another, keeping its client, kind and title, and prints the new
+checksum. A draft is the latest version while it is unsent: a newly filed
+document, or a revision that has not been sent yet. The version keeps its
+number, and the old file is not kept: an unsent version has no responses or
+signed copy. If an earlier send of the draft failed part-way, it may already
+have emailed the old PDF to someone; the next send gives everyone the new one.
+The new PDF passes the same checks as one being filed: it must be a PDF, the
+client must not be archived, and it must not already be filed for the client on
+another live document; the file the draft already has, or one identical to an
+earlier version, is refused too. Once the latest version is sent, `replace` is
+refused, naming the sent version: change the document with `revise` instead. A
+refused replace leaves the draft's PDF as it was. A new database starts with
+three kinds — Proposal, Estimate and Agreement. `kinds` lists the document
+kinds, including inactive ones; `kinds add`, `kinds rename <id> <name>`,
 `kinds deactivate <id>` and `kinds reactivate <id>` manage them; deactivating an
 inactive kind or reactivating an active one is refused. The web UI's Documents
 screen lists the inactive kinds under the filing form, each with a
-**Reactivate** button. `list` takes `--client`, `--status` and
-`--kind`, and `show` prints every version, its recipients and every response.
+**Reactivate** button. `list` takes `--client`, `--status` and `--kind`, and
+`show` prints every version, its recipients and every response.
 
 `preview` writes `<data_dir>/previews/document-<id>/` (or `<output-dir>/document-<id>/`): one
 page per recipient role, filled in with the client's billing contact as a
@@ -2533,7 +2546,7 @@ NIGEL_DB_PASSWORD="$(security find-generic-password -s nigel-db -w)" \
 **Documents** in the web UI lists documents with status and kind filters. Filing
 a PDF uses the file picker (drag-and-drop works in a browser only, not in the
 desktop app). The document screen shows every version, its recipients with their
-page links, and every response; **Send…**, **Revise…**, **Record acceptance…**,
+page links, and every response; **Send…**, **Edit…**, **Replace PDF…**, **Revise…**, **Record acceptance…**,
 **Record change request…**, **Record decline…**, **Countersign…**, **Withdraw…**
 and **Sync** are enabled by the server's guards, and Send and Sync stay disabled
 until their keys are configured. A preview shows the page the signer will

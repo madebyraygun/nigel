@@ -40,6 +40,7 @@ fn ctx(dir: &Path) -> SendContext<'_> {
         response_url: Some("https://docs.example.test/d/respond"),
         today: "2026-10-05",
         greeting: Some("Hi {{FULL_NAME}}, here it is."),
+        expected_checksum: None,
     }
 }
 
@@ -973,4 +974,108 @@ fn a_bad_saved_sign_off_refuses_a_send_with_ccs_and_leaves_a_closing_email_witho
         warnings[0].contains("without the email sign-off"),
         "{warnings:?}"
     );
+}
+
+#[test]
+fn replacing_a_revision_keeps_the_carried_ccs_and_they_get_the_new_pdf() {
+    use super::replace::replace_draft_pdf;
+    let (dir, conn) = test_conn();
+    let s = sent_with_cc(&conn, dir.path());
+    let doc = get_document(&conn, s.id).unwrap();
+    let old_cc = token_of(&conn, s.id, RecipientRole::Cc);
+    record_manual_change_request(&conn, s.id, "Pat Example", "Fix the dates", "2026-10-06")
+        .unwrap();
+    revise_with_republish(
+        &conn,
+        dir.path(),
+        s.id,
+        &fixture_pdf("v2"),
+        "2026-10-07",
+        "Initech",
+        Some(&s.publisher),
+        Some(&s.source),
+    )
+    .unwrap();
+    let v1_page = s.publisher.page(&doc.token, &old_cc).unwrap();
+
+    let corrected = fixture_pdf("v2, corrected");
+    let out = replace_draft_pdf(&conn, dir.path(), s.id, &corrected, "2026-10-08").unwrap();
+
+    assert_eq!(out.version, 2);
+    assert_eq!(
+        s.publisher.page(&doc.token, &old_cc).unwrap(),
+        v1_page,
+        "the sent version's CC page is not touched by a draft's replace"
+    );
+    let v1 = &versions(&conn, s.id).unwrap()[0];
+    assert_eq!(cc_recipients(&conn, v1.id).unwrap()[0].token, old_cc);
+    let carried = carried_over_ccs(&conn, s.id).unwrap();
+    assert_eq!(carried, [alex()]);
+
+    let mailer = FakeMailer::default();
+    let (next, notes) = with_carried_ccs(vec![pat()], carried);
+    assert!(notes.is_empty(), "{notes:?}");
+    send_document(
+        &conn,
+        s.id,
+        &next,
+        &ctx(dir.path()),
+        &s.publisher,
+        &mailer,
+        &s.source,
+    )
+    .unwrap();
+
+    let new_cc = token_of(&conn, s.id, RecipientRole::Cc);
+    assert_ne!(new_cc, old_cc);
+    let mail = mailer.sent.borrow();
+    let cc_mail = mail.iter().find(|m| m.to.contains("alex@")).unwrap();
+    assert!(cc_mail.text.contains("(version 2)"));
+    assert_eq!(cc_mail.attachments.len(), 1);
+    assert_eq!(
+        cc_mail.attachments[0].1, corrected,
+        "the CC gets the replaced PDF"
+    );
+    let v2 = latest_version(&conn, s.id).unwrap();
+    assert_eq!(v2.checksum, out.checksum);
+    assert!(s.publisher.page(&doc.token, &new_cc).is_some());
+}
+
+#[test]
+fn a_draft_frozen_with_a_cc_mid_send_refuses_a_replace() {
+    use super::model::gen_document_token;
+    use super::record::freeze_recipients;
+    use super::replace::replace_draft_pdf;
+    use crate::error::NigelError;
+    let (dir, conn) = test_conn();
+    let id = seed_document(
+        &conn,
+        dir.path(),
+        seed_client(&conn, "Cedar Systems"),
+        "Website rebuild",
+    );
+    let v = latest_version(&conn, id).unwrap();
+    freeze_recipients(
+        &conn,
+        v.id,
+        &v.checksum,
+        &[
+            (pat(), gen_document_token()),
+            (alex(), gen_document_token()),
+        ],
+    )
+    .unwrap();
+
+    let err =
+        replace_draft_pdf(&conn, dir.path(), id, &fixture_pdf("x"), "2026-10-09").unwrap_err();
+
+    assert!(matches!(
+        err,
+        NigelError::Conflict {
+            code: "send_in_progress",
+            ..
+        }
+    ));
+    assert_eq!(latest_version(&conn, id).unwrap().checksum, v.checksum);
+    assert_eq!(cc_recipients(&conn, v.id).unwrap().len(), 1);
 }

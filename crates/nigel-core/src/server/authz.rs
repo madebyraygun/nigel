@@ -183,6 +183,7 @@ pub const ROUTE_ROLES: &[(Method, &str, Access)] = &[
     (POST, "/api/documents/{id}/countersign", A),
     (POST, "/api/documents/{id}/withdraw", B),
     (POST, "/api/documents/{id}/revise", B),
+    (POST, "/api/documents/{id}/replace", B),
     (POST, "/api/documents/{id}/signing-record", B),
     (POST, "/api/document-kinds/{id}/reactivate", B),
 ];
@@ -424,6 +425,7 @@ POST   /api/documents/{id}/decline                     bookkeeper
 POST   /api/documents/{id}/countersign                 admin
 POST   /api/documents/{id}/withdraw                    bookkeeper
 POST   /api/documents/{id}/revise                      bookkeeper
+POST   /api/documents/{id}/replace                     bookkeeper
 POST   /api/documents/{id}/signing-record              bookkeeper
 POST   /api/document-kinds/{id}/reactivate             bookkeeper
 ";

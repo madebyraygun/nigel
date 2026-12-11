@@ -329,6 +329,7 @@ export function notFoundError(message: string): ApiError {
  */
 const DOCUMENT_GUARDS = {
   edit: ["draft"],
+  replace: ["draft"],
   send: ["draft"],
   revise: ["sent", "changes_requested"],
   accept: ["sent", "changes_requested"],
@@ -349,12 +350,13 @@ function documentAllows(
   );
 }
 
-/** The eight `can*` flags for a status, from the one table. */
+/** The `can*` flags for a status, from the one table. */
 export function documentFlags(
   status: DocumentStatus,
 ): Pick<
   DocumentDetail,
   | "canEdit"
+  | "canReplace"
   | "canSend"
   | "canRevise"
   | "canAccept"
@@ -366,6 +368,7 @@ export function documentFlags(
 > {
   return {
     canEdit: documentAllows(status, "edit"),
+    canReplace: documentAllows(status, "replace"),
     canSend: documentAllows(status, "send"),
     canRevise: documentAllows(status, "revise"),
     canAccept: documentAllows(status, "accept"),
@@ -1966,6 +1969,7 @@ export class FakeApiClient implements ApiClient {
   /** The send commits, but the server's reload of the document fails. */
   sendDocumentReloadFails = false;
   reviseDocumentError: Error | null = null;
+  replaceDocumentPdfError: Error | null = null;
   acceptDocumentError: Error | null = null;
   requestDocumentChangesError: Error | null = null;
   declineDocumentError: Error | null = null;
@@ -2191,6 +2195,22 @@ export class FakeApiClient implements ApiClient {
       ],
       linkPlaceholders: [DOCUMENT_LINK_PLACEHOLDER],
     };
+  }
+
+  async replaceDocumentPdf(id: number, file: File): Promise<DocumentDetail> {
+    this.calls.push(`replaceDocumentPdf:${id}:${file.name}`);
+    if (this.replaceDocumentPdfError) throw this.replaceDocumentPdfError;
+    return this.transition(id, "replace", (current) => {
+      const latest = current.versions[current.versions.length - 1];
+      const replaced: DocumentVersionDetail = {
+        ...latest,
+        checksum: `sha256:${String(this.nextDocumentRowId++).padStart(64, "f")}`,
+      };
+      return {
+        ...current,
+        versions: [...current.versions.slice(0, -1), replaced],
+      };
+    });
   }
 
   async reviseDocument(id: number, file: File): Promise<DocumentActionResult> {

@@ -19,6 +19,7 @@ use nigel_core::documents::record::{
     record_countersign, record_decline, record_manual_accept, record_manual_change_request,
 };
 use nigel_core::documents::render::CcClosing;
+use nigel_core::documents::replace::replace_draft_pdf;
 use nigel_core::documents::send::{
     default_signer, preview_document_email, send_document_traced, with_carried_ccs, write_preview,
     DocumentSendFailure, SendContext,
@@ -368,6 +369,7 @@ pub fn send(
         response_url: clients.response_url(),
         today,
         greeting: greeting.as_deref(),
+        expected_checksum: Some(&version.checksum),
     };
     let out = send_with(
         &conn,
@@ -449,6 +451,30 @@ pub(crate) fn decline_with<P: DocumentPublisher, R: ResponseSource, M: Mailer>(
         mailer,
     ));
     Ok(warnings)
+}
+
+pub fn replace(id: i64, file: &Path, today: &str) -> Result<()> {
+    let pdf = std::fs::read(file)
+        .map_err(|e| NigelError::Invalid(format!("Could not read {}: {e}", file.display())))?;
+    let data_dir = get_data_dir();
+    let conn = get_connection(&data_dir.join("nigel.db"))?;
+    println!("{}", replace_with(&conn, &data_dir, id, &pdf, today)?);
+    Ok(())
+}
+
+pub(crate) fn replace_with(
+    conn: &Connection,
+    data_dir: &Path,
+    id: i64,
+    pdf: &[u8],
+    today: &str,
+) -> Result<String> {
+    let outcome = replace_draft_pdf(conn, data_dir, id, pdf, today)?;
+    let document = get_document(conn, id)?;
+    Ok(format!(
+        "Replaced the PDF of document #{id}: {} (version {}, draft, {})",
+        document.title, outcome.version, outcome.checksum
+    ))
 }
 
 pub fn revise(id: i64, file: &Path, today: &str) -> Result<()> {
@@ -1080,6 +1106,7 @@ mod tests {
             response_url: None,
             today: "2026-10-05",
             greeting: None,
+            expected_checksum: None,
         };
         let (p, m, s) = (
             FakeDocumentPublisher::default(),
@@ -1125,6 +1152,22 @@ mod tests {
             .unwrap();
         assert_eq!(msg, format!("Withdrew document #{id}."));
         assert_eq!(warnings.len(), 2);
+    }
+
+    #[test]
+    fn replace_with_reports_the_version_and_its_new_checksum() {
+        let (dir, conn) = test_conn();
+        let client = seed_client(&conn, "Cedar Systems");
+        let id = seed_document(&conn, dir.path(), client, "Website rebuild");
+        let pdf = fixture_pdf("corrected");
+        let msg = replace_with(&conn, dir.path(), id, &pdf, "2026-10-06").unwrap();
+        assert_eq!(
+            msg,
+            format!(
+                "Replaced the PDF of document #{id}: Website rebuild (version 1, draft, {})",
+                nigel_core::documents::model::checksum_of(&pdf)
+            )
+        );
     }
 
     #[test]
@@ -1183,6 +1226,7 @@ mod tests {
             response_url: Some("https://docs.example.test/d/respond"),
             today: "2026-10-05",
             greeting: None,
+            expected_checksum: None,
         };
         send_with(
             conn,

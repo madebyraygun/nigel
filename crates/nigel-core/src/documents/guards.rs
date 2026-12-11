@@ -8,6 +8,7 @@ use crate::invoicing::clients::ensure_client_active_for;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Edit,
+    Replace,
     Send,
     Revise,
     Accept,
@@ -18,8 +19,9 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 8] = [
+    pub const ALL: [Action; 9] = [
         Action::Edit,
+        Action::Replace,
         Action::Send,
         Action::Revise,
         Action::Accept,
@@ -32,7 +34,7 @@ impl Action {
     pub fn allowed_from(self) -> &'static [DocumentStatus] {
         use DocumentStatus::*;
         match self {
-            Action::Edit | Action::Send => &[Draft],
+            Action::Edit | Action::Replace | Action::Send => &[Draft],
             Action::Revise | Action::Accept | Action::Decline => &[Sent, ChangesRequested],
             Action::RequestChanges => &[Sent],
             Action::Countersign => &[Accepted],
@@ -43,6 +45,7 @@ impl Action {
     pub fn describe(self) -> &'static str {
         match self {
             Action::Edit => "edited",
+            Action::Replace => "given a new PDF",
             Action::Send => "sent",
             Action::Revise => "revised",
             Action::Accept => "accepted",
@@ -103,8 +106,9 @@ mod tests {
     fn the_guard_table_matches_the_spec() {
         use Action::*;
         use DocumentStatus::*;
-        let expected: [(Action, &[DocumentStatus]); 8] = [
+        let expected: [(Action, &[DocumentStatus]); 9] = [
             (Edit, &[Draft]),
+            (Replace, &[Draft]),
             (Send, &[Draft]),
             (Revise, &[Sent, ChangesRequested]),
             (Accept, &[Sent, ChangesRequested]),

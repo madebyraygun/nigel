@@ -1297,6 +1297,12 @@ pub const ROUTE_SAMPLES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "POST",
+        "/api/documents/{id}/replace",
+        "/api/documents/1/replace",
+        "{}",
+    ),
+    (
+        "POST",
         "/api/documents/{id}/signing-record",
         "/api/documents/999/signing-record",
         "{}",
