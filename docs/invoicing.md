@@ -923,7 +923,7 @@ Every email a client receives from Nigel has a subject and a body you can
 rewrite: Settings → Emails in the web UI, or `nigel email`. Each starts as
 Nigel's own wording. Only an email you change is stored, as the
 `email_template.<key>.subject` and `email_template.<key>.body` metadata keys;
-an email you never touch sends exactly what it always has.
+an email with nothing saved goes out in the built-in wording.
 
 | Email | Key | Sent when |
 |---|---|---|
@@ -944,9 +944,9 @@ before the due date and a nudge after it.
 ### Template placeholders
 
 A template is plain text with `${name}` placeholders, under the same rules as
-the greetings: an unknown placeholder, or a `${` never closed, is refused; each
-part holds at most 2,000 characters; a subject is one line. Every email takes
-these:
+the greetings: an unknown placeholder, or a `${` never closed, is refused. A
+subject is one line of at most 200 characters, with no tab or other control
+character; a body holds at most 10,000. Every email takes these:
 
 | Placeholder | Fills with |
 |---|---|
@@ -972,10 +972,13 @@ email exists to deliver. A template without it is refused.
 `${greeting}`, `${signOff}`, `${subject}` and the blocks that run to several
 lines (`${invoiceDetails}`, `${lineItems}`, `${totals}`, `${notes}`, `${terms}`,
 `${paymentInstructions}`, `${ccLine}`, `${signedBy}`) belong in the body only.
-A paragraph whose placeholders all come out empty is left out, as is a line
-made only of empty placeholders, so `Notes:\n${notes}` disappears from an
-invoice with no notes. Attachments, such as the PDF, are added by Nigel, not
-the template.
+A paragraph that is nothing but placeholders, perhaps after a short label
+ending in a colon, is left out when they all come out empty, as is a line made
+only of empty placeholders: `Notes:\n${notes}` disappears from an invoice with
+no notes. Your own words always stay — `Late fees of 1.5% apply. ${notes}`
+keeps its sentence and drops only the empty notes. A subject that fills to
+nothing is replaced by the built-in subject, and the send says so.
+Attachments, such as the PDF, are added by Nigel, not the template.
 
 The built-in payment reminder, as a template:
 
@@ -997,24 +1000,35 @@ ${signOff}
 
 ### Previewing and testing
 
-Settings → Emails lists every email as Default or Edited. Editing one shows its
-placeholders and a preview, rebuilt as you type, filled from a sample client
-(Cedar Systems) with your own letterhead. **Send me a test** emails that sample
-to the signed-in user alone, with `[Test]` before the subject and a line saying
-no client received it; with no mail configured it is refused. **Reset to
-default** deletes the saved wording.
+Settings → Emails lists every email as Default, Edited or Needs attention.
+Editing one shows its placeholders and a preview, rebuilt as you type, filled
+from a sample client (Cedar Systems) with your own letterhead; the payment
+reminder previews both stages, three days before the due date and three days
+overdue. **Send me a test** emails that sample to you alone — your
+own address when signed in to a shared server, `notify_email` otherwise — with `[Test]` before the subject and a line saying no
+client received it; with no address or no mail configured it is refused.
+**Reset to default** deletes the saved wording. Only an admin can change the
+emails; anyone else signed in sees them read-only.
 
 A saved template is checked again when it is used. One that no longer passes
-refuses an invoice or document send, or a reminder run, before anything goes
-out. The emails that report something already recorded (declined, withdrawn,
-signed) go in the built-in wording instead, with a warning.
+is listed as **Needs attention**, with why and what it holds back, and stays
+open to edit or reset; the dashboard shows a warning until it is fixed. It
+stops an invoice or document send before anything goes out. An unattended run
+never stops silently: a reminder run still syncs Stripe and holds back each
+reminder due, and a schedule leaves each invoice it would have sent as a draft.
+Either run then emails you at `notify_email`, listing what did not go out, why,
+and that the fix is in Settings → Emails; the next reminder run sends the held
+reminders once the template is fixed. The emails that report something
+already recorded (declined, withdrawn, signed) go in the built-in wording
+instead, with a warning.
 
 ```bash
-nigel email list                                  # Every email, Default or Edited
+nigel email list                                  # Every email: Default, Edited, or Needs attention with why
 nigel email show reminder                         # Its template and placeholders
 nigel email set reminder --subject 'Invoice ${invoiceNumber} is ${dueStatus}'
 nigel email set reminder --body-file reminder.txt # Or --body '…', or --body-file - for stdin
 nigel email preview reminder                      # Filled from the sample client
+nigel email test reminder                         # Email that sample, marked [Test], to notify_email alone
 nigel email reset reminder                        # Back to the built-in wording
 ```
 

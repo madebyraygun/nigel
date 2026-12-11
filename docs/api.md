@@ -2750,15 +2750,20 @@ placeholders and how a template fills. `{key}` is one of `invoice`,
 
 `subject` and `body` are what is in effect: the saved text, or the default.
 `edited` is true when either differs from the default. A saved template that
-no longer passes its checks makes the `GET` fail with that refusal rather than
-show something that will not send.
+no longer passes its checks is still listed, with its saved text and a
+`problem` sentence saying what is wrong and what it holds back (for example,
+that no payment reminder is sent until it is fixed or reset); the other emails
+load as usual, and `PUT` and `DELETE` still work on it. `problem` is absent on
+a template that can be used.
 
 `PUT` saves both parts, each trimmed. A part equal to the default is not
 stored, so saving the default text is the same as a reset. A refusal is
 `422 greeting_invalid` with `details.field` `subject` or `body` and one of:
-`placeholder` (an unknown name), `unclosed`, `maxChars` (over 2,000
-characters), `empty`, `lineBreak` (a subject on more than one line) or
-`required` (the body lacks the link its email must carry, such as `payLink`).
+`placeholder` (an unknown name), `unclosed`, `maxChars` (the limit the part
+went over: 200 for a subject, 10,000 for a body), `empty`, `lineBreak` (a
+subject on more than one line), `controlCharacter` (a tab or other control
+character in a subject) or `required` (the body lacks the link its email must
+carry, such as `payLink`).
 Nothing is written on a refusal. `DELETE` removes both parts and answers the
 default.
 
@@ -2768,14 +2773,16 @@ document "Website rebuild proposal") with the letterhead's own business name,
 greeting and sign-off. It answers the `EmailPreview` the send dialogs use, with
 `[link created when sent]` where the link goes, and writes nothing. A part that
 matches the default previews through the built-in renderer, exactly as the
-email goes out.
+email goes out. The payment reminder previews two emails, each with a `label`
+naming its stage: `3 days before the due date`, then `3 days overdue`. Other
+emails have one and no `label`.
 
 `test` sends that sample, its subject prefixed `[Test] ` and its body opened by
 a line saying it is a test, to the signed-in operator alone: a shared-mode
 user's own address, or `notify_email` for the local owner. The body takes no
 recipient field, and an unknown field is refused. No address to send to is
 `409 no_operator_address`; Mailgun not set up is `409 mail_not_configured`. A
-test carries no attachments.
+test carries no attachments, and a reminder test is the overdue stage.
 
 ### Switching data directory
 
