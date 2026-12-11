@@ -605,7 +605,7 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
     let (frozen, displaced) =
         freeze_recipients_displacing(conn, version.id, &version.checksum, &set)
             .map_err(|e| (Step::Freeze, e))?;
-    let tokens: Vec<String> = frozen.iter().map(|r| r.token.clone()).collect();
+    let tokens: Vec<String> = set.iter().map(|(_, token)| token.clone()).collect();
     trace.frozen = Some((version.id, tokens.clone(), displaced));
     trace.done(Step::Freeze);
 

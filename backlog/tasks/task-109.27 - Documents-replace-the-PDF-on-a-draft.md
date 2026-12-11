@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@karim'
 created_date: '2026-12-10 22:44'
-updated_date: '2026-12-11 18:48'
+updated_date: '2026-12-11 19:37'
 labels: []
 dependencies: []
 parent_task_id: TASK-109
@@ -46,4 +46,6 @@ Nigel has no placed signature or form fields today: a document is a stored PDF, 
 PR #104 (madebyraygun/nigel), branch daltonrooney/replace-draft-pdf, awaiting review. documents::replace does the work; Action::Replace joins the guard table (draft only) and the detail gains canReplace. 409 reasons: unchanged_pdf, send_in_progress (recipients frozen on the version: a send under way or one that stopped part-way), document_changed (another replace landed first), pdf_changed (a send whose PDF was replaced after it loaded it, or that named another checksum), recipients_changed (another send of the draft replaced this send's recipients). version_sent is reused for a replace once the latest version is sent. The replace's transaction is the lock between a send and a replace: the server has no per-document lock. A send that stopped part-way blocks every replace until the draft is sent; a safe way to clear one (a frozen_at timestamp so a running send cannot be abandoned, plus a GUI) is a separate follow-up. documents/race_tests.rs runs a replace or a second send from inside a send's publisher on another connection, before and after the freeze, and threaded with barriers for a send that loses at freeze after a replace. A send that failed part-way can have published the old PDF and pages and emailed some recipients; the next send publishes over them, and docs say so. No migration. Placed fields: none exist in Nigel, so nothing to keep or flag; whoever builds field placement must decide what a replace does to fields on the old file.
 
 freeze_recipients_displacing keeps the rows a freeze took over (record::Displaced) in the send's trace; unfreeze_restoring deletes the send's own tokens and, in the same immediate transaction, puts those rows back when nothing else is frozen. A send's rows are removed only by that send. Two plain concurrent sends overwriting each other's manifest predates this PR and is on the stuck-send follow-up (T-6X8N9E). A read error names a moved-aside or staged file only when its bytes hash to the recorded checksum; the replace syncs the directory after the rename-in, before the commit, and recovery also puts back a staged file holding the recorded checksum.
+
+A freeze reads its frozen rows inside its transaction, and a send takes its own tokens from the set it froze, never from a read after the commit; a test-only AFTER_FREEZE_COMMIT hook covers the gap. Taken-over rows are put back under new ids, keyed by token.
 <!-- SECTION:NOTES:END -->

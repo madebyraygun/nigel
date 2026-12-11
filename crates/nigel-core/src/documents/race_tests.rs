@@ -618,8 +618,105 @@ fn a_rollback_with_nothing_else_frozen_puts_back_the_rows_it_took_over() {
 
     let rows = |r: Vec<super::model::Recipient>| -> Vec<_> {
         r.into_iter()
-            .map(|r| (r.id, r.role, r.name, r.email, r.token, r.position))
+            .map(|r| (r.role, r.name, r.email, r.token, r.position))
             .collect()
     };
     assert_eq!(rows(page_recipients(&conn, v.id).unwrap()), rows(first));
+}
+
+/// Send C's freeze commits in the gap after send S's: S takes as its own only
+/// the tokens it froze, so its failure leaves C's rows and a replace is still
+/// refused while C runs.
+#[test]
+fn a_freeze_committing_just_after_another_is_not_taken_as_its_own() {
+    use super::model::gen_document_token;
+    use super::record::{freeze_recipients_displacing, AFTER_FREEZE_COMMIT};
+
+    let (dir, conn) = test_conn();
+    let (id, _) = draft(&conn, dir.path());
+    let db = dir.path().join("t.db");
+    let c_token = gen_document_token();
+    let fired = std::rc::Rc::new(std::cell::Cell::new(false));
+    AFTER_FREEZE_COMMIT.with(|h| {
+        let (db, c_token, fired) = (db.clone(), c_token.clone(), fired.clone());
+        *h.borrow_mut() = Some(Box::new(move || {
+            if fired.replace(true) {
+                return;
+            }
+            let other = crate::db::get_connection(&db).unwrap();
+            let v = latest_version(&other, id).unwrap();
+            freeze_recipients_displacing(&other, v.id, &v.checksum, &[(pat(), c_token.clone())])
+                .unwrap();
+        }));
+    });
+    let failing = FakeDocumentPublisher {
+        fail_when_key_contains: Some("document.pdf".into()),
+        ..Default::default()
+    };
+    let s = send_document_traced(
+        &conn,
+        id,
+        &[pat()],
+        &ctx(dir.path()),
+        &failing,
+        &FakeMailer::default(),
+        &FakeResponseSource::default(),
+    );
+    AFTER_FREEZE_COMMIT.with(|h| *h.borrow_mut() = None);
+
+    assert!(fired.get());
+    let s = s.expect_err("S fails at its publish");
+    assert_eq!(s.step, DocumentSendStep::Publish);
+    assert!(s.cleanup_warnings.is_empty(), "{:?}", s.cleanup_warnings);
+    let v = latest_version(&conn, id).unwrap();
+    let left: Vec<String> = page_recipients(&conn, v.id)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.token)
+        .collect();
+    assert_eq!(left, [c_token], "C's rows stand");
+    let r = replace_draft_pdf(
+        &conn,
+        dir.path(),
+        id,
+        &fixture_pdf("while C is live"),
+        "2026-10-05",
+    );
+    assert_eq!(code(&r.unwrap_err()), "send_in_progress");
+}
+
+/// A taken-over row whose id another row has since been given is put back
+/// under a new id: its token is what the earlier send knows it by.
+#[test]
+fn a_put_back_row_whose_id_was_taken_gets_a_new_one() {
+    use super::model::gen_document_token;
+    use super::record::{freeze_recipients_displacing, unfreeze_restoring};
+
+    let (dir, conn) = test_conn();
+    let (id, _) = draft(&conn, dir.path());
+    let v = latest_version(&conn, id).unwrap();
+    let a = gen_document_token();
+    freeze_recipients_displacing(&conn, v.id, &v.checksum, &[(pat(), a.clone())]).unwrap();
+    let a_id = page_recipients(&conn, v.id).unwrap()[0].id;
+    let b = gen_document_token();
+    let (_, from_a) =
+        freeze_recipients_displacing(&conn, v.id, &v.checksum, &[(pat(), b.clone())]).unwrap();
+    let other = seed_document(&conn, dir.path(), seed_client(&conn, "Juniper Labs"), "NDA");
+    let ov = latest_version(&conn, other).unwrap();
+    let elsewhere = gen_document_token();
+    freeze_recipients_displacing(&conn, ov.id, &ov.checksum, &[(pat(), elsewhere.clone())])
+        .unwrap();
+    for (id, token) in [(a_id + 1000, &b), (a_id, &elsewhere)] {
+        conn.execute(
+            "UPDATE document_recipients SET id = ?1 WHERE token = ?2",
+            rusqlite::params![id, token],
+        )
+        .unwrap();
+    }
+
+    unfreeze_restoring(&conn, v.id, std::slice::from_ref(&b), &from_a).unwrap();
+
+    let back = page_recipients(&conn, v.id).unwrap();
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].token, a);
 }

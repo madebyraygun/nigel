@@ -181,8 +181,8 @@ fn ensure_checksum(tx: &Connection, version_id: i64, checksum: &str) -> Result<(
 /// same version, kept whole so that send's rollback can put them back.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Displaced {
-    recipients: Vec<(i64, String, String, String, String, i64)>,
-    ccs: Vec<(i64, String, String, String, i64)>,
+    recipients: Vec<(String, String, String, String, i64)>,
+    ccs: Vec<(String, String, String, i64)>,
 }
 
 impl Displaced {
@@ -193,27 +193,20 @@ impl Displaced {
     fn take(tx: &Connection, version_id: i64) -> Result<Self> {
         let recipients = tx
             .prepare(
-                "SELECT id, role, name, email, token, position
+                "SELECT role, name, email, token, position
                    FROM document_recipients WHERE version_id = ?1 ORDER BY id",
             )?
             .query_map([version_id], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
         let ccs = tx
             .prepare(
-                "SELECT id, name, email, token, position
+                "SELECT name, email, token, position
                    FROM document_cc_recipients WHERE version_id = ?1 ORDER BY id",
             )?
             .query_map([version_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
         delete_frozen(tx, version_id)?;
@@ -221,18 +214,18 @@ impl Displaced {
     }
 
     fn put_back(&self, tx: &Connection, version_id: i64) -> Result<()> {
-        for (id, role, name, email, token, position) in &self.recipients {
+        for (role, name, email, token, position) in &self.recipients {
             tx.execute(
-                "INSERT INTO document_recipients (id, version_id, role, name, email, token, position)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![id, version_id, role, name, email, token, position],
+                "INSERT INTO document_recipients (version_id, role, name, email, token, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![version_id, role, name, email, token, position],
             )?;
         }
-        for (id, name, email, token, position) in &self.ccs {
+        for (name, email, token, position) in &self.ccs {
             tx.execute(
-                "INSERT INTO document_cc_recipients (id, version_id, name, email, token, position)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, version_id, name, email, token, position],
+                "INSERT INTO document_cc_recipients (version_id, name, email, token, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![version_id, name, email, token, position],
             )?;
         }
         Ok(())
@@ -301,8 +294,23 @@ pub fn freeze_recipients_displacing(
             ],
         )?;
     }
+    let frozen = page_recipients(&tx, version_id)?;
     tx.commit()?;
-    Ok((page_recipients(conn, version_id)?, displaced))
+    #[cfg(test)]
+    AFTER_FREEZE_COMMIT.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook();
+        }
+    });
+    Ok((frozen, displaced))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs on the freezing thread just after a freeze commits, so a test can
+    /// land another send's freeze in that gap.
+    pub static AFTER_FREEZE_COMMIT: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// The refusal when the recipients frozen on a version are no longer the ones
@@ -363,8 +371,8 @@ pub fn unfreeze_restoring(
     tokens: &[String],
     displaced: &Displaced,
 ) -> Result<()> {
-    ensure_latest_unsent(conn, version_id)?;
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    ensure_latest_unsent(&tx, version_id)?;
     for token in tokens {
         tx.execute(
             "DELETE FROM document_recipients WHERE version_id = ?1 AND token = ?2",
