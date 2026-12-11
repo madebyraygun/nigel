@@ -56,24 +56,49 @@ pub fn version_file_missing(data_dir: &Path, version: &DocumentVersion) -> bool 
     !data_dir.join(&version.file_path).is_file()
 }
 
+/// The sentence a missing or changed file's error ends with: the earlier PDF
+/// an interrupted replace left beside it, or a backup.
+fn where_to_restore(data_dir: &Path, version: &DocumentVersion) -> String {
+    match crate::documents::replace::moved_aside(data_dir, &version.file_path) {
+        Some(aside) => format!(
+            "A replace of it was interrupted, and the earlier PDF is beside it at {}: move that back to {}, or replace the draft's PDF.",
+            aside.display(),
+            data_dir.join(&version.file_path).display()
+        ),
+        None => "Restore it from a backup that includes the documents folder.".into(),
+    }
+}
+
 pub fn read_version_pdf(data_dir: &Path, version: &DocumentVersion) -> Result<Vec<u8>> {
     if version_file_missing(data_dir, version) {
         return Err(NigelError::Conflict {
             code: "file_missing",
             message: format!(
-                "The PDF for version {} of document #{} is missing ({}). Restore it from a backup that includes the documents folder.",
-                version.number, version.document_id, version.file_path
+                "The PDF for version {} of document #{} is missing ({}). {}",
+                version.number,
+                version.document_id,
+                version.file_path,
+                where_to_restore(data_dir, version)
             ),
         });
     }
     let bytes = std::fs::read(data_dir.join(&version.file_path))?;
     if checksum_of(&bytes) != version.checksum {
+        let aside = crate::documents::replace::moved_aside(data_dir, &version.file_path);
         return Err(NigelError::Conflict {
             code: "file_changed",
-            message: format!(
-                "The PDF for version {} of document #{} no longer matches the checksum recorded when it was filed.",
-                version.number, version.document_id
-            ),
+            message: match aside {
+                Some(_) => format!(
+                    "The PDF for version {} of document #{} no longer matches its recorded checksum. {}",
+                    version.number,
+                    version.document_id,
+                    where_to_restore(data_dir, version)
+                ),
+                None => format!(
+                    "The PDF for version {} of document #{} no longer matches the checksum recorded when it was filed.",
+                    version.number, version.document_id
+                ),
+            },
         });
     }
     Ok(bytes)
@@ -667,7 +692,7 @@ mod tests {
         let declined = file("Website rebuild, to the right address").expect("refiled");
 
         let v = latest_version(&conn, declined).unwrap();
-        freeze_recipients(
+        let frozen = freeze_recipients(
             &conn,
             v.id,
             &v.checksum,
@@ -681,6 +706,7 @@ mod tests {
             &conn,
             v.id,
             &v.checksum,
+            &frozen.iter().map(|r| r.token.clone()).collect::<Vec<_>>(),
             "Cedar Systems",
             "2026-10-05",
             None,

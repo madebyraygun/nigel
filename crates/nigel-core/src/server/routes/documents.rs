@@ -46,7 +46,7 @@ use crate::documents::record::{
 use crate::documents::render::{
     attachment_name, render_recipient_page, CcClosing, PageContext, PageRecipient, PageState,
 };
-use crate::documents::replace::{replace_draft_pdf_with, ReplaceOptions};
+use crate::documents::replace::replace_draft_pdf;
 use crate::documents::send::{
     default_signer, preview_document_email, preview_recipients, send_document_traced,
     with_carried_ccs, DocumentSendStep, RecipientLink, SendContext,
@@ -534,33 +534,20 @@ async fn edit(
 }
 
 /// `POST /api/documents/{id}/replace` — swap the PDF of a draft's latest,
-/// unsent version, keeping its client, kind, title and version number. An
-/// `abandonSend` field of `true` first clears a send that stopped part-way.
+/// unsent version, keeping its client, kind, title and version number.
 async fn replace(
     State(state): State<AppState>,
     ApiPath(id): ApiPath<i64>,
     multipart: Result<Multipart, MultipartRejection>,
 ) -> ApiResult<Json<DocumentDetail>> {
-    let form = read_form(multipart).await?;
-    let abandon_send = match form.field("abandonSend") {
-        Err(_) => false,
-        Ok("true") => true,
-        Ok("false") => false,
-        Ok(other) => {
-            return Err(ApiError::bad_request(format!(
-                "`abandonSend` must be `true` or `false`, not `{other}`."
-            )))
-        }
-    };
-    let (filename, bytes) = form.pdf()?;
+    let (filename, bytes) = read_form(multipart).await?.pdf()?;
     let today = crate::clock::today();
 
     let detail = with_conn_api(&state, {
         let state = state.clone();
         move |conn| {
             through_spool(&state.db_path(), &filename, &bytes, |pdf| {
-                let options = ReplaceOptions { abandon_send };
-                replace_draft_pdf_with(conn, &state.data_dir(), id, pdf, &today, options)
+                replace_draft_pdf(conn, &state.data_dir(), id, pdf, &today)
                     .map_err(|e| not_found_because(e, "document_not_found"))?;
                 detail_for(conn, &state.data_dir(), id)
             })
@@ -2259,7 +2246,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replacing_with_abandon_send_clears_a_stopped_send() {
+    async fn replacing_while_a_send_holds_recipients_is_a_409_send_in_progress() {
         let _config = TempConfig::new();
         let (_dir, db_path) = seeded_db();
         {
@@ -2267,12 +2254,13 @@ mod tests {
             let v = super::latest_version(&conn, 1).unwrap();
             conn.execute(
                 "INSERT INTO document_recipients (version_id, role, name, email, token, position)
-                 VALUES (?1, 'signer', 'Pat Example', 'pat@acme.test', 'stuck', 0)",
+                 VALUES (?1, 'signer', 'Pat Example', 'pat@acme.test', 'mid-send', 0)",
                 [v.id],
             )
             .unwrap();
         }
         let (app, token) = app_for(&db_path);
+        let before = ok_json(&app, "/api/documents/1", &token).await;
         let (status, body) = post_multipart(
             &app,
             "/api/documents/1/replace",
@@ -2283,26 +2271,12 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["error"]["details"]["reason"], "send_in_progress");
-
-        let (status, body) = post_multipart(
-            &app,
-            "/api/documents/1/replace",
-            &token,
-            &[("abandonSend", "maybe")],
-            Some(("corrected.pdf", &new_pdf())),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-
-        let (status, body) = post_multipart(
-            &app,
-            "/api/documents/1/replace",
-            &token,
-            &[("abandonSend", "true")],
-            Some(("corrected.pdf", &new_pdf())),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["error"]["message"],
+            "Document #1 has a send in progress, so its PDF cannot be replaced."
+        );
+        let after = ok_json(&app, "/api/documents/1", &token).await;
+        assert_eq!(after["versions"], before["versions"]);
     }
 
     /// A sent document with Alex copied on its latest version.

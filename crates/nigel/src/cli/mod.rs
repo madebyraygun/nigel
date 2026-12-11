@@ -836,9 +836,6 @@ pub enum DocumentCommands {
         /// Path to the new PDF
         #[arg(long)]
         file: std::path::PathBuf,
-        /// Clear the recipients of a send that stopped part-way, then replace
-        #[arg(long)]
-        abandon_send: bool,
     },
     /// Add a new version of the PDF as a draft: live pages show "being revised" until it is sent, then "superseded".
     Revise {

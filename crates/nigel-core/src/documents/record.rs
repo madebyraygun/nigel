@@ -231,6 +231,36 @@ pub fn freeze_recipients(
     page_recipients(conn, version_id)
 }
 
+/// The refusal when the recipients frozen on a version are no longer the ones
+/// a send froze: another send of the same draft replaced them.
+fn recipients_changed() -> NigelError {
+    NigelError::Conflict {
+        code: "recipients_changed",
+        message: "Another send of this draft replaced this send's recipients, so this send was not recorded. Check the document before sending again.".into(),
+    }
+}
+
+/// The recipients and CCs frozen on the version are exactly `tokens`.
+fn ensure_frozen_tokens(tx: &Connection, version_id: i64, tokens: &[String]) -> Result<()> {
+    let frozen: Vec<String> = tx
+        .prepare(
+            "SELECT token FROM document_recipients WHERE version_id = ?1
+             UNION ALL
+             SELECT token FROM document_cc_recipients WHERE version_id = ?1",
+        )?
+        .query_map([version_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut frozen = frozen;
+    let mut ours = tokens.to_vec();
+    frozen.sort();
+    ours.sort();
+    if frozen == ours {
+        Ok(())
+    } else {
+        Err(recipients_changed())
+    }
+}
+
 fn delete_frozen(conn: &Connection, version_id: i64) -> Result<()> {
     conn.execute(
         "DELETE FROM document_recipients WHERE version_id = ?1",
@@ -243,20 +273,33 @@ fn delete_frozen(conn: &Connection, version_id: i64) -> Result<()> {
     Ok(())
 }
 
-pub fn unfreeze(conn: &Connection, version_id: i64) -> Result<()> {
+/// Remove the recipients and CCs one send froze, named by their `tokens`,
+/// leaving any another send froze since.
+pub fn unfreeze(conn: &Connection, version_id: i64, tokens: &[String]) -> Result<()> {
     ensure_latest_unsent(conn, version_id)?;
-    let tx = conn.unchecked_transaction()?;
-    delete_frozen(&tx, version_id)?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    for token in tokens {
+        tx.execute(
+            "DELETE FROM document_recipients WHERE version_id = ?1 AND token = ?2",
+            params![version_id, token],
+        )?;
+        tx.execute(
+            "DELETE FROM document_cc_recipients WHERE version_id = ?1 AND token = ?2",
+            params![version_id, token],
+        )?;
+    }
     tx.commit()?;
     Ok(())
 }
 
 /// Record the version as sent, freezing `client_name` as the name its pages
-/// were rendered with. `checksum` is the PDF the send loaded and delivered.
+/// were rendered with. `checksum` is the PDF the send loaded and delivered,
+/// and `tokens` the recipients it froze, which must still be the frozen set.
 pub fn mark_sent(
     conn: &Connection,
     version_id: i64,
     checksum: &str,
+    tokens: &[String],
     client_name: &str,
     today: &str,
     email_greeting: Option<&str>,
@@ -266,6 +309,7 @@ pub fn mark_sent(
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let document_id = ensure_latest_unsent(&tx, version_id)?;
     ensure_checksum(&tx, version_id, checksum)?;
+    ensure_frozen_tokens(&tx, version_id, tokens)?;
     tx.execute(
         "UPDATE document_versions SET sent_at = ?2, client_name = ?3, email_greeting = ?4
           WHERE id = ?1",
@@ -581,6 +625,10 @@ mod tests {
     };
     use crate::documents::testing::{fixture_pdf, seed_client, seed_document, test_conn};
 
+    fn tokens(frozen: &[Recipient]) -> Vec<String> {
+        frozen.iter().map(|r| r.token.clone()).collect()
+    }
+
     fn sent_document(conn: &Connection, dir: &Path) -> (i64, i64, i64, i64) {
         let id = seed_document(conn, dir, seed_client(conn, "Cedar Systems"), "SOW");
         let v = latest_version(conn, id).unwrap();
@@ -608,7 +656,16 @@ mod tests {
             ],
         )
         .unwrap();
-        mark_sent(conn, v.id, &v.checksum, "Cedar Systems", "2026-10-02", None).unwrap();
+        mark_sent(
+            conn,
+            v.id,
+            &v.checksum,
+            &tokens(&recipients),
+            "Cedar Systems",
+            "2026-10-02",
+            None,
+        )
+        .unwrap();
         (id, v.id, recipients[0].id, recipients[1].id)
     }
 
@@ -794,7 +851,7 @@ mod tests {
                 .len(),
             1
         );
-        unfreeze(&conn, v.id).unwrap();
+        unfreeze(&conn, v.id, &tokens(&again)).unwrap();
         assert!(crate::documents::store::recipients(&conn, v.id)
             .unwrap()
             .is_empty());
@@ -838,7 +895,7 @@ mod tests {
         let (dir, conn) = test_conn();
         let (_, v, _, _) = sent_document(&conn, dir.path());
         assert!(matches!(
-            unfreeze(&conn, v),
+            unfreeze(&conn, v, &[]),
             Err(NigelError::Conflict {
                 code: "version_sent",
                 ..
@@ -1009,7 +1066,7 @@ mod tests {
             .unwrap();
         add_version(&conn, dir.path(), id, &fixture_pdf("v2"), "2026-10-07").unwrap();
         let v2 = latest_version(&conn, id).unwrap();
-        freeze_recipients(
+        let frozen = freeze_recipients(
             &conn,
             v2.id,
             &v2.checksum,
@@ -1027,6 +1084,7 @@ mod tests {
             &conn,
             v2.id,
             &v2.checksum,
+            &tokens(&frozen),
             "Cedar Systems",
             "2026-10-08",
             None,

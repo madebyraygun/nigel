@@ -8,22 +8,28 @@
 //! connection per request). They meet on the version row: the swap runs in one
 //! `BEGIN IMMEDIATE` transaction that refuses while recipients are frozen on
 //! the version, and a send's freeze and record refuse when the checksum is no
-//! longer the one it loaded. Whichever comes second fails, and nothing it
-//! would have sent goes out.
+//! longer the one it loaded. Whichever comes second fails; a send that loses
+//! at its freeze has published and emailed nothing. A send that stopped
+//! part-way and left recipients frozen keeps refusing every replace, which
+//! says a send is in progress.
 //!
 //! The old file is overwritten, not kept as a version. What Nigel holds of it
 //! elsewhere is only what an earlier send that failed part-way left: the PDF
 //! and pages it published, and the copies it emailed before the failure. The
 //! next send publishes over them.
 //!
-//! On disk the new file is written beside the old one under a unique name,
-//! the old one is moved aside, the new one renamed into place, and the
-//! checksum committed; any failure moves the old file back and rolls the row
-//! back. A crash part-way can leave the file and the checksum disagreeing
-//! (`document show` reports it as changed, and the old file is beside it as
-//! `.vN.pdf.replaced-…`); replacing again repairs it. Staging files a crash
-//! left behind are removed by the next replace of that version.
-use std::path::Path;
+//! The new file is written and synced under a unique name beside the old one
+//! before the write lock is taken. Under the lock the old file is moved aside
+//! as `.vN.pdf.replaced-…`, the new one renamed into place and the checksum
+//! committed; any failure moves the old file back and rolls the row back. A
+//! crash part-way can leave the version's file missing (between the two
+//! renames) or not matching its checksum (between the rename and the commit);
+//! either way the old file is beside it, the read error names it, and the next
+//! replace of the version puts it back before it starts. That replace also
+//! removes a moved-aside file a crash after the commit left, and staging files
+//! older than an hour.
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
@@ -43,14 +49,12 @@ pub struct ReplaceOutcome {
     pub checksum: String,
 }
 
-/// How a replace treats a send that has not finished.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ReplaceOptions {
-    /// Clear the recipients a send left frozen on the version and replace
-    /// anyway. For a send that stopped part-way and will not finish; a send
-    /// still running is then refused when it tries to record itself.
-    pub abandon_send: bool,
-}
+/// How old a staging file must be before a replace removes it as left by a
+/// crash rather than written by a replace still running.
+const STALE_STAGING: Duration = Duration::from_secs(60 * 60);
+
+const STAGING: &str = "replacing";
+const ASIDE: &str = "replaced";
 
 fn latest_is_sent(id: i64, number: i64, sent_at: &str) -> NigelError {
     NigelError::Conflict {
@@ -62,12 +66,10 @@ fn latest_is_sent(id: i64, number: i64, sent_at: &str) -> NigelError {
     }
 }
 
-fn send_in_progress(id: i64, number: i64) -> NigelError {
+fn send_in_progress(id: i64) -> NigelError {
     NigelError::Conflict {
         code: "send_in_progress",
-        message: format!(
-            "Version {number} of document #{id} has recipients recorded for a send that has not finished. If a send is running, try again once it finishes. If a send stopped part-way, replace with --abandon-send (abandonSend on the API) to clear it."
-        ),
+        message: format!("Document #{id} has a send in progress, so its PDF cannot be replaced."),
     }
 }
 
@@ -80,8 +82,8 @@ fn document_changed(id: i64) -> NigelError {
     }
 }
 
-/// `.vN.pdf.<tag>-<unique>` beside `rel`: unique per call, so two replaces in
-/// one process never share a file.
+/// `.vN.pdf.<tag>-<unique>` beside `rel`: unique per call, so two replaces
+/// never share a file.
 fn sibling(rel: &str, tag: &str) -> String {
     let path = Path::new(rel);
     let name = path
@@ -97,24 +99,66 @@ fn sibling(rel: &str, tag: &str) -> String {
     .into_owned()
 }
 
-/// Remove the staging files earlier replaces of `rel` left behind. Run under
-/// the write lock, which every replace holds while it has a staging file, so
-/// none of them belongs to a replace still running. The moved-aside old files
-/// are left: after a crash one may be the only copy of the PDF.
-fn remove_stale_staging(data_dir: &Path, rel: &str) {
+/// The files beside `rel` whose names carry `tag`.
+fn siblings_tagged(data_dir: &Path, rel: &str, tag: &str) -> Vec<PathBuf> {
     let path = data_dir.join(rel);
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-        return;
+        return Vec::new();
     };
-    let prefix = format!(".{}.replacing-", name.to_string_lossy());
+    let prefix = format!(".{}.{tag}-", name.to_string_lossy());
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+        return Vec::new();
     };
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefix) {
-            let _ = std::fs::remove_file(entry.path());
+    entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// The earlier PDF an interrupted replace moved aside beside the version's
+/// file at `rel`, if there is one: what a missing or changed file's error
+/// names.
+pub fn moved_aside(data_dir: &Path, rel: &str) -> Option<PathBuf> {
+    siblings_tagged(data_dir, rel, ASIDE).into_iter().next()
+}
+
+/// Undo what a crash part-way through an earlier replace of the version left,
+/// under the write lock, which every replace holds while it moves files. A
+/// moved-aside file holding the recorded checksum, while the version's file is
+/// missing or holds another, is put back. Any other moved-aside file is left
+/// over from a replace that committed, and is removed, as is a staging file
+/// older than [`STALE_STAGING`].
+fn recover(data_dir: &Path, rel: &str, checksum: &str) -> Result<()> {
+    let path = data_dir.join(rel);
+    let current_ok = std::fs::read(&path).is_ok_and(|b| checksum_of(&b) == checksum);
+    let mut restored = current_ok;
+    for aside in siblings_tagged(data_dir, rel, ASIDE) {
+        let holds_recorded = std::fs::read(&aside).is_ok_and(|b| checksum_of(&b) == checksum);
+        if holds_recorded && !restored {
+            std::fs::rename(&aside, &path)?;
+            restored = true;
+        } else {
+            let _ = std::fs::remove_file(&aside);
         }
     }
+    for staging in siblings_tagged(data_dir, rel, STAGING) {
+        let stale = std::fs::metadata(&staging)
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age >= STALE_STAGING));
+        if stale {
+            let _ = std::fs::remove_file(&staging);
+        }
+    }
+    Ok(())
+}
+
+/// Write the staging file and sync it to disk, so the rename under the lock
+/// publishes complete bytes.
+fn write_synced(data_dir: &Path, rel: &str, pdf: &[u8]) -> Result<()> {
+    write_version_file(data_dir, rel, pdf)?;
+    std::fs::File::open(data_dir.join(rel))?.sync_all()?;
+    Ok(())
 }
 
 type WriteFn<'a> = &'a dyn Fn(&Path, &str, &[u8]) -> Result<()>;
@@ -129,7 +173,7 @@ struct Hooks<'a> {
 
 const REAL: Hooks<'static> = Hooks {
     before_swap: &|| {},
-    write: &|dir, rel, pdf| write_version_file(dir, rel, pdf),
+    write: &|dir, rel, pdf| write_synced(dir, rel, pdf),
     rename: &|from, to| std::fs::rename(from, to),
 };
 
@@ -141,18 +185,7 @@ pub fn replace_draft_pdf(
     pdf: &[u8],
     today: &str,
 ) -> Result<ReplaceOutcome> {
-    replace_draft_pdf_with(conn, data_dir, id, pdf, today, ReplaceOptions::default())
-}
-
-pub fn replace_draft_pdf_with(
-    conn: &Connection,
-    data_dir: &Path,
-    id: i64,
-    pdf: &[u8],
-    today: &str,
-    options: ReplaceOptions,
-) -> Result<ReplaceOutcome> {
-    replace(conn, data_dir, id, pdf, today, options, &REAL)
+    replace(conn, data_dir, id, pdf, today, &REAL)
 }
 
 fn replace(
@@ -161,7 +194,6 @@ fn replace(
     id: i64,
     pdf: &[u8],
     today: &str,
-    options: ReplaceOptions,
     hooks: &Hooks<'_>,
 ) -> Result<ReplaceOutcome> {
     let document = get_document(conn, id)?;
@@ -206,6 +238,38 @@ fn replace(
     }
     ensure_not_filed(conn, document.client_id, &checksum, Some(id))?;
 
+    let staging_rel = sibling(&version.file_path, STAGING);
+    let staging = data_dir.join(&staging_rel);
+    if let Err(e) = (hooks.write)(data_dir, &staging_rel, pdf) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(e);
+    }
+    let result = swap(
+        conn, data_dir, id, &version, &checksum, &today, &staging, hooks,
+    );
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staging);
+    }
+    result.map(|()| ReplaceOutcome {
+        version: version.number,
+        checksum,
+    })
+}
+
+/// Under the write lock: check the version is still the unsent one the checks
+/// ran against with nothing frozen on it, then move the old file aside, the
+/// staged one into place, and commit.
+#[allow(clippy::too_many_arguments)]
+fn swap(
+    conn: &Connection,
+    data_dir: &Path,
+    id: i64,
+    version: &crate::documents::model::DocumentVersion,
+    checksum: &str,
+    today: &str,
+    staging: &Path,
+    hooks: &Hooks<'_>,
+) -> Result<()> {
     (hooks.before_swap)();
 
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
@@ -230,17 +294,7 @@ fn replace(
         return Err(document_changed(id));
     }
     if frozen > 0 {
-        if !options.abandon_send {
-            return Err(send_in_progress(id, version.number));
-        }
-        tx.execute(
-            "DELETE FROM document_recipients WHERE version_id = ?1",
-            [version.id],
-        )?;
-        tx.execute(
-            "DELETE FROM document_cc_recipients WHERE version_id = ?1",
-            [version.id],
-        )?;
+        return Err(send_in_progress(id));
     }
     let changed = tx.execute(
         "UPDATE document_versions SET checksum = ?1
@@ -257,15 +311,9 @@ fn replace(
         params![id, today],
     )?;
 
-    remove_stale_staging(data_dir, &version.file_path);
-    let staging_rel = sibling(&version.file_path, "replacing");
-    let staging = data_dir.join(&staging_rel);
+    recover(data_dir, &version.file_path, &version.checksum)?;
     let final_path = data_dir.join(&version.file_path);
-    let aside = data_dir.join(sibling(&version.file_path, "replaced"));
-    if let Err(e) = (hooks.write)(data_dir, &staging_rel, pdf) {
-        let _ = std::fs::remove_file(&staging);
-        return Err(e);
-    }
+    let aside = data_dir.join(sibling(&version.file_path, ASIDE));
     let unchanged = |e: &dyn std::fmt::Display| {
         NigelError::Other(format!(
             "Could not move the new PDF into place for document #{id} ({e}); the old PDF is unchanged."
@@ -275,20 +323,16 @@ fn replace(
     // to move aside.
     let had_old = final_path.is_file();
     if had_old {
-        if let Err(e) = (hooks.rename)(&final_path, &aside) {
-            let _ = std::fs::remove_file(&staging);
-            return Err(unchanged(&e));
-        }
+        (hooks.rename)(&final_path, &aside).map_err(|e| unchanged(&e))?;
     }
     let put_back = || -> std::io::Result<()> {
-        let _ = std::fs::remove_file(&staging);
         if had_old {
             (hooks.rename)(&aside, &final_path)
         } else {
             Ok(())
         }
     };
-    if let Err(e) = (hooks.rename)(&staging, &final_path) {
+    if let Err(e) = (hooks.rename)(staging, &final_path) {
         return Err(match put_back() {
             Ok(()) => unchanged(&e),
             Err(back) => NigelError::Other(format!(
@@ -308,10 +352,7 @@ fn replace(
         });
     }
     let _ = std::fs::remove_file(&aside);
-    Ok(ReplaceOutcome {
-        version: version.number,
-        checksum,
-    })
+    Ok(())
 }
 
 #[cfg(test)]
@@ -324,7 +365,7 @@ mod tests {
         document_record, file_document, read_version_pdf, versions, NewDocument,
     };
     use crate::documents::testing::{
-        fixture_pdf, pat, seed_client, seed_document, sent_document_with_fakes, test_conn,
+        fixture_pdf, seed_client, seed_document, sent_document_with_fakes, test_conn,
         FakeResponseSource,
     };
 
@@ -649,7 +690,6 @@ mod tests {
             id,
             &fixture_pdf("x"),
             "2026-10-09",
-            ReplaceOptions::default(),
             &hooks,
         );
 
@@ -680,7 +720,6 @@ mod tests {
             id,
             &fixture_pdf("x"),
             "2026-10-09",
-            ReplaceOptions::default(),
             &hooks,
         )
         .unwrap_err();
@@ -709,7 +748,6 @@ mod tests {
             id,
             &fixture_pdf("x"),
             "2026-10-09",
-            ReplaceOptions::default(),
             &hooks,
         )
         .unwrap_err();
@@ -747,7 +785,6 @@ mod tests {
             id,
             &fixture_pdf("mine"),
             "2026-10-09",
-            ReplaceOptions::default(),
             &hooks,
         )
         .unwrap_err();
@@ -814,7 +851,6 @@ mod tests {
             id,
             &fixture_pdf("x"),
             "2026-10-09",
-            ReplaceOptions::default(),
             &hooks,
         )
         .unwrap_err();
@@ -824,64 +860,88 @@ mod tests {
         assert!(leftovers(dir.path(), &conn, id).is_empty());
     }
 
-    #[test]
-    fn abandoning_a_stopped_send_clears_its_recipients_and_replaces() {
-        let (dir, conn) = test_conn();
-        let id = draft(&conn, dir.path());
-        let v = latest_version(&conn, id).unwrap();
-        freeze_recipients(
-            &conn,
-            v.id,
-            &v.checksum,
-            &[
-                (pat(), gen_document_token()),
-                (
-                    NewRecipient::new(RecipientRole::Cc, "Alex Example", "alex@cedar.test"),
-                    gen_document_token(),
-                ),
-            ],
-        )
-        .unwrap();
-        let pdf = fixture_pdf("corrected");
+    /// The version's file, and a sibling of it named `.{name}.{tag}-crash`.
+    fn beside(dir: &Path, conn: &Connection, id: i64, tag: &str) -> (PathBuf, PathBuf) {
+        let file = dir.join(&latest_version(conn, id).unwrap().file_path);
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        let other = file.with_file_name(format!(".{name}.{tag}-crash"));
+        (file, other)
+    }
 
-        let err = replace_draft_pdf(&conn, dir.path(), id, &pdf, "2026-10-09").unwrap_err();
-        refused(&err, "send_in_progress");
-        assert!(err.to_string().contains("--abandon-send"), "{err}");
-
-        let out = replace_draft_pdf_with(
-            &conn,
-            dir.path(),
-            id,
-            &pdf,
-            "2026-10-09",
-            ReplaceOptions { abandon_send: true },
-        )
-        .unwrap();
-
-        assert_eq!(out.checksum, checksum_of(&pdf));
-        assert!(crate::documents::store::page_recipients(&conn, v.id)
-            .unwrap()
-            .is_empty());
-        let v = latest_version(&conn, id).unwrap();
-        assert_eq!(read_version_pdf(dir.path(), &v).unwrap(), pdf);
+    fn age(path: &Path, by: Duration) {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(std::time::SystemTime::now() - by)
+            .unwrap();
     }
 
     #[test]
-    fn a_replace_removes_the_staging_files_a_crash_left_and_keeps_a_moved_aside_pdf() {
+    fn a_replace_removes_old_staging_and_a_moved_aside_pdf_a_committed_replace_left() {
         let (dir, conn) = test_conn();
         let id = draft(&conn, dir.path());
-        let v = latest_version(&conn, id).unwrap();
-        let file = dir.path().join(&v.file_path);
-        let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        let stale = file.with_file_name(format!(".{name}.replacing-1-abc"));
-        let aside = file.with_file_name(format!(".{name}.replaced-1-abc"));
-        std::fs::write(&stale, b"half").unwrap();
-        std::fs::write(&aside, b"old").unwrap();
+        let (_, old_staging) = beside(dir.path(), &conn, id, STAGING);
+        let running = old_staging.with_file_name(format!(
+            "{}-running",
+            old_staging.file_name().unwrap().to_string_lossy()
+        ));
+        let (_, leftover_aside) = beside(dir.path(), &conn, id, ASIDE);
+        std::fs::write(&old_staging, b"half").unwrap();
+        age(&old_staging, STALE_STAGING + Duration::from_secs(60));
+        std::fs::write(&running, b"being written").unwrap();
+        std::fs::write(&leftover_aside, fixture_pdf("an older file")).unwrap();
 
         replace_draft_pdf(&conn, dir.path(), id, &fixture_pdf("x"), "2026-10-09").unwrap();
 
-        assert!(!stale.exists());
-        assert!(aside.exists());
+        assert!(!old_staging.exists(), "a crash's staging file is removed");
+        assert!(
+            running.exists(),
+            "a staging file a replace may still be writing is kept"
+        );
+        assert!(
+            !leftover_aside.exists(),
+            "a committed replace's leftover is removed"
+        );
+    }
+
+    #[test]
+    fn a_crash_between_the_renames_is_undone_by_the_next_replace() {
+        let (dir, conn) = test_conn();
+        let id = draft(&conn, dir.path());
+        let original = snapshot(&conn, dir.path(), id).2;
+        let (file, aside) = beside(dir.path(), &conn, id, ASIDE);
+        std::fs::rename(&file, &aside).unwrap();
+
+        let v = latest_version(&conn, id).unwrap();
+        let err = read_version_pdf(dir.path(), &v).unwrap_err();
+        assert!(
+            err.to_string().contains(&aside.display().to_string()),
+            "the error names the moved-aside file: {err}"
+        );
+
+        recover(dir.path(), &v.file_path, &v.checksum).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        assert!(!aside.exists());
+    }
+
+    #[test]
+    fn a_crash_between_the_rename_and_the_commit_is_undone_by_the_next_replace() {
+        let (dir, conn) = test_conn();
+        let id = draft(&conn, dir.path());
+        let (file, aside) = beside(dir.path(), &conn, id, ASIDE);
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::write(&file, fixture_pdf("never committed")).unwrap();
+        let v = latest_version(&conn, id).unwrap();
+        let err = read_version_pdf(dir.path(), &v).unwrap_err();
+        assert!(
+            err.to_string().contains(&aside.display().to_string()),
+            "{err}"
+        );
+
+        let pdf = fixture_pdf("the replace after the crash");
+        replace_draft_pdf(&conn, dir.path(), id, &pdf, "2026-10-09").unwrap();
+
+        let v = latest_version(&conn, id).unwrap();
+        assert_eq!(read_version_pdf(dir.path(), &v).unwrap(), pdf);
+        assert!(leftovers(dir.path(), &conn, id).is_empty());
     }
 
     #[test]

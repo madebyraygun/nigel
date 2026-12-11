@@ -427,7 +427,10 @@ pub fn default_signer(conn: &Connection, client_id: i64) -> Result<NewRecipient>
 struct Trace {
     steps: Vec<(DocumentSendStep, StepOutcome)>,
     emailed: Vec<String>,
-    frozen_version: Option<i64>,
+    /// The version this send froze recipients on, and their tokens: set only
+    /// once the freeze succeeds, so a rollback removes this send's rows and
+    /// never another send's.
+    frozen: Option<(i64, Vec<String>)>,
     open_manifest: Option<(String, Manifest)>,
 }
 
@@ -438,8 +441,8 @@ impl Trace {
 
     fn roll_back<R: ResponseSource>(&mut self, conn: &Connection, source: &R) -> Vec<String> {
         let mut warnings = Vec::new();
-        if let Some(version_id) = self.frozen_version {
-            if let Err(e) = unfreeze(conn, version_id) {
+        if let Some((version_id, tokens)) = self.frozen.take() {
+            if let Err(e) = unfreeze(conn, version_id, &tokens) {
                 warnings.push(format!(
                     "Warning: the recipients recorded for this send could not be removed ({e})."
                 ));
@@ -541,12 +544,6 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
     {
         return Err(load(pdf_changed()));
     }
-    if ctx
-        .expected_checksum
-        .is_some_and(|expected| expected != version.checksum)
-    {
-        return Err(load(pdf_changed()));
-    }
     let pdf = read_version_pdf(ctx.data_dir, &version).map_err(load)?;
     let filename = attachment_name(&document.title, version.number);
     ensure_message_fits(
@@ -600,9 +597,10 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
     );
     trace.done(Step::Render);
 
-    trace.frozen_version = Some(version.id);
     let frozen = freeze_recipients(conn, version.id, &version.checksum, &set)
         .map_err(|e| (Step::Freeze, e))?;
+    let tokens: Vec<String> = frozen.iter().map(|r| r.token.clone()).collect();
+    trace.frozen = Some((version.id, tokens.clone()));
     trace.done(Step::Freeze);
 
     let publish = |e| (Step::Publish, e);
@@ -683,6 +681,7 @@ fn run<P: DocumentPublisher, M: Mailer, R: ResponseSource>(
         conn,
         version.id,
         &version.checksum,
+        &tokens,
         &client.name,
         ctx.today,
         ctx.greeting,

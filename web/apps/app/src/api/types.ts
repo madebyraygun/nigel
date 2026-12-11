@@ -807,6 +807,7 @@ export const CONFLICT_REASONS = [
   'send_in_progress',
   'document_changed',
   'pdf_changed',
+  'recipients_changed',
   'signer_count',
   'signer_name_required',
   'version_sent',

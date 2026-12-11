@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 
 use super::model::{checksum_of, DocumentStatus};
-use super::replace::{replace_draft_pdf, replace_draft_pdf_with, ReplaceOptions};
+use super::replace::replace_draft_pdf;
 use super::send::{send_document, send_document_traced, DocumentSendStep, SendContext};
 use super::store::{get_document, latest_version, page_recipients, read_version_pdf};
 use super::testing::{
@@ -33,13 +33,12 @@ struct ReplacingPublisher {
     id: i64,
     new_pdf: Vec<u8>,
     at: At,
-    options: ReplaceOptions,
     fired: Cell<bool>,
     replaced: RefCell<Option<Result<String>>>,
 }
 
 impl ReplacingPublisher {
-    fn new(dir: &Path, id: i64, new_pdf: &[u8], at: At, options: ReplaceOptions) -> Self {
+    fn new(dir: &Path, id: i64, new_pdf: &[u8], at: At) -> Self {
         Self {
             inner: FakeDocumentPublisher::default(),
             db: dir.join("t.db"),
@@ -47,7 +46,6 @@ impl ReplacingPublisher {
             id,
             new_pdf: new_pdf.to_vec(),
             at,
-            options,
             fired: Cell::new(false),
             replaced: RefCell::new(None),
         }
@@ -58,15 +56,9 @@ impl ReplacingPublisher {
             return;
         }
         let other = crate::db::get_connection(&self.db).unwrap();
-        let result = replace_draft_pdf_with(
-            &other,
-            &self.data_dir,
-            self.id,
-            &self.new_pdf,
-            "2026-10-05",
-            self.options,
-        )
-        .map(|o| o.checksum);
+        let result =
+            replace_draft_pdf(&other, &self.data_dir, self.id, &self.new_pdf, "2026-10-05")
+                .map(|o| o.checksum);
         *self.replaced.borrow_mut() = Some(result);
     }
 
@@ -147,13 +139,7 @@ fn a_replace_between_load_and_freeze_fails_the_send_before_anything_goes_out() {
     let (dir, conn) = test_conn();
     let (id, _) = draft(&conn, dir.path());
     let new_pdf = fixture_pdf("replaced mid-send");
-    let publisher = ReplacingPublisher::new(
-        dir.path(),
-        id,
-        &new_pdf,
-        At::BeforeFreeze,
-        ReplaceOptions::default(),
-    );
+    let publisher = ReplacingPublisher::new(dir.path(), id, &new_pdf, At::BeforeFreeze);
     let mailer = FakeMailer::default();
 
     let failure = send_document_traced(
@@ -197,13 +183,8 @@ fn a_replace_between_load_and_freeze_fails_the_send_before_anything_goes_out() {
 fn a_replace_after_freeze_is_refused_and_the_send_delivers_the_pdf_it_records() {
     let (dir, conn) = test_conn();
     let (id, old_pdf) = draft(&conn, dir.path());
-    let publisher = ReplacingPublisher::new(
-        dir.path(),
-        id,
-        &fixture_pdf("too late"),
-        At::AfterFreeze,
-        ReplaceOptions::default(),
-    );
+    let publisher =
+        ReplacingPublisher::new(dir.path(), id, &fixture_pdf("too late"), At::AfterFreeze);
     let mailer = FakeMailer::default();
 
     send_document(
@@ -225,39 +206,6 @@ fn a_replace_after_freeze_is_refused_and_the_send_delivers_the_pdf_it_records() 
     assert_eq!(read_version_pdf(dir.path(), &v).unwrap(), old_pdf);
     assert_eq!(publisher.published_pdfs(), std::slice::from_ref(&old_pdf));
     assert_eq!(mailer.sent.borrow()[0].attachments[0].1, old_pdf);
-}
-
-#[test]
-fn abandoning_a_send_that_is_still_running_fails_it_at_the_record() {
-    let (dir, conn) = test_conn();
-    let (id, _) = draft(&conn, dir.path());
-    let new_pdf = fixture_pdf("abandoned under it");
-    let publisher = ReplacingPublisher::new(
-        dir.path(),
-        id,
-        &new_pdf,
-        At::AfterFreeze,
-        ReplaceOptions { abandon_send: true },
-    );
-
-    let failure = send_document_traced(
-        &conn,
-        id,
-        &[pat()],
-        &ctx(dir.path()),
-        &publisher,
-        &FakeMailer::default(),
-        &FakeResponseSource::default(),
-    )
-    .unwrap_err();
-
-    assert!(matches!(publisher.replaced.borrow().as_ref(), Some(Ok(_))));
-    assert_eq!(failure.step, DocumentSendStep::Record);
-    assert_eq!(code(&failure.source), "pdf_changed");
-    assert_eq!(failure.document_status, Some(DocumentStatus::Draft));
-    let v = latest_version(&conn, id).unwrap();
-    assert!(v.sent_at.is_none());
-    assert_eq!(v.checksum, checksum_of(&new_pdf));
 }
 
 #[test]
@@ -315,4 +263,187 @@ fn a_send_naming_the_pdf_it_previewed_is_refused_once_that_pdf_is_replaced() {
         get_document(&conn, id).unwrap().status,
         DocumentStatus::Draft
     );
+}
+
+/// A publisher that runs `hook` once, at `at`.
+struct Hooked<F: Fn()> {
+    inner: FakeDocumentPublisher,
+    at: At,
+    hook: F,
+    fired: Cell<bool>,
+}
+
+impl<F: Fn()> Hooked<F> {
+    fn new(at: At, hook: F) -> Self {
+        Self {
+            inner: FakeDocumentPublisher::default(),
+            at,
+            hook,
+            fired: Cell::new(false),
+        }
+    }
+
+    fn fire(&self, at: At) {
+        if self.at == at && !self.fired.replace(true) {
+            (self.hook)();
+        }
+    }
+}
+
+impl<F: Fn()> DocumentPublisher for Hooked<F> {
+    fn publish_pdf(&self, t: &str, v: i64, pdf: &[u8]) -> Result<String> {
+        self.fire(At::AfterFreeze);
+        self.inner.publish_pdf(t, v, pdf)
+    }
+    fn publish_page(&self, t: &str, rt: &str, html: &[u8]) -> Result<String> {
+        self.inner.publish_page(t, rt, html)
+    }
+    fn publish_signing_record(
+        &self,
+        t: &str,
+        v: i64,
+        f: &str,
+        pdf: &super::signing_record::Redacted,
+    ) -> Result<String> {
+        self.inner.publish_signing_record(t, v, f, pdf)
+    }
+    fn publish_executed_copy(
+        &self,
+        t: &str,
+        v: i64,
+        f: &str,
+        pdf: &super::signing_record::Redacted,
+    ) -> Result<String> {
+        self.inner.publish_executed_copy(t, v, f, pdf)
+    }
+    fn public_base(&self) -> &str {
+        self.fire(At::BeforeFreeze);
+        self.inner.public_base()
+    }
+}
+
+/// Send A loads; a replace lands; send B loads the new PDF and freezes; A then
+/// fails at its freeze. A's rollback must leave B's recipients, so B is
+/// recorded with them.
+#[test]
+fn a_send_that_loses_at_freeze_leaves_the_winning_sends_recipients() {
+    use std::sync::{Arc, Barrier};
+
+    let (dir, conn) = test_conn();
+    let (id, _) = draft(&conn, dir.path());
+    drop(conn);
+    let db = dir.path().join("t.db");
+    let data = dir.path().to_path_buf();
+    let start_b = Arc::new(Barrier::new(2));
+    let b_frozen = Arc::new(Barrier::new(2));
+    let a_done = Arc::new(Barrier::new(2));
+
+    let a = {
+        let (db, data) = (db.clone(), data.clone());
+        let (start_b, b_frozen, a_done) = (start_b.clone(), b_frozen.clone(), a_done.clone());
+        std::thread::spawn(move || {
+            let conn = crate::db::get_connection(&db).unwrap();
+            let publisher = Hooked::new(At::BeforeFreeze, || {
+                let other = crate::db::get_connection(&db).unwrap();
+                replace_draft_pdf(
+                    &other,
+                    &data,
+                    id,
+                    &fixture_pdf("replaced while A loads"),
+                    "2026-10-05",
+                )
+                .expect("nothing is frozen yet");
+                start_b.wait();
+                b_frozen.wait();
+            });
+            let mailer = FakeMailer::default();
+            let failure = send_document_traced(
+                &conn,
+                id,
+                &[pat()],
+                &ctx(&data),
+                &publisher,
+                &mailer,
+                &FakeResponseSource::default(),
+            )
+            .err();
+            let emailed = mailer.sent.borrow().len();
+            a_done.wait();
+            failure.map(|f| (f.step, code(&f.source), f.cleanup_warnings, emailed))
+        })
+    };
+    let b = {
+        let (db, data) = (db.clone(), data.clone());
+        std::thread::spawn(move || {
+            start_b.wait();
+            let conn = crate::db::get_connection(&db).unwrap();
+            let publisher = Hooked::new(At::AfterFreeze, || {
+                b_frozen.wait();
+                a_done.wait();
+            });
+            send_document(
+                &conn,
+                id,
+                &[pat()],
+                &ctx(&data),
+                &publisher,
+                &FakeMailer::default(),
+                &FakeResponseSource::default(),
+            )
+            .map(|o| o.links.len())
+            .map_err(|e| e.to_string())
+        })
+    };
+    let (step, reason, cleanup, emailed) = a.join().unwrap().expect("send A fails");
+    let links = b.join().unwrap().expect("send B succeeds");
+
+    assert_eq!((step, reason), (DocumentSendStep::Freeze, "pdf_changed"));
+    assert!(cleanup.is_empty(), "{cleanup:?}");
+    assert_eq!(emailed, 0);
+    let conn = crate::db::get_connection(&db).unwrap();
+    let v = latest_version(&conn, id).unwrap();
+    assert!(v.sent_at.is_some());
+    assert_eq!(page_recipients(&conn, v.id).unwrap().len(), links);
+    assert_eq!(links, 1);
+}
+
+/// Another send re-freezes the version while this one publishes: this send's
+/// record is refused rather than recorded over the other's recipients, and
+/// its rollback leaves them.
+#[test]
+fn a_send_whose_recipients_were_replaced_is_not_recorded_and_leaves_the_others() {
+    use super::model::gen_document_token;
+    use super::record::freeze_recipients;
+
+    let (dir, conn) = test_conn();
+    let (id, _) = draft(&conn, dir.path());
+    let other_token = gen_document_token();
+    let publisher = Hooked::new(At::AfterFreeze, || {
+        let other = crate::db::get_connection(&dir.path().join("t.db")).unwrap();
+        let v = latest_version(&other, id).unwrap();
+        freeze_recipients(&other, v.id, &v.checksum, &[(pat(), other_token.clone())])
+            .expect("the other send freezes over this one");
+    });
+
+    let failure = send_document_traced(
+        &conn,
+        id,
+        &[pat()],
+        &ctx(dir.path()),
+        &publisher,
+        &FakeMailer::default(),
+        &FakeResponseSource::default(),
+    )
+    .unwrap_err();
+
+    assert_eq!(failure.step, DocumentSendStep::Record);
+    assert_eq!(code(&failure.source), "recipients_changed");
+    let v = latest_version(&conn, id).unwrap();
+    assert!(v.sent_at.is_none());
+    let left: Vec<String> = page_recipients(&conn, v.id)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.token)
+        .collect();
+    assert_eq!(left, [other_token]);
 }

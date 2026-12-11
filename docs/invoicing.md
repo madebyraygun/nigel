@@ -2245,19 +2245,20 @@ checksum. A draft is the latest version while it is unsent: a newly filed
 document, or a revision that has not been sent yet. The version keeps its
 number, and the old file is not kept: an unsent version has no responses or
 signed copy. If an earlier send of the draft failed part-way, it may already
-have emailed the old PDF to someone; the next send gives everyone the new one. The new PDF passes the same checks as one being filed: it must
-be a PDF, the client must not be archived, and it must not already be filed for
-the client on another live document; the file the draft already has, or one
-identical to an earlier version, is refused too. Once the latest version is
-sent, `replace` is refused, naming the sent version: change the document with
-`revise` instead. A refused replace leaves the draft's PDF as it was. A new database starts
-with three kinds — Proposal, Estimate and Agreement. `kinds` lists the
-document kinds, including inactive ones; `kinds add`, `kinds rename <id> <name>`,
+have emailed the old PDF to someone; the next send gives everyone the new one.
+The new PDF passes the same checks as one being filed: it must be a PDF, the
+client must not be archived, and it must not already be filed for the client on
+another live document; the file the draft already has, or one identical to an
+earlier version, is refused too. Once the latest version is sent, `replace` is
+refused, naming the sent version: change the document with `revise` instead. A
+refused replace leaves the draft's PDF as it was. A new database starts with
+three kinds — Proposal, Estimate and Agreement. `kinds` lists the document
+kinds, including inactive ones; `kinds add`, `kinds rename <id> <name>`,
 `kinds deactivate <id>` and `kinds reactivate <id>` manage them; deactivating an
 inactive kind or reactivating an active one is refused. The web UI's Documents
 screen lists the inactive kinds under the filing form, each with a
-**Reactivate** button. `list` takes `--client`, `--status` and
-`--kind`, and `show` prints every version, its recipients and every response.
+**Reactivate** button. `list` takes `--client`, `--status` and `--kind`, and
+`show` prints every version, its recipients and every response.
 
 `preview` writes `<data_dir>/previews/document-<id>/` (or `<output-dir>/document-<id>/`): one
 page per recipient role, filled in with the client's billing contact as a

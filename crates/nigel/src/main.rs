@@ -355,11 +355,9 @@ fn dispatch(command: Commands) -> error::Result<()> {
                 &cli::today(),
             ),
             DocumentCommands::Sync => cli::document::sync(),
-            DocumentCommands::Replace {
-                id,
-                file,
-                abandon_send,
-            } => cli::document::replace(id, &file, abandon_send, &cli::today()),
+            DocumentCommands::Replace { id, file } => {
+                cli::document::replace(id, &file, &cli::today())
+            }
             DocumentCommands::Revise { id, file } => {
                 cli::document::revise(id, &file, &cli::today())
             }

@@ -76,13 +76,15 @@ function conflictSentence(details: ConflictDetails): string | null {
     case 'unchanged_pdf':
       return 'This PDF is the one the draft already has, or matches an earlier version. Choose a different file.';
     case 'send_in_progress':
-      return 'This draft has recipients recorded for a send that has not finished. If a send is running, try again once it finishes. If one stopped part-way, `nigel document replace --abandon-send` clears it.';
+      return 'This draft has a send in progress, so its PDF cannot be replaced.';
     case 'document_changed':
       return 'This document changed while its PDF was being replaced. The view has been refreshed.';
     case 'signer_count':
       return 'A document is sent to exactly one signer.';
     case 'version_sent':
       return 'That version has already been sent, so its PDF and recipients are fixed. The view has been refreshed.';
+    case 'recipients_changed':
+      return 'Another send of this draft replaced this send’s recipients, so this send was not recorded. Check the document before sending again.';
     case 'pdf_changed':
       return 'The draft’s PDF was replaced after this send began, so the send was stopped. Check the new PDF and send again.';
     case 'signer_name_required':

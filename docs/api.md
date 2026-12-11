@@ -1413,7 +1413,7 @@ refused with `423 locked` until an encrypted database is unlocked. Three are
 | `/api/invoices/sync` | `POST` | — | `SyncResult` |
 | `/api/documents` | `POST` | multipart: `clientId`, `kind`, `title`, `file` | `DocumentDetail` (`201`) |
 | `/api/documents/:id` | `PATCH` | `title?`, `kind?` | `DocumentDetail` |
-| `/api/documents/:id/replace` | `POST` | multipart: `file`, `abandonSend?` | `DocumentDetail` |
+| `/api/documents/:id/replace` | `POST` | multipart: `file` | `DocumentDetail` |
 | `/api/documents/:id/revise` | `POST` | multipart: `file` | `DocumentActionResult` |
 | `/api/documents/:id/send` | `POST` | `confirm` (must be `true`), `signer?`, `collaborators?`, `cc?`, `greeting?`, `checksum?` | `DocumentSendResult` |
 | `/api/documents/:id/email-preview` | `POST` | `signer?`, `collaborators?`, `cc?`, `greeting?` | `EmailPreview` |
@@ -2104,10 +2104,7 @@ PDF and pages and emailed some of its recipients; the next send publishes over
 the PDF and the pages it sends.
 
 A send that stopped part-way can leave recipients recorded on the version, and
-every replace is then `send_in_progress`. Send it again, or post the text field
-`abandonSend` as `true` with the replace to clear them first; a send still
-running is then refused when it records itself, as `pdf_changed`. Any other
-value of `abandonSend` is `400`.
+every replace is then `send_in_progress` until the draft is sent.
 
 Revising adds the next version as a draft, refused with `409`
 `unchanged_revision` when the PDF is identical to an earlier version of the same
@@ -2524,7 +2521,8 @@ its own words instead of parsing ours:
 | `already_active` | — | Reactivating a document kind that is already active |
 | `unchanged_revision` | — | Revising with a PDF identical to an earlier version |
 | `unchanged_pdf` | — | Replacing a draft's PDF with the file it already has or one identical to an earlier version |
-| `send_in_progress` | — | Replacing a draft's PDF while a send of that version is under way, or after one stopped part-way (see `abandonSend`) |
+| `send_in_progress` | — | Replacing a draft's PDF while a send of that version holds recipients: one under way, or one that stopped part-way |
+| `recipients_changed` | `step` | Recording a send whose recipients another send of the same draft has since replaced |
 | `document_changed` | — | Replacing a draft's PDF when another replace landed first |
 | `pdf_changed` | `step` | Sending a draft whose PDF was replaced after the send loaded it, or whose PDF is not the `checksum` the send named |
 | `signer_count` | `step` | Sending to anything but exactly one signer |
