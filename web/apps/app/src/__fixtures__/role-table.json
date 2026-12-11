@@ -545,6 +545,31 @@
     "path": "/api/settings/password/set"
   },
   {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/settings/reminders"
+  },
+  {
+    "method": "PUT",
+    "min": "admin",
+    "path": "/api/settings/reminders/cadence"
+  },
+  {
+    "method": "PUT",
+    "min": "admin",
+    "path": "/api/settings/reminders/enabled"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/settings/reminders/first-run"
+  },
+  {
+    "method": "POST",
+    "min": "admin",
+    "path": "/api/settings/reminders/preview"
+  },
+  {
     "method": "POST",
     "min": "admin",
     "path": "/api/setup"

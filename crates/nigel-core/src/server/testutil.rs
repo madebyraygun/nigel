@@ -1061,6 +1061,36 @@ pub const ROUTE_SAMPLES: &[(&str, &str, &str, &str)] = &[
         "{}",
     ),
     (
+        "GET",
+        "/api/settings/reminders",
+        "/api/settings/reminders",
+        "",
+    ),
+    (
+        "PUT",
+        "/api/settings/reminders/cadence",
+        "/api/settings/reminders/cadence",
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/settings/reminders/preview",
+        "/api/settings/reminders/preview",
+        "{}",
+    ),
+    (
+        "GET",
+        "/api/settings/reminders/first-run",
+        "/api/settings/reminders/first-run",
+        "",
+    ),
+    (
+        "PUT",
+        "/api/settings/reminders/enabled",
+        "/api/settings/reminders/enabled",
+        "{}",
+    ),
+    (
         "POST",
         "/api/settings/data-dir",
         "/api/settings/data-dir",
