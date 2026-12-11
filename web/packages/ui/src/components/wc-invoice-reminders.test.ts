@@ -87,6 +87,12 @@ describe('reminderStatusLine', () => {
     expect(reminderStatusLine('global_off', [], '', true)).not.toContain('nigel');
   });
 
+  it('says turning a finished invoice back on restarts it from the next step', () => {
+    const line = reminderStatusLine('finished', [], '2026-12-12');
+    expect(line).toContain('Turning its reminders on restarts them from the next step');
+    expect(line).toContain('passed over');
+  });
+
   it('tells only someone who can turn reminders on where to do it', async () => {
     expect(reminderStatusLine('global_off', [], '')).toBe('Reminders are off for these books.');
     const el = await mount({ stopped: 'global_off', canTurnOn: true });
@@ -141,9 +147,10 @@ describe('wc-invoice-reminders', () => {
   it('keeps the history on show when the switch is off', async () => {
     const el = await mount({ enabled: false, stopped: 'invoice_off', history: HISTORY });
     expect(switchRow(el).checked).toBe(false);
-    expect(switchRow(el).description).toBe(
+    expect(switchRow(el).description).toContain(
       'Reminders are off for this invoice. It will not be chased.',
     );
+    expect(switchRow(el).description).toContain('passed over');
     expect(cells(el, 'tr[data-history]')).toHaveLength(3);
   });
 

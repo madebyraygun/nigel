@@ -263,8 +263,8 @@ pub struct FirstRun {
     summary: String,
     reminders: Vec<FirstRunReminder>,
     skipped: Vec<FirstRunSkipped>,
-    /// Open invoices that had every reminder of a cadence that did not
-    /// repeat, and that the cadence in effect does not restart.
+    /// Open invoices turning reminders on would mark finished: past the last
+    /// step of the former cadence.
     finished: Vec<FirstRunSkipped>,
 }
 

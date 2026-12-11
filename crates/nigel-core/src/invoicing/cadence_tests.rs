@@ -374,6 +374,215 @@ fn an_invoice_that_finished_a_cadence_that_does_not_repeat_is_not_restarted() {
     );
 }
 
+/// Adoption goes by date, not by what was sent: an invoice whose +30 fell
+/// while reminders were off is as finished as one that had it. The mark says
+/// when and why, and turns the invoice's own reminders off.
+#[test]
+fn an_invoice_whose_former_last_step_fell_while_reminders_were_off_is_finished_at_adoption() {
+    let (_d, conn) = test_conn();
+    let outbox = Outbox::default();
+    let id = invoice(&conn, "Juniper Labs", "2026-06-01", "2026-05-01");
+    seed_history(
+        &conn,
+        id,
+        &[(-3, "2026-05-29", "sent"), (1, "2026-06-02", "sent")],
+    );
+    run(&conn, "2026-12-12", None, &outbox);
+
+    let marks = finished_marks(&conn).unwrap();
+    let mark = &marks[&id];
+    assert_eq!(mark.on, "2026-12-12");
+    assert!(
+        mark.reason.contains("fell on 2026-07-01"),
+        "{}",
+        mark.reason
+    );
+    assert!(!crate::invoicing::reminders::reminders_enabled(&conn, id).unwrap());
+    for day in days("2026-12-13", "2027-01-31") {
+        run(&conn, &day, None, &outbox);
+    }
+    assert_eq!(sent_count(&outbox), 0);
+    assert_eq!(
+        metadata(&conn, "reminder_cadence_adopted").as_deref(),
+        Some("2026-12-12")
+    );
+}
+
+/// Adoption happens once: an invoice whose former +30 falls after it is
+/// never finished, and a later save marks nothing.
+#[test]
+fn adoption_happens_once() {
+    let (_d, conn) = test_conn();
+    let outbox = Outbox::default();
+    let old = invoice(&conn, "Acme", "2026-06-01", "2026-05-01");
+    seed_history(&conn, old, &[(30, "2026-07-01", "sent")]);
+    let later = invoice(&conn, "Globex", "2026-12-01", "2026-11-01");
+    save_cadence(&conn, Cadence::default(), None, "2026-12-05").unwrap();
+    assert_eq!(
+        finished_marks(&conn)
+            .unwrap()
+            .into_keys()
+            .collect::<Vec<_>>(),
+        vec![old]
+    );
+
+    for day in days("2026-12-05", "2027-01-20") {
+        run(&conn, &day, None, &outbox);
+    }
+    save_cadence(&conn, Cadence::default(), None, "2027-01-20").unwrap();
+    save_cadence(
+        &conn,
+        Cadence {
+            before: vec![],
+            after: vec![7],
+            every: None,
+            stop_after_days: None,
+        },
+        None,
+        "2027-01-21",
+    )
+    .unwrap();
+    run(&conn, "2027-01-21", None, &outbox);
+    assert_eq!(finished_marks(&conn).unwrap().len(), 1, "nothing new");
+    assert!(
+        sent_on(&conn, later).contains(&(42, "2027-01-12".to_string())),
+        "its former +30 fell on 31 Dec, after adoption: still reminded"
+    );
+    assert_eq!(
+        metadata(&conn, "reminder_cadence_adopted").as_deref(),
+        Some("2026-12-05")
+    );
+}
+
+/// Keep-reminding turned off and saved, then on and saved again, finishes
+/// nobody: an invoice that had the no-repeat cadence's last step carries on.
+#[test]
+fn editing_the_cadence_back_and_forth_finishes_nobody() {
+    let (_d, conn) = test_conn();
+    let outbox = Outbox::default();
+    let id = invoice(&conn, "Cedar Systems", "2026-11-01", "2026-10-01");
+    for day in days("2026-10-25", "2026-11-08") {
+        run(&conn, &day, None, &outbox);
+    }
+    assert_eq!(rows(&conn, id), vec![(-3, Sent), (7, Sent)]);
+
+    let no_repeat = Cadence {
+        every: None,
+        ..Cadence::default()
+    };
+    save_cadence(&conn, no_repeat, None, "2026-11-09").unwrap();
+    run(&conn, "2026-11-09", None, &outbox);
+    save_cadence(&conn, Cadence::default(), None, "2026-11-10").unwrap();
+    for day in days("2026-11-10", "2026-11-15") {
+        run(&conn, &day, None, &outbox);
+    }
+    assert!(finished_marks(&conn).unwrap().is_empty());
+    assert_eq!(
+        sent_on(&conn, id).last(),
+        Some(&(14, "2026-11-15".to_string()))
+    );
+}
+
+/// A step added past the old last one is sent on its day.
+#[test]
+fn extending_a_cadence_sends_its_new_step() {
+    let (_d, conn) = test_conn();
+    let outbox = Outbox::default();
+    let id = invoice(&conn, "Harbor & Vale", "2026-11-01", "2026-10-01");
+    let short = Cadence {
+        before: vec![],
+        after: vec![7, 14],
+        every: None,
+        stop_after_days: None,
+    };
+    save_cadence(&conn, short.clone(), None, "2026-10-01").unwrap();
+    for day in days("2026-10-25", "2026-11-20") {
+        run(&conn, &day, None, &outbox);
+    }
+    assert_eq!(rows(&conn, id), vec![(7, Sent), (14, Sent)]);
+
+    let longer = Cadence {
+        after: vec![7, 14, 60],
+        ..short
+    };
+    save_cadence(&conn, longer, None, "2026-11-20").unwrap();
+    for day in days("2026-11-20", "2027-01-05") {
+        run(&conn, &day, None, &outbox);
+    }
+    assert_eq!(
+        sent_on(&conn, id).last(),
+        Some(&(60, "2026-12-31".to_string()))
+    );
+    assert!(finished_marks(&conn).unwrap().is_empty());
+}
+
+/// Turning a finished invoice's own reminders back on clears its mark and
+/// restarts it at the next step on its day; what fell before is passed over.
+#[test]
+fn turning_a_finished_invoices_reminders_on_restarts_it_from_its_next_step() {
+    let (_d, conn) = test_conn();
+    let outbox = Outbox::default();
+    let id = invoice(&conn, "Initech", "2026-06-01", "2026-05-01");
+    seed_history(&conn, id, &[(30, "2026-07-01", "sent")]);
+    run(&conn, "2026-12-12", None, &outbox);
+    assert!(finished_marks(&conn).unwrap().contains_key(&id));
+
+    crate::invoicing::reminders::set_reminders_enabled(&conn, id, true, "2026-12-20").unwrap();
+    assert!(finished_marks(&conn).unwrap().is_empty());
+    for day in days("2026-12-20", "2026-12-28") {
+        run(&conn, &day, None, &outbox);
+    }
+    let since: Vec<_> = sent_on(&conn, id)
+        .into_iter()
+        .filter(|(_, on)| on.as_str() >= "2026-12-01")
+        .collect();
+    assert_eq!(
+        since,
+        vec![
+            (203, "2026-12-21".to_string()),
+            (210, "2026-12-28".to_string())
+        ]
+    );
+}
+
+/// An invoice's own switch off and back on passes over what fell while it
+/// was off, as the books' switch does: nothing goes late.
+#[test]
+fn an_invoices_own_switch_turned_back_on_sends_nothing_that_fell_while_it_was_off() {
+    let (_d, conn) = test_conn();
+    let outbox = Outbox::default();
+    let id = invoice(&conn, "Globex", "2026-11-01", "2026-10-01");
+    for day in days("2026-10-29", "2026-11-09") {
+        run(&conn, &day, None, &outbox);
+    }
+    crate::invoicing::reminders::set_reminders_enabled(&conn, id, false, "2026-11-10").unwrap();
+    for day in days("2026-11-10", "2026-11-24") {
+        run(&conn, &day, None, &outbox);
+    }
+    crate::invoicing::reminders::set_reminders_enabled(&conn, id, true, "2026-11-25").unwrap();
+    for day in days("2026-11-25", "2026-11-29") {
+        run(&conn, &day, None, &outbox);
+    }
+    assert_eq!(
+        sent_on(&conn, id),
+        vec![
+            (-3, "2026-10-29".to_string()),
+            (7, "2026-11-08".to_string()),
+            (28, "2026-11-29".to_string())
+        ]
+    );
+    assert_eq!(
+        rows(&conn, id),
+        vec![
+            (-3, Sent),
+            (7, Sent),
+            (14, Superseded),
+            (21, Superseded),
+            (28, Sent)
+        ]
+    );
+}
+
 /// The rule is about the cadence that was replaced: under one that repeats
 /// there is no last step to have had, so nothing is finished.
 #[test]

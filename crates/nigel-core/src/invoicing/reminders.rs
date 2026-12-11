@@ -26,8 +26,8 @@ use serde::Serialize;
 
 use crate::error::{NigelError, Result};
 use crate::invoicing::cadence::{
-    former_cadence, resolve_cadence, resolve_cadence_for_display, Adopting, Cadence, CadenceSource,
-    PassOver, Standing,
+    finished_marks, former_cadence, resolve_cadence, resolve_cadence_for_display, Adopting,
+    Cadence, CadenceSource, PassOver, Standing,
 };
 use crate::invoicing::client_emails::{reminder_email, Composed, ReminderEmail};
 use crate::invoicing::clients::get_client;
@@ -165,10 +165,10 @@ impl ReminderPolicy {
         self.standing.pass_over
     }
 
-    /// Whether `invoice_id` is finished: see
+    /// Whether `invoice_id`, due on `due`, is finished on `today`: see
     /// [`crate::invoicing::cadence::FINISHED_STAYS_FINISHED`].
-    pub fn is_finished(&self, invoice_id: i64) -> bool {
-        self.standing.finished.contains(&invoice_id)
+    pub fn is_finished(&self, invoice_id: i64, due: NaiveDate, today: NaiveDate) -> bool {
+        self.standing.is_finished(invoice_id, due, today)
     }
 
     pub fn cadence(&self) -> &Cadence {
@@ -275,16 +275,23 @@ pub fn reminders_enabled(conn: &Connection, invoice_id: i64) -> Result<bool> {
 ///
 /// Settles on the state asked for, so a repeat is a no-op. Rows already
 /// written stay: switching back on resumes from what is still undischarged.
-pub fn set_reminders_enabled(conn: &Connection, invoice_id: i64, enabled: bool) -> Result<()> {
-    let changed = conn.execute(
+pub fn set_reminders_enabled(
+    conn: &Connection,
+    invoice_id: i64,
+    enabled: bool,
+    today: &str,
+) -> Result<()> {
+    let today = validate_date(today, "today")?;
+    let tx = conn.unchecked_transaction()?;
+    let was_on = reminders_enabled(&tx, invoice_id)?;
+    tx.execute(
         "UPDATE invoices SET reminders_enabled = ?1 WHERE id = ?2",
         rusqlite::params![enabled, invoice_id],
     )?;
-    if changed == 0 {
-        return Err(NigelError::NotFound(format!(
-            "Invoice not found: id {invoice_id}"
-        )));
+    if enabled && !was_on {
+        crate::invoicing::cadence::resume_invoice(&tx, invoice_id, &today)?;
     }
+    tx.commit()?;
     Ok(())
 }
 
@@ -352,11 +359,11 @@ fn plan(
     policy: &ReminderPolicy,
     rows: &[ReminderRow],
 ) -> Plan {
-    if policy.is_finished(invoice_id) {
+    if policy.is_finished(invoice_id, due, today) {
         return Plan::default();
     }
     let latest_sent = latest_sent(rows);
-    let first_day = policy.standing.pass_over.first_day(today);
+    let first_day = policy.standing.first_day(invoice_id, today);
     let passed: Vec<i64> = policy
         .cadence
         .offsets_through((today - due).num_days())
@@ -470,12 +477,18 @@ pub fn reminder_state(
         Some(ReminderStop::NoDueDate)
     } else if !sent_from_nigel(invoice) {
         Some(ReminderStop::NoPaymentLink)
+    } else if invoice
+        .due_date
+        .as_deref()
+        .map(|due| parse_date(due, "due"))
+        .transpose()?
+        .is_some_and(|due| policy.is_finished(invoice.id, due, today))
+    {
+        Some(ReminderStop::Finished)
     } else if !enabled {
         Some(ReminderStop::InvoiceOff)
     } else if !policy.enabled {
         Some(ReminderStop::GlobalOff)
-    } else if policy.is_finished(invoice.id) {
-        Some(ReminderStop::Finished)
     } else {
         None
     };
@@ -486,7 +499,7 @@ pub fn reminder_state(
             let published = published_day(invoice);
             let next = plan(invoice.id, due, published, today, policy, &history).send;
             let latest_sent = latest_sent(&history);
-            let first_day = policy.standing.pass_over.first_day(today);
+            let first_day = policy.standing.first_day(invoice.id, today);
             let (upcoming, more) = policy
                 .cadence
                 .upcoming((today - due).num_days(), PENDING_REPEATS);
@@ -611,7 +624,8 @@ pub struct Skipped {
 /// Why a finished invoice is not reminded again: see
 /// [`crate::invoicing::cadence::FINISHED_STAYS_FINISHED`].
 pub const FINISHED: &str =
-    "finished — it had every reminder of the cadence it started on, which did not repeat";
+    "finished — the former cadence had run its course when these books adopted their own; \
+     turn its reminders back on to restart them";
 
 /// Why an invoice with no payment link is never reminded.
 pub const NEVER_SENT_FROM_NIGEL: &str =
@@ -738,7 +752,20 @@ pub fn simulate_reminders(
         backup.run_to_completion(256, std::time::Duration::ZERO, None)?;
     }
     let from_text = from.format("%Y-%m-%d").to_string();
+    let marked_before = finished_marks(&copy)?;
     switch_reminders_on(&copy, legacy, &from_text)?;
+    let mut marked_on_turning_on = Vec::new();
+    for invoice_id in finished_marks(&copy)?.into_keys() {
+        if !marked_before.contains_key(&invoice_id) {
+            let invoice = get_invoice(&copy, invoice_id)?;
+            marked_on_turning_on.push(Skipped {
+                invoice_id,
+                number: invoice.number,
+                client_name: get_client(&copy, invoice.client_id)?.name,
+                reason: FINISHED,
+            });
+        }
+    }
 
     let mut days = Vec::new();
     let mut day = from;
@@ -757,6 +784,9 @@ pub fn simulate_reminders(
         )?;
         days.push((today, report));
         day += Duration::days(1);
+    }
+    if let Some((_, first)) = days.first_mut() {
+        first.skipped.splice(0..0, marked_on_turning_on);
     }
     Ok(days)
 }
@@ -844,7 +874,19 @@ pub fn run_reminders<M: Mailer, G: PaymentGateway>(
         Some(senders) => {
             // Fixed before anything is sent, so later runs pass over what this
             // one passes over.
+            let marked_before = finished_marks(conn)?;
             policy.standing.record(conn, &policy.cadence, &today_text)?;
+            for invoice_id in finished_marks(conn)?.into_keys() {
+                if !marked_before.contains_key(&invoice_id) {
+                    let invoice = get_invoice(conn, invoice_id)?;
+                    report.skipped.push(Skipped {
+                        invoice_id,
+                        number: invoice.number,
+                        client_name: get_client(conn, invoice.client_id)?.name,
+                        reason: FINISHED,
+                    });
+                }
+            }
             let sync = sync_all_report(conn, &today_text, senders.gateway).map_err(|e| {
                 NigelError::Other(format!(
                     "the payment sync failed, so no reminder was sent: {e}"
@@ -883,7 +925,8 @@ pub fn run_reminders<M: Mailer, G: PaymentGateway>(
             });
             continue;
         }
-        if policy.is_finished(invoice_id) {
+        let due = parse_date(&due_text, "due")?;
+        if policy.is_finished(invoice_id, due, today) {
             report.skipped.push(Skipped {
                 invoice_id,
                 number: invoice.number,
@@ -892,7 +935,6 @@ pub fn run_reminders<M: Mailer, G: PaymentGateway>(
             });
             continue;
         }
-        let due = parse_date(&due_text, "due")?;
         let published = published_day(&invoice);
         let rows = reminder_rows(conn, invoice_id)?;
         let plan = plan(invoice_id, due, published, today, policy, &rows);
@@ -2141,19 +2183,19 @@ mod tests {
     }
 
     #[test]
-    fn the_per_invoice_switch_stops_it_and_resumes_from_what_is_undischarged() {
+    fn the_per_invoice_switch_stops_it_and_resumes_from_the_day_it_is_turned_back_on() {
         let (_d, conn) = test_conn();
         let id = seed(&conn);
         let mail = FakeMail::default();
         assert!(reminders_enabled(&conn, id).unwrap(), "on by default");
 
-        set_reminders_enabled(&conn, id, false).unwrap();
+        set_reminders_enabled(&conn, id, false, "2026-08-01").unwrap();
         let off = run(&conn, "2026-08-15", &default_policy(), &mail);
         assert!(off.reminders.is_empty());
         assert!(mail.sent.borrow().is_empty());
         assert!(rows(&conn, id).is_empty());
 
-        set_reminders_enabled(&conn, id, true).unwrap();
+        set_reminders_enabled(&conn, id, true, "2026-08-22").unwrap();
         run(&conn, "2026-08-22", &default_policy(), &mail);
         assert_eq!(mail.sent.borrow().len(), 1);
         assert_eq!(
@@ -2166,7 +2208,7 @@ mod tests {
     fn the_switch_on_an_unknown_invoice_is_not_found() {
         let (_d, conn) = test_conn();
         assert!(matches!(
-            set_reminders_enabled(&conn, 99, false),
+            set_reminders_enabled(&conn, 99, false, "2026-08-01"),
             Err(NigelError::NotFound(_))
         ));
         assert!(matches!(
@@ -2250,7 +2292,7 @@ mod tests {
             [client],
         )
         .unwrap();
-        set_reminders_enabled(&conn, conn.last_insert_rowid(), false).unwrap();
+        set_reminders_enabled(&conn, conn.last_insert_rowid(), false, "2026-08-01").unwrap();
 
         let report = run(&conn, "2026-09-30", &default_policy(), &FakeMail::default());
 
@@ -2639,12 +2681,12 @@ mod tests {
         assert!(global_off.pending.is_empty());
         assert!(!global_off.global_enabled && global_off.enabled);
 
-        set_reminders_enabled(&conn, id, false).unwrap();
+        set_reminders_enabled(&conn, id, false, "2026-08-01").unwrap();
         let invoice_off = state(&conn, id, &default_policy(), today);
         assert_eq!(invoice_off.stopped, Some(ReminderStop::InvoiceOff));
         assert!(!invoice_off.enabled);
         assert!(invoice_off.pending.is_empty());
-        set_reminders_enabled(&conn, id, true).unwrap();
+        set_reminders_enabled(&conn, id, true, "2026-08-01").unwrap();
 
         conn.execute(
             "UPDATE invoices SET stripe_payment_link_id = NULL, stripe_payment_link_url = NULL",
@@ -2704,7 +2746,7 @@ mod tests {
         let (_d, conn) = test_conn();
         let id = seed(&conn);
         run(&conn, "2026-08-11", &default_policy(), &FakeMail::default());
-        set_reminders_enabled(&conn, id, false).unwrap();
+        set_reminders_enabled(&conn, id, false, "2026-08-01").unwrap();
 
         let json = serde_json::to_value(state(&conn, id, &default_policy(), "2026-08-12")).unwrap();
 

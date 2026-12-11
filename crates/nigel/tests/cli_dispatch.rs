@@ -6162,10 +6162,17 @@ fn the_per_invoice_switch_takes_an_invoice_out_of_the_run_and_puts_it_back() {
         .success()
         .stdout(predicate::str::contains("0 reminder(s) would be sent"));
 
-    remind(&env, &["on", "1248"])
-        .success()
-        .stdout(predicate::str::contains("off for these books").not());
-    remind(&env, &["run", "--today", "2026-09-01", "--dry-run"])
+    // Back on today: what fell while it was off is passed over, and the
+    // weekly repeat falls within the week after.
+    remind(&env, &["on", "1248"]).success().stdout(
+        predicate::str::contains("off for these books")
+            .not()
+            .and(predicate::str::contains("passed over")),
+    );
+    let week_on = (chrono::Local::now().date_naive() + chrono::Duration::days(7))
+        .format("%Y-%m-%d")
+        .to_string();
+    remind(&env, &["run", "--today", &week_on, "--dry-run"])
         .success()
         .stdout(predicate::str::contains("1 reminder(s) would be sent"));
 

@@ -1806,8 +1806,8 @@ impl InvoiceManager {
         };
         let (id, number) = (detail.invoice.id, detail.invoice.number);
         let enabled = !detail.reminders.enabled;
-        let outcome =
-            set_reminders_enabled(conn, id, enabled).and_then(|()| self.load_detail(conn, id));
+        let outcome = set_reminders_enabled(conn, id, enabled, &crate::cli::today())
+            .and_then(|()| self.load_detail(conn, id));
         match outcome {
             Ok(()) => self.set_status(format!(
                 "Reminders {} for invoice #{number}.",
@@ -2034,7 +2034,8 @@ fn reminder_status(state: &ReminderState, today: &str) -> String {
             "off — turn on with `nigel invoice remind enable`".to_string()
         }
         Some(ReminderStop::Finished) => {
-            "done — had every reminder of the cadence it started on".to_string()
+            "finished — the former cadence had run its course; turn reminders on to restart"
+                .to_string()
         }
         None => match state.pending.first() {
             None => "done — the cadence has run its course".to_string(),
@@ -2842,7 +2843,7 @@ mod tests {
             ),
             (
                 ReminderStop::Finished,
-                "done — had every reminder of the cadence it started on",
+                "finished — the former cadence had run its course; turn reminders on to restart",
             ),
         ] {
             assert_eq!(reminder_status(&state(Some(stop)), "2026-08-01"), expected);

@@ -47,7 +47,7 @@ export function firstRunMessage(firstRun: ReminderFirstRun): string {
   const notRestarted =
     finished.length === 0
       ? ''
-      : ` ${namedList(finished)} ${finished.length === 1 ? 'has' : 'have'} had every reminder of the cadence ${finished.length === 1 ? 'it' : 'they'} started on, and ${finished.length === 1 ? 'is' : 'are'} not restarted.`;
+      : ` ${namedList(finished)} ${finished.length === 1 ? 'is' : 'are'} past the last reminder of the cadence these books used before, so ${finished.length === 1 ? 'it is' : 'they are'} marked finished and not chased. Turning an invoice's own reminders on restarts it.`;
   if (due.length === 0) {
     return `Nothing is due yet, going by the payments recorded so far.${cadence}${notRestarted}`;
   }

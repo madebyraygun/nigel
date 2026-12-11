@@ -1115,10 +1115,11 @@ invoice was never sent.
   week until paid` — and `null` when `pending` is all there is.
 - **`stopped`** is why `pending` is empty when something is holding reminders
   back, and `null` otherwise. The first that applies of `void`, `draft`,
-  `paid`, `no_due_date`, `no_payment_link`, `invoice_off`, `global_off`,
-  `finished`. `finished` is an invoice that had every step of a cadence that
-  does not repeat before the cadence in effect took over, and is not
-  restarted.
+  `paid`, `no_due_date`, `no_payment_link`, `finished`, `invoice_off`,
+  `global_off`. `finished` is an invoice whose former cadence had run its
+  course when the books adopted their own (see
+  [changing the cadence](invoicing.md#changing-the-cadence)); its own switch
+  is off, and turning it on restarts it.
   `no_payment_link` is an invoice that was never sent from Nigel — an import —
   and so has no published page for a reminder to link to. With `stopped` null
   and `pending` empty, the cadence has run its course.
@@ -2002,7 +2003,9 @@ new state. The body names the state to settle on rather than toggling, so a
 request sent twice lands where it was aimed. It is accepted for an invoice in
 any status: the switch is a fact about the record, and `reminders.stopped` says
 whether anything else is holding reminders back. Nothing is sent by this route
-and no reminder already recorded is removed.
+and no reminder already recorded is removed. Turning an invoice's reminders
+back on clears its `finished` mark, and steps that fell before that day are
+passed over: it gets the next step on its day.
 
 A missing or non-boolean `enabled` is `400`; an unknown number is `404` with
 `details.reason` = `invoice_not_found`.
@@ -2857,8 +2860,10 @@ needs `every`, must be 1 to 365 and no earlier than the first repeat (a repeat
 falling on the stop day goes); and the cadence must hold at least one reminder.
 A refusal is `400` with the reason as the message, and nothing is written; an
 unknown field is `400` too. For books that have sent reminders, a cadence that
-differs from the one they last ran under takes effect on the day it is saved:
-steps that already fell for an open invoice are passed over, never sent late
+differs from the one they last ran under takes effect at the next run: steps
+that fell before that run's day for an open invoice are passed over, never
+sent late. The first save is also when the books adopt a cadence of their own,
+if no run or turning-on has done it already
 (see [changing the cadence](invoicing.md#changing-the-cadence)).
 
 `POST /api/settings/reminders/preview` takes `{ "cadence": …, "due"? }` and
@@ -2888,8 +2893,8 @@ them on would pass over. Nothing is synced, sent or recorded:
 ```
 
 A reminder that would not go carries `problem`, the reason — a client with no
-email address. `finished` lists the open invoices the cadence does not restart
-(see `stopped` above).
+email address. `finished` lists the open invoices turning reminders on would
+mark finished (see `stopped` above).
 
 `PUT /api/settings/reminders/enabled` with `{ "enabled": true }` turns reminders
 on for these books, and `false` turns them off; it answers `ReminderSettings`.

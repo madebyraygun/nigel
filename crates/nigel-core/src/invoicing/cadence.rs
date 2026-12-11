@@ -18,9 +18,16 @@
 //! the day is recorded in `metadata.reminder_cadence_since`, and a step that
 //! fell before that day is passed over rather than sent. Books that have never
 //! sent a reminder have nothing to protect, and their first run catches each
-//! overdue invoice up with one email.
+//! overdue invoice up with one email. An invoice's own switch turned back on
+//! passes over what fell while it was off in the same way.
+//!
+//! **Adoption happens once.** The first time this version saves a cadence,
+//! runs live or turns reminders on for a books file, it records the day in
+//! `metadata.reminder_cadence_adopted`. Books that have sent reminders mark
+//! then, by date, the open invoices the former cadence had already finished:
+//! see [`FINISHED_STAYS_FINISHED`]. Nothing is marked finished after that.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use rusqlite::Connection;
@@ -41,14 +48,37 @@ const SINCE_KEY: &str = "reminder_cadence_since";
 /// JSON: what the cadence in effect is compared with.
 const APPLIED_KEY: &str = "reminder_cadence_applied";
 
-/// The metadata key that holds the invoices [`FINISHED_STAYS_FINISHED`] keeps
-/// from being reminded again, as a JSON array of invoice ids.
-const FINISHED_KEY: &str = "reminder_cadence_finished";
+/// The metadata key that holds the day these books adopted a cadence of
+/// their own: see [`Standing::record`].
+const ADOPTED_KEY: &str = "reminder_cadence_adopted";
 
-/// Whether an invoice that had every step of a cadence that does not repeat
-/// stays finished when a cadence that repeats takes over. `true` leaves it
-/// alone; `false` restarts it at the new cadence's next step.
+/// The metadata key that holds the invoices marked finished at adoption, as a
+/// JSON array of [`FinishedMark`].
+const FINISHED_KEY: &str = "reminder_finished";
+
+/// The metadata key that holds, per invoice, the day its own switch was last
+/// turned back on, as a JSON object of invoice id to day.
+const RESUMED_KEY: &str = "reminder_resumed";
+
+/// Whether adoption marks finished the open invoices whose former cadence had
+/// run its course — whose due date plus the former cadence's last step fell
+/// before the day of adoption. Marked, an invoice's own reminders are turned
+/// off and stay off until someone turns them back on. `false` marks nothing:
+/// every open invoice continues on the cadence in effect from its next step.
+///
+/// To stop repeats for every invoice instead, give [`Cadence::default`] a
+/// `stop_after_days`.
 pub const FINISHED_STAYS_FINISHED: bool = true;
+
+/// Why an invoice is not reminded: it was open, and past the last step of
+/// the former cadence, when these books adopted a cadence of their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinishedMark {
+    pub invoice: i64,
+    /// The day of adoption.
+    pub on: String,
+    pub reason: String,
+}
 
 /// `-3, +1, +7, +14, +30`: the cadence books with reminder history and no
 /// recorded cadence ran under, and the value a settings.json carries in
@@ -382,10 +412,34 @@ fn stored(conn: &Connection, key: &str) -> Result<Stored> {
     Ok(match crate::db::read_metadata(conn, key)? {
         None => Stored::Absent,
         Some(json) => match serde_json::from_str(&json) {
-            Ok(cadence) => Stored::Readable(cadence),
+            Ok(cadence) => {
+                let unknown = unknown_fields(&json);
+                if !unknown.is_empty() {
+                    eprintln!(
+                        "warning: {key} in these books has fields this version does not know \
+                         ({}); they are ignored",
+                        unknown.join(", ")
+                    );
+                }
+                Stored::Readable(cadence)
+            }
             Err(e) => Stored::Unreadable(e.to_string()),
         },
     })
+}
+
+/// The fields of a stored cadence that [`Cadence`] does not have: what a later
+/// version added, and this one ignores.
+fn unknown_fields(json: &str) -> Vec<String> {
+    const KNOWN: [&str; 4] = ["before", "after", "every", "stopAfterDays"];
+    match serde_json::from_str::<serde_json::Value>(json) {
+        Ok(serde_json::Value::Object(fields)) => fields
+            .keys()
+            .filter(|k| !KNOWN.contains(&k.as_str()))
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn unreadable(e: &str) -> NigelError {
@@ -451,9 +505,10 @@ pub fn former_cadence(legacy: Option<&[i64]>) -> Cadence {
 
 /// Validate and save a cadence for these books on `today`, and hand back
 /// what was stored. A saved cadence this version cannot read is replaced.
-/// For books that have sent reminders, a cadence that differs from the one
-/// they last ran under takes effect `today`: steps that fell before it are
-/// passed over. Saving the same cadence again changes nothing.
+/// The first save adopts it (see [`Standing::record`]). For books that have
+/// sent reminders, a cadence that differs from the one they last ran under
+/// takes effect at the next run: steps that fell before that day are passed
+/// over.
 pub fn save_cadence(
     conn: &Connection,
     cadence: Cadence,
@@ -466,8 +521,7 @@ pub fn save_cadence(
     let json = serde_json::to_string(&cadence).map_err(|e| NigelError::Other(e.to_string()))?;
     let tx = conn.unchecked_transaction()?;
     crate::db::set_metadata(&tx, CADENCE_KEY, &json)?;
-    let standing = Standing::of(&tx, &cadence, &former_cadence(legacy), Adopting::Running)?;
-    standing.record(&tx, &cadence, &today)?;
+    adopt(&tx, &former_cadence(legacy), &today)?;
     tx.commit()?;
     Ok(cadence)
 }
@@ -486,10 +540,21 @@ pub enum Adopting {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Standing {
     pub pass_over: PassOver,
-    /// Invoices not reminded again: see [`FINISHED_STAYS_FINISHED`].
-    pub finished: BTreeSet<i64>,
+    /// Invoices marked finished at adoption.
+    pub finished: BTreeMap<i64, FinishedMark>,
+    /// Per invoice, the day its own switch was last turned back on.
+    resumed: BTreeMap<i64, NaiveDate>,
+    /// Set until these books adopt: the former cadence's last step, and
+    /// whether adoption will mark anything finished.
+    unadopted: Option<Unadopted>,
     /// Whether the cadence in effect is not the one recorded as applied.
     record_applied: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Unadopted {
+    former: Cadence,
+    marks: bool,
 }
 
 impl Standing {
@@ -497,7 +562,9 @@ impl Standing {
     pub fn fresh() -> Self {
         Self {
             pass_over: PassOver::Nothing,
-            finished: BTreeSet::new(),
+            finished: BTreeMap::new(),
+            resumed: BTreeMap::new(),
+            unadopted: None,
             record_applied: false,
         }
     }
@@ -512,46 +579,63 @@ impl Standing {
     ) -> Result<Self> {
         let applied = stored(conn, APPLIED_KEY)?;
         let same = matches!(&applied, Stored::Readable(c) if c == effective);
-        let mut finished = finished_invoices(conn)?;
-        let pass_over = if !any_reminder_rows(conn)? {
+        let history = any_reminder_rows(conn)?;
+        let pass_over = if !history {
             PassOver::Nothing
         } else if same && adopting == Adopting::Running {
             match crate::db::read_metadata(conn, SINCE_KEY)? {
-                Some(day) => {
-                    PassOver::Before(NaiveDate::parse_from_str(&day, "%Y-%m-%d").map_err(|e| {
-                        NigelError::Other(format!(
-                            "invalid {SINCE_KEY} in these books: {day} ({e})"
-                        ))
-                    })?)
-                }
+                Some(day) => PassOver::Before(day_of(&day, SINCE_KEY)?),
                 None => PassOver::Nothing,
             }
         } else {
-            let prior = match &applied {
-                Stored::Readable(cadence) => cadence,
-                Stored::Absent | Stored::Unreadable(_) => former,
-            };
-            if FINISHED_STAYS_FINISHED {
-                finished.extend(completed(conn, prior)?);
-            }
             PassOver::BeforeToday
         };
+        let unadopted = crate::db::read_metadata(conn, ADOPTED_KEY)?
+            .is_none()
+            .then(|| Unadopted {
+                former: former.clone(),
+                marks: FINISHED_STAYS_FINISHED && history,
+            });
         Ok(Self {
             pass_over,
-            finished,
+            finished: finished_marks(conn)?,
+            resumed: resumed_days(conn)?,
+            unadopted,
             record_applied: !same,
         })
     }
 
-    /// Fix this standing in the books on `today`, as a live run, a save or
-    /// turning reminders on does: the cadence applied, the day it took effect
-    /// when steps are passed over from today, and the invoices finished.
+    /// The first day a step for `invoice_id` may be sent on, for a run on
+    /// `today`: the later of the day the cadence took effect and the day the
+    /// invoice's own switch was turned back on.
+    pub fn first_day(&self, invoice_id: i64, today: NaiveDate) -> Option<NaiveDate> {
+        let books = self.pass_over.first_day(today);
+        let invoice = self.resumed.get(&invoice_id).copied();
+        books.max(invoice)
+    }
+
+    /// Whether `invoice_id`, due on `due`, is finished on `today`: marked at
+    /// adoption, or — before these books adopt — one adoption on `today`
+    /// would mark.
+    pub fn is_finished(&self, invoice_id: i64, due: NaiveDate, today: NaiveDate) -> bool {
+        self.finished.contains_key(&invoice_id)
+            || self.unadopted.as_ref().is_some_and(|u| {
+                u.marks
+                    && !self.resumed.contains_key(&invoice_id)
+                    && finished_by(&u.former, due, today).is_some()
+            })
+    }
+
+    /// Fix this standing in the books on `today`, as a live run or turning
+    /// reminders on does: adoption if these books have not adopted, the
+    /// cadence applied, and the day it took effect when steps are passed over
+    /// from today.
     pub fn record(&self, conn: &Connection, effective: &Cadence, today: &str) -> Result<()> {
+        if let Some(unadopted) = &self.unadopted {
+            adopt(conn, &unadopted.former, today)?;
+        }
         if self.pass_over == PassOver::BeforeToday {
             crate::db::set_metadata(conn, SINCE_KEY, today)?;
-            let ids: Vec<i64> = self.finished.iter().copied().collect();
-            let json = serde_json::to_string(&ids).map_err(|e| NigelError::Other(e.to_string()))?;
-            crate::db::set_metadata(conn, FINISHED_KEY, &json)?;
         }
         if self.record_applied {
             let json =
@@ -562,6 +646,11 @@ impl Standing {
     }
 }
 
+fn day_of(day: &str, key: &str) -> Result<NaiveDate> {
+    NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .map_err(|e| NigelError::Other(format!("invalid {key} in these books: {day} ({e})")))
+}
+
 fn any_reminder_rows(conn: &Connection) -> Result<bool> {
     Ok(
         conn.query_row("SELECT EXISTS (SELECT 1 FROM invoice_reminders)", [], |r| {
@@ -570,32 +659,126 @@ fn any_reminder_rows(conn: &Connection) -> Result<bool> {
     )
 }
 
-/// The invoices whose history reaches the last step of `prior`, when `prior`
-/// does not repeat: they had every reminder it had for them.
-fn completed(conn: &Connection, prior: &Cadence) -> Result<Vec<i64>> {
-    if prior.repeats() {
-        return Ok(Vec::new());
+/// The day `former`'s last step fell for an invoice due on `due`, when that
+/// is before `today`: the former cadence had run its course.
+fn finished_by(former: &Cadence, due: NaiveDate, today: NaiveDate) -> Option<NaiveDate> {
+    if former.repeats() {
+        return None;
     }
-    let Some(last) = prior.listed().last().copied() else {
-        return Ok(Vec::new());
-    };
-    let mut stmt = conn.prepare(
-        "SELECT invoice_id FROM invoice_reminders
-         GROUP BY invoice_id HAVING MAX(offset_days) >= ?1",
-    )?;
-    let ids = stmt
-        .query_map([last], |r| r.get(0))?
-        .collect::<std::result::Result<Vec<i64>, _>>()?;
-    Ok(ids)
+    let last = former.listed().last().copied()?;
+    let day = due + chrono::Duration::days(last);
+    (day < today).then_some(day)
 }
 
-/// The invoices recorded as finished.
-pub fn finished_invoices(conn: &Connection) -> Result<BTreeSet<i64>> {
+/// Adopt on `today`, once: record the day and, for books that have sent
+/// reminders, mark finished every open invoice whose former cadence had run
+/// its course, turning its own reminders off. Already adopted, nothing
+/// changes.
+fn adopt(conn: &Connection, former: &Cadence, today: &str) -> Result<()> {
+    if crate::db::read_metadata(conn, ADOPTED_KEY)?.is_some() {
+        return Ok(());
+    }
+    let day = day_of(today, "day of adoption")?;
+    if FINISHED_STAYS_FINISHED && any_reminder_rows(conn)? {
+        let resumed = resumed_days(conn)?;
+        let mut marks: Vec<FinishedMark> = finished_marks(conn)?.into_values().collect();
+        for (invoice, due) in open_invoices(conn)? {
+            if resumed.contains_key(&invoice) {
+                continue;
+            }
+            let Some(last) = finished_by(former, due, day) else {
+                continue;
+            };
+            conn.execute(
+                "UPDATE invoices SET reminders_enabled = 0 WHERE id = ?1",
+                [invoice],
+            )?;
+            marks.push(FinishedMark {
+                invoice,
+                on: today.to_string(),
+                reason: format!(
+                    "the last reminder of the former cadence ({}) fell on {last}, \
+                     before these books adopted their own on {today}",
+                    former.summary()
+                ),
+            });
+        }
+        write_marks(conn, &marks)?;
+    }
+    crate::db::set_metadata(conn, ADOPTED_KEY, today)
+}
+
+/// Open invoices with a balance, a due date and reminders on, with their due
+/// dates.
+fn open_invoices(conn: &Connection) -> Result<Vec<(i64, NaiveDate)>> {
+    let statuses = crate::invoicing::invoices::OPEN_STATUSES
+        .iter()
+        .map(|status| format!("'{status}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, due_date FROM invoices
+         WHERE status IN ({statuses})
+           AND due_date IS NOT NULL
+           AND voided_at IS NULL
+           AND reminders_enabled = 1
+         ORDER BY number"
+    ))?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut open = Vec::new();
+    for (id, due) in rows {
+        let invoice = crate::invoicing::invoices::get_invoice(conn, id)?;
+        let paid = crate::invoicing::invoices::paid_amount(conn, id)?;
+        if crate::invoicing::document::MoneySummary::of(&invoice, paid).balance > 0.0 {
+            open.push((id, day_of(&due, "due date")?));
+        }
+    }
+    Ok(open)
+}
+
+/// The invoices marked finished at adoption.
+pub fn finished_marks(conn: &Connection) -> Result<BTreeMap<i64, FinishedMark>> {
     let Some(json) = crate::db::read_metadata(conn, FINISHED_KEY)? else {
-        return Ok(BTreeSet::new());
+        return Ok(BTreeMap::new());
     };
-    serde_json::from_str(&json)
-        .map_err(|e| NigelError::Other(format!("invalid {FINISHED_KEY} in these books: {e}")))
+    let marks: Vec<FinishedMark> = serde_json::from_str(&json)
+        .map_err(|e| NigelError::Other(format!("invalid {FINISHED_KEY} in these books: {e}")))?;
+    Ok(marks.into_iter().map(|m| (m.invoice, m)).collect())
+}
+
+fn write_marks(conn: &Connection, marks: &[FinishedMark]) -> Result<()> {
+    let json = serde_json::to_string(marks).map_err(|e| NigelError::Other(e.to_string()))?;
+    crate::db::set_metadata(conn, FINISHED_KEY, &json)
+}
+
+fn resumed_days(conn: &Connection) -> Result<BTreeMap<i64, NaiveDate>> {
+    let Some(json) = crate::db::read_metadata(conn, RESUMED_KEY)? else {
+        return Ok(BTreeMap::new());
+    };
+    let days: BTreeMap<i64, String> = serde_json::from_str(&json)
+        .map_err(|e| NigelError::Other(format!("invalid {RESUMED_KEY} in these books: {e}")))?;
+    days.into_iter()
+        .map(|(id, day)| Ok((id, day_of(&day, RESUMED_KEY)?)))
+        .collect()
+}
+
+/// An invoice's own reminders turned back on `today`: its finished mark, if
+/// any, is cleared, and steps that fell before `today` are passed over.
+pub fn resume_invoice(conn: &Connection, invoice_id: i64, today: &str) -> Result<()> {
+    let day = day_of(today, "today")?;
+    let mut marks = finished_marks(conn)?;
+    if marks.remove(&invoice_id).is_some() {
+        write_marks(conn, &marks.into_values().collect::<Vec<_>>())?;
+    }
+    let mut days: BTreeMap<i64, String> = resumed_days(conn)?
+        .into_iter()
+        .map(|(id, d)| (id, d.format("%Y-%m-%d").to_string()))
+        .collect();
+    days.insert(invoice_id, day.format("%Y-%m-%d").to_string());
+    let json = serde_json::to_string(&days).map_err(|e| NigelError::Other(e.to_string()))?;
+    crate::db::set_metadata(conn, RESUMED_KEY, &json)
 }
 
 /// The dates a reminder would go out for an invoice due on `due`: every
@@ -878,20 +1061,24 @@ mod tests {
     }
 
     #[test]
-    fn a_change_records_the_day_and_the_same_cadence_again_does_not() {
+    fn a_change_takes_effect_at_the_next_run_and_the_same_cadence_again_keeps_its_day() {
         let (_dir, conn) = test_conn();
         let first = cadence(&[3], &[10], Some(7), None);
         let second = cadence(&[3], &[14], Some(14), None);
         save_cadence(&conn, first.clone(), None, "2026-12-01").unwrap();
+        settle(&conn, &first, "2026-12-01");
         seed_row(&conn);
         assert_eq!(standing(&conn, &first).pass_over, PassOver::Nothing);
 
         save_cadence(&conn, second.clone(), None, "2026-12-05").unwrap();
+        assert_eq!(standing(&conn, &second).pass_over, PassOver::BeforeToday);
+        settle(&conn, &second, "2026-12-05");
         assert_eq!(
             standing(&conn, &second).pass_over,
             PassOver::Before(day("2026-12-05"))
         );
         save_cadence(&conn, second.clone(), None, "2026-12-09").unwrap();
+        settle(&conn, &second, "2026-12-09");
         assert_eq!(
             standing(&conn, &second).pass_over,
             PassOver::Before(day("2026-12-05")),
@@ -972,6 +1159,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(saved_cadence(&conn).unwrap(), Some(Cadence::default()));
+        assert_eq!(
+            unknown_fields(r#"{"before":[3],"after":[7],"every":7,"quietDays":["sat"]}"#),
+            vec!["quietDays".to_string()]
+        );
     }
 
     #[test]

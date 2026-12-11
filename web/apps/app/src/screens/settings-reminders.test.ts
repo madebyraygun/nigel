@@ -118,7 +118,7 @@ describe('firstRunMessage', () => {
         finished: [{ number: 1240, clientName: 'Initech', reason: 'finished' }],
       }),
     ).toBe(
-      'Nothing is due yet, going by the payments recorded so far. #1240 Initech has had every reminder of the cadence it started on, and is not restarted.',
+      "Nothing is due yet, going by the payments recorded so far. #1240 Initech is past the last reminder of the cadence these books used before, so it is marked finished and not chased. Turning an invoice's own reminders on restarts it.",
     );
   });
 

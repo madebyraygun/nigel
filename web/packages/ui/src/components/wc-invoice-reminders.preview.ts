@@ -139,9 +139,8 @@ const preview: Preview = {
       render: () =>
         html`<div style=${width}>
           <wc-invoice-reminders
-            enabled
             as-of="2026-12-12"
-            .history=${sentSoFar}
+            .history=${complete}
             .stopped=${'finished'}
           ></wc-invoice-reminders>
         </div>`,

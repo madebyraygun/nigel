@@ -339,12 +339,20 @@ fn skipped_line(skipped: &Skipped) -> String {
 pub fn set_for_invoice(number: i64, enabled: bool) -> Result<()> {
     let conn = open_books()?;
     let invoice = get_invoice_by_number(&conn, number)?;
-    set_reminders_enabled(&conn, invoice.id, enabled)?;
+    let was_on = nigel_core::invoicing::reminders::reminders_enabled(&conn, invoice.id)?;
+    set_reminders_enabled(&conn, invoice.id, enabled, &crate::cli::today())?;
     if !enabled {
         println!("Reminders are off for invoice #{number}. It will not be chased.");
         return Ok(());
     }
-    println!("Reminders are on for invoice #{number}.");
+    if was_on {
+        println!("Reminders are on for invoice #{number}.");
+    } else {
+        println!(
+            "Reminders are on for invoice #{number}. It gets the next step of the cadence; \
+             steps that fell while they were off are passed over."
+        );
+    }
     if !reminders_switched_on(&conn)? {
         println!("Reminders are off for these books, so nothing is sent until `{ENABLE_HINT}`.");
     }
@@ -477,14 +485,11 @@ pub fn set_cadence(cadence: Cadence, today: &str) -> Result<()> {
         .map(|(cadence, _)| cadence);
     let saved = save_cadence(&conn, cadence, legacy, today)?;
     println!("Cadence saved: {}.", saved.summary());
-    let took_effect_today = matches!(
-        reminder_policy(&conn, legacy)?.pass_over(),
-        PassOver::Before(day) if day.format("%Y-%m-%d").to_string() == today
-    );
-    if before.as_ref() != Some(&saved) && took_effect_today {
+    let passes_over = reminder_policy(&conn, legacy)?.pass_over() == PassOver::BeforeToday;
+    if before.as_ref() != Some(&saved) && passes_over {
         println!(
-            "Steps that already fell for open invoices are passed over, not sent late: the next \
-             run sends at most one reminder per invoice."
+            "It takes effect at the next run: steps that fell before it for open invoices are \
+             passed over, not sent late, and a run sends at most one reminder per invoice."
         );
     }
     if legacy.is_some() {

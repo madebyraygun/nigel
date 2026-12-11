@@ -645,7 +645,7 @@ async fn set_reminders(
     let today = crate::clock::today();
     let detail = with_conn_api(&state, move |conn| {
         let invoice = find_invoice(conn, number)?;
-        reminders::set_reminders_enabled(conn, invoice.id, request.enabled)?;
+        reminders::set_reminders_enabled(conn, invoice.id, request.enabled, &today)?;
         detail_for(conn, invoice, &today)
     })
     .await?;

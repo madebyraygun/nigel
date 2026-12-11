@@ -1077,8 +1077,9 @@ still to come — each point in the cadence with its date, marked Sent, Passed
 over, Unconfirmed, Scheduled or Next run — and a switch that takes the invoice out of the
 cadence or puts it back, the same switch as `nigel invoice remind off|on`. The
 line under the switch says what happens next, or why nothing will: the invoice
-is paid, void, still a draft, has no due date, was never sent from Nigel, or
-reminders are off for these books. A repeating cadence shows its next few
+is paid, void, still a draft, has no due date, was never sent from Nigel, is
+finished (see [changing the cadence](#changing-the-cadence)), or reminders are
+off for these books. A repeating cadence shows its next few
 dates and a line such as "Then every week until paid". Reminders for the whole
 of the books are turned on and off, and their cadence set, in **Settings →
 Reminders**.
@@ -1886,8 +1887,10 @@ the ones to come. A repeating cadence is shown as its next few steps and a
 
 There is one cadence per books file. The escape hatch is per invoice:
 `remind off <number>` takes the invoice you are negotiating over out of the
-cadence without turning the feature off, and `remind on <number>` puts it back,
-picking up from whatever has not been dealt with yet.
+cadence without turning the feature off, and `remind on <number>` puts it back:
+it gets the cadence's next step on its day, and steps that fell while it was
+off are passed over, not sent late. Putting back a finished invoice restarts
+it (see below).
 
 #### Changing the cadence
 
@@ -1895,25 +1898,42 @@ picking up from whatever has not been dealt with yet.
 reminders keep a record of the cadence they last ran under. When the cadence in
 effect differs from it — a cadence saved in Settings → Reminders or with
 `cadence set`, `reminder_offsets` edited or removed in settings.json, or a
-different default — the change takes effect on the day it is saved or, if it
-was not saved, on the day of the first run under it. A step of the new cadence
-that fell before that day is passed over for every open invoice, not sent.
-Steps from that day on are sent as usual, and a run still sends at most one
-reminder per invoice. So an invoice due on 9 December that had its 1-day
-reminder on the 11th, and moves to the default, hears next on the 16th, its
-7-day step.
+different default — the change takes effect at the next run. A step of the new
+cadence that fell before the day of that run is passed over for every open
+invoice, not sent. Steps from that day on are sent as usual, and a run still
+sends at most one reminder per invoice. So an invoice due on 9 December that
+had its 1-day reminder on the 11th, and moves to the default, hears next on
+the 16th, its 7-day step.
 
-Turning reminders back on works the same way: what fell while they were off is
-passed over. Saving the same cadence again changes nothing. Books that have
-never sent a reminder pass nothing over: turning reminders on catches each
-overdue invoice up with one email.
+Turning reminders back on works the same way, for the books or for one
+invoice: what fell while they were off is passed over. Saving the same cadence
+again changes nothing. Books that have never sent a reminder pass nothing
+over: turning reminders on catches each overdue invoice up with one email.
 
-**An invoice that finished a cadence that does not repeat stays finished.**
-An open invoice that had the last step of a non-repeating cadence before a
-repeating one took over is not restarted: its Reminders panel says it has had
-every reminder of the cadence it started on, and the first-run list and
-`remind run` list it as finished. An invoice part-way through continues on the
+**Moving to a cadence of the books' own happens once.** The first time this
+version saves a cadence, runs live, or turns reminders on for a books file —
+whichever comes first — it records the day. Books that have sent reminders
+before then mark **finished** every open invoice whose former cadence had run
+its course by that day: its due date plus the former cadence's last step
+(30 days after, under the former default `-3, +1, +7, +14, +30`, or the last
+offset in settings.json's `reminder_offsets`) fell before it. That goes by the
+date, not by what was sent, so an invoice that passed its last step while
+reminders were off, or was sent late, is finished too. A finished invoice's
+own reminders are turned off, its Reminders panel says why, and the mark
+records the day and the reason. An invoice part-way through continues on the
 new cadence from its next step.
+
+Nothing is marked finished after that day. A later cadence change — adding a
+step, turning the repeat off and on again — never finishes an invoice, and a
+step it adds is sent on its day. To restart a finished invoice, turn its own
+reminders back on, in its Reminders panel or with `remind on <number>`: the
+mark is cleared, and it gets the next step of the cadence in effect.
+
+**Replace every binary that uses the books together.** A version without this
+record — or a cron job, desktop app or server still running one — sends what
+it thinks is due under its own rules, so a mix of old and new brings back the
+late catch-up reminders this section exists to prevent. Stop the old ones
+before the first run of the new version.
 
 #### Seeing who will be emailed
 
@@ -1939,342 +1959,6 @@ rest as days after, `0` as the due date itself, and no repeat — and
 `reminder_offsets` of `[-3, 1, 7, 14, 30]` reads as unset: settings.json files
 carry that value whether or not anyone chose it. Save a cadence in the books,
 then remove the key.
-
-### What a run does
-
-`nigel invoice schedule run` walks each active schedule's periods from where it
-left off through today. **Each missed cycle generates its own invoice, dated
-that period's issue date rather than the day the run happened.** A machine that
-was asleep through February and March produces a February invoice dated
-February and a March invoice dated March, in that order — and the February one
-is honestly already overdue, which is the true statement about a bill that
-should have gone out six weeks ago.
-
-Each generation is one transaction: the invoice, the row recording which
-schedule and which period produced it, and the schedule's advance. Numbering is
-sequential through `next_invoice_number` even when several schedules generate at
-once, because the counter is read and written inside that same transaction.
-
-**A run is idempotent.** The recorded schedule-and-period pair is unique, so a
-second run for a period that has already been generated writes nothing. This is
-provenance, not a guess from dates: `nigel invoice schedule show` prints the
-pairing, and a rerun after a cron misfire costs nothing.
-
-That same row is why a generated draft cannot be deleted: it is the record of
-what the period billed. Void it instead, the way any invoice a client has seen
-is cancelled.
-
-**That cuts both ways, so a run never repairs a period it has already billed.**
-Voiding a generated invoice does not make a later run reissue it, and an
-autosend that failed is not retried on the next run — the row exists either
-way, so the period is skipped. Both are recoverable by hand and neither is
-silent: `nigel invoice duplicate` raises a replacement for the voided one, and
-`nigel invoice send` sends the draft the failed run left behind and told you
-about.
-
-### Drafting and sending
-
-**A run drafts by default.** Sending is per schedule and opt-in:
-
-```bash
-nigel invoice schedule add … --autosend
-nigel invoice schedule edit 1 --autosend      # or --no-autosend
-```
-
-Unattended sending means a wrong figure can reach a client with nobody
-watching, so it is a decision made once per schedule rather than a default.
-An autosent invoice opens with the saved [invoice greeting](#the-email-greeting).
-
-An autosend schedule sends through the same path `nigel invoice send` uses, and
-only when all nine invoicing keys are configured. When it cannot send — the
-configuration is incomplete, or the client has no email address — **the invoice
-is still generated as a draft and the run says which one and why**:
-
-```
-Generated 2 invoice(s).
-  #1253  Cedar Systems  $450.00  2026-08-01  sent
-  #1254  Harbor & Vale  $900.00  2026-08-01  draft — not sent: client 'Harbor & Vale' has no email
-```
-
-The command exits non-zero when anything a schedule asked for did not happen, so
-a scheduled job surfaces it instead of swallowing it. Nothing is ever
-half-sent: a failed send leaves the invoice the draft it already was.
-
-### Month end and short months
-
-A monthly schedule anchored on the 31st bills the 28th in February, the 29th in
-a leap February, the 30th in April — and the 31st again in May. The **anchor**
-is what advances, never the clamped day it produced last time, so a short month
-does not permanently move the billing date.
-
-### Editing, pausing and ending
-
-```bash
-nigel invoice schedule edit 1 --item "Hosting & maintenance:1:495"
-nigel invoice schedule edit 1 --net-days 14
-nigel invoice schedule pause 1
-nigel invoice schedule resume 1
-nigel invoice schedule end 1
-```
-
-Line items are held at schedule level and re-read on every run, so **editing a
-schedule changes future invoices and never past ones**. Editing never moves the
-cycle: `next_period` stays where the last run left it.
-
-Pausing stops generation without ending anything, and records the day it
-stopped — that date is what separates the cycles a pause covers from arrears
-that predate it. Ending writes a date and stops it for good. Neither deletes a row — the schedule, its items and every invoice
-it produced stay readable through `nigel invoice schedule list --all` and
-`nigel invoice schedule show`.
-
-#### Ending a schedule that still owes periods
-
-A schedule that has not run since January and is ended in mid-May has five
-cycles behind it that were never invoiced. Ending is **refused** while that is
-true:
-
-```
-$ nigel invoice schedule end 1
-error: Schedule 1 has 5 unbilled periods on or before 2026-05-15: 2026-01-01,
-2026-02-01, 2026-03-01, 2026-04-01, 2026-05-01. Bill them or forgive them —
-ending cannot decide that for you.
-
-  --bill     generate them as drafts, then end
-  --forgive  end without billing them
-```
-
-Both answers are defensible — you stopped billing that client, or you worked
-the months and never sent the invoices — and the difference is five invoices.
-So neither is taken on your behalf:
-
-```bash
-nigel invoice schedule end 1 --bill      # generate what it owed, then end
-nigel invoice schedule end 1 --forgive   # write the periods off, then end
-```
-
-`--bill` gives each missed cycle its own invoice, dated by its own period and
-numbered in sequence, and **no invoice is issued for a period after the end
-date**. Only the issue date is bounded: a Net 30 invoice for the last period
-still falls due thirty days later, which is after the schedule ended.
-
-It always drafts, even for an autosend schedule — ending is a deliberate act
-with you present, so the invoices are left for you to review and send.
-
-Each invoice is written on its own, so a walk that stops partway leaves real
-invoices on the books. The schedule is then left **active rather than ended**,
-because ending it would strand the periods the walk never reached with nothing
-left to generate them. Fix whatever stopped it and run `end` again: the
-invoices already created are kept and are not billed twice.
-
-`--forgive` leaves `next_period` where it stands, recording the cycle the
-schedule stopped on.
-
-A schedule that is level with its cycle owes nothing, and `end` takes neither
-flag.
-
-**Ending is terminal.** A schedule that has already ended refuses a second
-`end`, whatever flags it is given. Without that, forgiveness would not stick —
-`--forgive` leaves `next_period` behind the end date, so a later `end --bill`
-would walk the same gap again and invoice periods dated after the day the
-schedule stopped.
-
-**A pause forgives the cycles it covers.** Skipping them is the point of
-pausing, so they are never owed. What a pause does *not* forgive is arrears
-behind it: a schedule already months late when you paused it in March was late
-for reasons the pause says nothing about, and those cycles stay owed. Ending a
-paused schedule therefore offers exactly the arrears, and `--bill` there
-invoices nothing from inside the pause.
-
-A schedule paused before this was recorded has no pause date to work from, and
-an unknown extent forgives nothing — ending it still asks about every cycle.
-
-#### Resuming records what the pause forgave
-
-Resuming writes the forgiven cycles down rather than leaving them to be
-inferred. Each one becomes a **skip row** in the schedule's history: the same
-row a generated period writes, with no invoice behind it and the pause date as
-its reason. Since a run already generates nothing for a period it finds a row
-for, a resumed schedule cannot bill the months it was paused through. A
-schedule still paused has no rows yet; ending it stops counting what it owes at
-the pause date, so it forgives the same cycles a resume would have.
-
-The pause covers every cycle from the day it began up to, but not including,
-the day it lifts: a cycle falling on the resume day is billed, so pausing and
-resuming on the same day forgives nothing. Pausing a schedule that is already
-paused keeps the original pause date, and an ended schedule cannot be resumed.
-
-Arrears behind the pause get no rows and stay owed, which is what makes the
-first run after a resume bill January and February on a schedule that was late
-since January, paused in March and resumed in May:
-
-```
-$ nigel invoice schedule resume 1
-Resumed schedule 1. The pause forgave 3 cycle(s): 2026-03-01, 2026-04-01, 2026-05-01.
-The next run generates from 2026-01-01.
-```
-
-`nigel invoice schedule show` lists a forgiven cycle beside the billed ones — a
-gap in the periods would read as a schedule that had lost track of them:
-
-```
-Period      | Invoice                     | Generated
-2026-01-01  | #1248                       | 2026-05-15
-2026-02-01  | #1249                       | 2026-05-15
-2026-03-01  | skipped (paused 2026-03-01) | 2026-05-15
-2026-04-01  | skipped (paused 2026-03-01) | 2026-05-15
-2026-05-01  | skipped (paused 2026-03-01) | 2026-05-15
-```
-
-A pause with no date forgives nothing here too: resuming it writes no skip rows,
-and the next run bills every cycle since. Billing a month the operator meant to
-skip is the recoverable mistake; writing one off silently is not.
-
-### Running it from cron or launchd
-
-`nigel invoice schedule run` is built to run with nobody at the keyboard, so
-**it never prompts**. On an encrypted database it takes the password from
-`NIGEL_DB_PASSWORD` exactly as `nigel backup` does, and with no password
-available it fails immediately with a sentence naming the variable rather than
-waiting on a prompt no scheduled job can answer.
-
-Like every other command that reads or writes the books, it runs the launch-time
-Stripe sync first (see [Sync on launch](#sync-on-launch)), so on an installation
-with a Stripe key configured the job makes network calls — and may correct a
-published page — before it generates anything. It is best effort and cannot fail
-the run: an unreachable Stripe prints `notice: invoice sync skipped: …` on
-stderr and the generation happens anyway.
-
-```bash
-#!/bin/sh
-# ~/bin/nigel-invoice-run.sh
-set -eu
-NIGEL_DB_PASSWORD="$(security find-generic-password -s nigel-db -w)" \
-  nigel invoice schedule run
-```
-
-Put it in a wrapper script rather than directly in a launchd plist or a crontab
-line, and read the password from a secret store rather than writing it into
-either. Then schedule the wrapper:
-
-```cron
-# 07:00 on the first of every month
-0 7 1 * * /Users/you/bin/nigel-invoice-run.sh >> /Users/you/Library/Logs/nigel-invoices.log 2>&1
-```
-
-The log and the exit status are the whole monitoring story: a run that could not
-send says so on stderr and exits non-zero.
-
-## Payment reminders
-
-An invoice that goes unpaid can be chased automatically: one command, run daily
-from cron or launchd, emails a short reminder for every open invoice that has
-reached a point in the cadence.
-
-**Reminders are off until you turn them on**, and upgrading Nigel never turns
-them on. The command mails clients with nobody watching, so starting it is a
-deliberate act:
-
-```bash
-nigel invoice remind run --dry-run     # what a run would send; syncs, sends and records nothing
-nigel invoice remind run --dry-run --show-email  # the same, with each email printed in full
-nigel invoice remind enable            # show the first run, ask, and turn reminders on for these books
-nigel invoice remind disable           # and off again
-nigel invoice remind cadence           # the cadence and the dates a sample invoice would be reminded on
-nigel invoice remind cadence set --before 3 --after 7 --every 7   # change it
-nigel invoice remind run               # send every reminder currently due
-nigel invoice remind off 1248          # take one invoice out of the cadence
-nigel invoice remind on 1248           # put it back
-```
-
-Switching reminders on puts every open invoice already on the books in scope,
-including ones long overdue, and each of those gets one email on the first run.
-So `remind enable` first lists what that run would send, with the count, and
-asks before it turns anything on; `--yes` skips the question for a script, and
-with no terminal and no `--yes` it refuses. `remind run --dry-run` shows the
-same list whenever you like, with reminders on or off.
-
-In the web app the switch and the cadence are in **Settings → Reminders**.
-Turning reminders on there shows the same list and asks first. Only an admin
-can change either; everyone else sees them read-only.
-
-The switch belongs to the books, not the installation: it is stored in the
-database, beside the per-invoice switches and the record of what was sent.
-`nigel load` or the web app's data-directory switch never carries reminders on
-to books that were not opted in.
-
-### The cadence
-
-Each books file has its own cadence, stored in the database beside the switch.
-It has four parts, all counted in days from each invoice's due date:
-
-| Part | Meaning | Default |
-|---|---|---|
-| Before | Days before the due date to send a reminder | 3 |
-| After | Days after the due date to send a reminder | 7 |
-| Repeat | Then keep reminding this many days apart, counted from the last "after" day (or from the due date when there is none) | every 7 days |
-| Stop | Stop repeating once an invoice is this many days overdue; a repeat that falls on that day still goes | never: until paid |
-
-With the default a client hears three days before the due date, a week after
-it, and every week after that until the invoice is paid. Before and after may
-each hold several days (`--before 7,3`, `--after 1,7,14`) or none. Days before
-are whole numbers from 1 to 365, days after from 0 (the due date itself) to
-365, and none may be listed twice; the repeat is 1 to 365 days; the stop needs
-a repeat, is at most 365 days overdue, and must allow at least one repeat — no
-earlier than the last "after" day plus one interval. A cadence with no repeat
-sends nothing after its last "after" day.
-
-```bash
-nigel invoice remind cadence                         # the cadence, and dates for an invoice due 30 days out
-nigel invoice remind cadence --due 2027-01-15        # dates for an invoice due then
-nigel invoice remind cadence set --before 3 --after 7 --every 7
-nigel invoice remind cadence set --before 7,3 --after 1,7 --every 14 --stop-after 60
-nigel invoice remind cadence set --after 7,14,30     # no repeat: three reminders, then none
-```
-
-`cadence set` takes the whole cadence: a part left out is empty. Settings →
-Reminders edits the same four parts, says the cadence in a sentence ("3 days
-before, 7 days after, then every week until paid"), and lists the dates an
-invoice due on a day you choose would be reminded on.
-
-The invoice's own **Reminders** panel lists each step already dealt with and
-the ones to come. A repeating cadence is shown as its next few steps and a
-"Then every week until paid" line rather than an endless list.
-
-There is one cadence per books file. The escape hatch is per invoice:
-`remind off <number>` takes the invoice you are negotiating over out of the
-cadence without turning the feature off, and `remind on <number>` puts it back,
-picking up from whatever has not been dealt with yet.
-
-#### Changing the cadence
-
-**A cadence change never sends a reminder late.** A different cadence takes
-effect on the day it is saved: a step of the new cadence that fell before that
-day is passed over for every open invoice, not sent. Steps from that day on are
-sent as usual, and a run still sends at most one reminder per invoice. So an
-invoice that had its 1-day reminder under the old cadence today hears nothing
-more until its 7-day one under the new.
-
-Saving the same cadence again changes nothing. Books that sent reminders under
-a cadence nobody saved — the former default, or `reminder_offsets` in
-settings.json — pass over what fell before their first live run on this
-version, which records that day. Books that have never sent a reminder are
-not affected: turning reminders on still catches each overdue invoice up with
-one email.
-
-#### The former default and settings.json
-
-The cadence used to be the `reminder_offsets` list in settings.json, with a
-default of `[-3, 1, 7, 14, 30]`: 3 days before the due date, then 1, 7, 14 and 30
-days after, and nothing more. The default is now 3 days before, 7 days after,
-then weekly until paid.
-
-`reminder_offsets` is **deprecated**. Until a cadence is saved in the books, a
-value set there is still the books' cadence — negative offsets as days before,
-the rest as days after, `0` as the due date itself, and no repeat — and
-`nigel invoice remind cadence` and Settings → Reminders say so. A
-`reminder_offsets` equal to the former default reads as unset, because every
-save of settings.json wrote that value back whether anyone chose it or not.
-Save a cadence in the books, then remove the key.
 
 ### What a run does
 

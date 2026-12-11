@@ -1998,6 +1998,6 @@ export interface ReminderFirstRun {
     problem?: string;
   }[];
   skipped: { number: number; clientName: string; reason: string }[];
-  /** Open invoices that had every reminder of a cadence that did not repeat, and are not restarted. */
+  /** Open invoices turning reminders on would mark finished: past the last step of the former cadence. */
   finished: { number: number; clientName: string; reason: string }[];
 }

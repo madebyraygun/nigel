@@ -43,10 +43,11 @@ const STOPPED: Record<string, string> = {
   no_due_date: 'This invoice has no due date, so there is nothing to count from.',
   no_payment_link:
     'This invoice was not sent from Nigel, so there is no page for a reminder to link to. Send it to start reminders.',
-  invoice_off: 'Reminders are off for this invoice. It will not be chased.',
+  invoice_off:
+    'Reminders are off for this invoice. It will not be chased. Turned back on, it gets the next step of the cadence; steps that fell while they were off are passed over.',
   global_off: 'Reminders are off for these books.',
   finished:
-    'It had every reminder of the cadence it started on, so the cadence in effect does not restart it.',
+    'The cadence these books used before had run its course for this invoice when they moved to this one, so it is not chased. Turning its reminders on restarts them from the next step; steps that already fell are passed over.',
 };
 
 /** What the status line adds for someone who can turn reminders on. */

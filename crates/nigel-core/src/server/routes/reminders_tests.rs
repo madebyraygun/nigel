@@ -81,9 +81,14 @@ async fn a_saved_cadence_round_trips_and_is_read_back_from_the_books() {
         None,
         "books that never sent a reminder pass nothing over"
     );
-    assert!(crate::db::read_metadata(&conn, "reminder_cadence_applied")
+    assert!(crate::db::read_metadata(&conn, "reminder_cadence_adopted")
         .unwrap()
         .is_some());
+    assert_eq!(
+        crate::db::read_metadata(&conn, "reminder_cadence_applied").unwrap(),
+        None,
+        "a save is not a run: the next run records what it runs under"
+    );
 }
 
 #[tokio::test]
