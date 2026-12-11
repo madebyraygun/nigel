@@ -1,5 +1,7 @@
+pub mod client_emails;
 pub mod clients;
 pub mod document;
+pub mod email_templates;
 pub mod gateway;
 pub mod greeting;
 pub mod import_invoiceshelf;

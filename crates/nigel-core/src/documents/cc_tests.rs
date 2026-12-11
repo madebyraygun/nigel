@@ -1079,3 +1079,67 @@ fn a_draft_frozen_with_a_cc_mid_send_refuses_a_replace() {
     assert_eq!(latest_version(&conn, id).unwrap().checksum, v.checksum);
     assert_eq!(cc_recipients(&conn, v.id).unwrap().len(), 1);
 }
+
+#[test]
+fn saved_templates_write_each_role_its_own_email_and_the_preview_matches() {
+    use crate::invoicing::email_templates::{save, EmailKind};
+    let (dir, conn) = test_conn();
+    save(
+        &conn,
+        EmailKind::DocumentSigner,
+        "Sign ${documentTitle}, ${firstName}",
+        "Sign here: ${signingLink}",
+    )
+    .unwrap();
+    save(
+        &conn,
+        EmailKind::DocumentCc,
+        "Copy: ${documentTitle}",
+        "${signerName} is signing. Watch: ${ccLink}",
+    )
+    .unwrap();
+    let s = sent_with_cc(&conn, dir.path());
+    let mail = s.mailer.sent.borrow();
+    let signer = mail.iter().find(|m| m.to.contains("pat@")).unwrap();
+    assert_eq!(signer.subject, "Sign Website rebuild, Pat");
+    assert!(signer.text.starts_with("Sign here: https://"), "{}", signer.text);
+    assert_eq!(signer.attachments.len(), 1, "the PDF is still attached");
+    let collaborator = mail.iter().find(|m| m.to.contains("sam@")).unwrap();
+    assert_eq!(
+        collaborator.subject, "Please review: Website rebuild for Initech",
+        "an unchanged email keeps the built-in wording"
+    );
+    let cc = mail.iter().find(|m| m.to.contains("alex@")).unwrap();
+    assert_eq!(cc.subject, "Copy: Website rebuild");
+    assert!(cc.text.starts_with("Pat Example is signing. Watch: https://"), "{}", cc.text);
+}
+
+#[test]
+fn a_bad_saved_closing_template_still_tells_the_ccs_in_the_built_in_wording() {
+    use crate::invoicing::email_templates::{EmailKind, Part};
+    let (dir, conn) = test_conn();
+    let s = sent_with_cc(&conn, dir.path());
+    record_decline(&conn, s.id, None, "2026-10-06").unwrap();
+    crate::db::set_metadata(
+        &conn,
+        &EmailKind::CcDeclined.metadata_key(Part::Body),
+        "Hi ${frstName}",
+    )
+    .unwrap();
+    let mailer = FakeMailer::default();
+    let warnings = notify_ccs_of_closing(
+        &conn,
+        s.id,
+        "Initech",
+        CcClosing::Declined,
+        Some(&s.publisher),
+        Ok(&mailer),
+    );
+    let mail = mailer.sent.borrow();
+    assert_eq!(mail.len(), 1);
+    assert!(mail[0].text.contains("was declined"));
+    assert!(
+        warnings.iter().any(|w| w.contains("built-in wording")),
+        "{warnings:?}"
+    );
+}

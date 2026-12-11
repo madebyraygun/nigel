@@ -44,6 +44,13 @@ pub enum GreetingProblem {
     UnknownPlaceholder(String),
     /// Opens a placeholder with `${` and never closes it.
     UnclosedPlaceholder,
+    /// An email template left empty.
+    Empty,
+    /// An email subject template holding a line break.
+    LineBreak,
+    /// An email template without a placeholder its email must carry; this is
+    /// the first such name.
+    MissingPlaceholder(String),
 }
 
 /// A refused greeting: the sentence to show, what was wrong, and the settings
@@ -61,7 +68,7 @@ impl std::fmt::Display for GreetingRefusal {
     }
 }
 
-fn refused(message: String, problem: GreetingProblem) -> NigelError {
+pub(crate) fn refused(message: String, problem: GreetingProblem) -> NigelError {
     NigelError::GreetingInvalid(Box::new(GreetingRefusal {
         message,
         problem,
@@ -191,7 +198,7 @@ impl GreetingKind {
 
 /// Each `${name}` in `text`, in order, as `(start, end, name)` byte offsets
 /// covering the whole token. A `${` with no closing `}` is plain text.
-fn placeholder_tokens(text: &str) -> Vec<(usize, usize, &str)> {
+pub(crate) fn placeholder_tokens(text: &str) -> Vec<(usize, usize, &str)> {
     let mut tokens = Vec::new();
     let mut from = 0;
     while let Some(offset) = text[from..].find("${") {
@@ -210,7 +217,12 @@ fn placeholder_tokens(text: &str) -> Vec<(usize, usize, &str)> {
 /// opens one with `${` and never closes it, so a typo is caught before it
 /// reaches a client as literal `${…}` text.
 pub fn check_placeholders(text: &str, kind: GreetingKind) -> Result<()> {
-    let known = kind.placeholders();
+    check_names(text, &kind.placeholders())
+}
+
+/// Refuses `text` when it names a placeholder outside `known`, or opens one
+/// with `${` and never closes it.
+pub(crate) fn check_names(text: &str, known: &[&str]) -> Result<()> {
     let tokens = placeholder_tokens(text);
     let rest = tokens.last().map_or(0, |&(_, end, _)| end);
     if text[rest..].contains("${") {
@@ -238,7 +250,7 @@ pub fn check_placeholders(text: &str, kind: GreetingKind) -> Result<()> {
         format!(
             "Unknown placeholder {}. Available: {}.",
             listed(&unknown),
-            listed(&known)
+            listed(known)
         ),
         GreetingProblem::UnknownPlaceholder(unknown[0].trim().to_string()),
     ))
@@ -269,7 +281,7 @@ impl GreetingValues {
             .unwrap_or_else(|| self.client_name.clone())
     }
 
-    fn value(&self, name: &str) -> Option<String> {
+    pub(crate) fn value(&self, name: &str) -> Option<String> {
         Some(match name {
             "firstName" => self.first_name(),
             "fullName" if self.full_name.trim().is_empty() => self.client_name.clone(),

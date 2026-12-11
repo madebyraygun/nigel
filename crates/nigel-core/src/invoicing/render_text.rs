@@ -9,6 +9,72 @@
 use crate::invoicing::document::{meta_rows, money, payment_lines, terms_block_text, MoneySummary};
 use crate::models::{Invoice, InvoiceLineItem};
 
+/// The parts of an invoice email drawn from the invoice itself, each the text
+/// of one block, empty when the invoice has nothing for it. The built-in body
+/// and an edited template place the same text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InvoiceBlocks {
+    /// `Invoice ID: …`, `Issue Date: …` and the other metadata rows.
+    pub details: String,
+    /// One line per item: description, quantity, unit amount and amount.
+    pub line_items: String,
+    /// `Total: …` and, when they apply, `Paid` and `Balance due`.
+    pub totals: String,
+    /// The invoice's notes, trimmed.
+    pub notes: String,
+    /// Terms long enough to need their own block; single-line terms ride
+    /// beside the due date in `details` instead.
+    pub terms: String,
+    /// The payment instructions, one line each.
+    pub payment: String,
+}
+
+impl InvoiceBlocks {
+    pub fn of(
+        invoice: &Invoice,
+        items: &[InvoiceLineItem],
+        money_summary: &MoneySummary,
+        payment_instructions: &str,
+    ) -> Self {
+        Self {
+            details: meta_rows(invoice)
+                .iter()
+                .map(|row| format!("{}: {}", row.label, row.value))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            line_items: items
+                .iter()
+                .map(|i| {
+                    format!(
+                        "{}  {} x {}  {}",
+                        i.description,
+                        i.quantity,
+                        money(i.unit_amount, &invoice.currency),
+                        money(i.line_total, &invoice.currency)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            totals: money_summary
+                .lines()
+                .iter()
+                .map(|line| format!("{}: {}", line.label, money(line.amount, &invoice.currency)))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            notes: invoice
+                .notes
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string(),
+            // The same rule as the page and the PDF, decided by the same
+            // function.
+            terms: terms_block_text(invoice).unwrap_or_default().to_string(),
+            payment: payment_lines(payment_instructions).join("\n"),
+        }
+    }
+}
+
 /// Render the email body for one invoice.
 ///
 /// `greeting`, when there is one, is the operator's own opening paragraph and
@@ -25,63 +91,22 @@ pub fn render_email_text(
     page_url: &str,
     greeting: Option<&str>,
 ) -> String {
+    let parts = InvoiceBlocks::of(invoice, items, money_summary, payment_instructions);
     let mut blocks: Vec<String> = greeting.map(str::to_string).into_iter().collect();
     blocks.push(subject.to_string());
-
-    blocks.push(
-        meta_rows(invoice)
-            .iter()
-            .map(|row| format!("{}: {}", row.label, row.value))
-            .collect::<Vec<_>>()
-            .join("\n"),
-    );
-
-    blocks.push(
-        items
-            .iter()
-            .map(|i| {
-                format!(
-                    "{}  {} x {}  {}",
-                    i.description,
-                    i.quantity,
-                    money(i.unit_amount, &invoice.currency),
-                    money(i.line_total, &invoice.currency)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-    );
-
-    blocks.push(
-        money_summary
-            .lines()
-            .iter()
-            .map(|line| format!("{}: {}", line.label, money(line.amount, &invoice.currency)))
-            .collect::<Vec<_>>()
-            .join("\n"),
-    );
-
+    blocks.push(parts.details);
+    blocks.push(parts.line_items);
+    blocks.push(parts.totals);
     blocks.push(format!("Pay now: {page_url}"));
-
-    if let Some(notes) = invoice
-        .notes
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    {
-        blocks.push(format!("Notes:\n{notes}"));
+    if !parts.notes.is_empty() {
+        blocks.push(format!("Notes:\n{}", parts.notes));
     }
-    // Single-line terms already rode beside the due date in the metadata rows;
-    // this block exists only when they did not — the same rule as the page and
-    // the PDF, decided by the same function.
-    if let Some(terms) = terms_block_text(invoice) {
-        blocks.push(format!("Terms:\n{terms}"));
+    if !parts.terms.is_empty() {
+        blocks.push(format!("Terms:\n{}", parts.terms));
     }
-    let payment = payment_lines(payment_instructions);
-    if !payment.is_empty() {
-        blocks.push(format!("Payment:\n{}", payment.join("\n")));
+    if !parts.payment.is_empty() {
+        blocks.push(format!("Payment:\n{}", parts.payment));
     }
-
     blocks.push("The invoice is also attached as a PDF.".into());
     blocks.join("\n\n")
 }
@@ -103,6 +128,21 @@ pub fn due_status(days_past_due: i64) -> String {
         0 => "due today".to_string(),
         n if n < 0 => format!("due in {}", days(-n)),
         n => format!("{} overdue", days(n)),
+    }
+}
+
+/// The reminder's sentence on where the invoice stands: `Invoice 1249 was due
+/// 2026-08-14 — 28 days ago.`, `… is due today, …`, `… is due … — in 3 days.`,
+/// or, with no due date, `Invoice 1249 is awaiting payment.`
+pub fn due_summary(invoice: &Invoice, days_past_due: i64) -> String {
+    let number = invoice.number;
+    match (invoice.due_date.as_deref(), days_past_due) {
+        (None, _) => format!("Invoice {number} is awaiting payment."),
+        (Some(due), 0) => format!("Invoice {number} is due today, {due}."),
+        (Some(due), n) if n > 0 => {
+            format!("Invoice {number} was due {due} \u{2014} {} ago.", days(n))
+        }
+        (Some(due), n) => format!("Invoice {number} is due {due} \u{2014} in {}.", days(-n)),
     }
 }
 
@@ -130,15 +170,7 @@ pub fn render_reminder_text(
     page_url: &str,
     greeting: Option<&str>,
 ) -> String {
-    let number = invoice.number;
-    let opening = match (invoice.due_date.as_deref(), days_past_due) {
-        (None, _) => format!("Invoice {number} is awaiting payment."),
-        (Some(due), 0) => format!("Invoice {number} is due today, {due}."),
-        (Some(due), n) if n > 0 => {
-            format!("Invoice {number} was due {due} \u{2014} {} ago.", days(n))
-        }
-        (Some(due), n) => format!("Invoice {number} is due {due} \u{2014} in {}.", days(-n)),
-    };
+    let opening = due_summary(invoice, days_past_due);
     greeting
         .map(str::trim)
         .filter(|t| !t.is_empty())

@@ -25,17 +25,16 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::error::{NigelError, Result};
+use crate::invoicing::client_emails::{reminder_email, Composed, ReminderEmail};
 use crate::invoicing::clients::get_client;
-use crate::invoicing::document::{money, MoneySummary};
+use crate::invoicing::document::MoneySummary;
+use crate::invoicing::email_templates::{EmailKind, SavedTemplate};
 use crate::invoicing::gateway::{Mailer, OutgoingMail, PaymentGateway};
-use crate::invoicing::greeting::{
-    append_sign_off, GreetingValues, PreviewEmail, PreviewRole, ReminderWording,
-};
+use crate::invoicing::greeting::{PreviewEmail, PreviewRole, ReminderWording};
 use crate::invoicing::invoices::{
     get_invoice, paid_amount, parse_date, validate_date, OPEN_STATUSES,
 };
 use crate::invoicing::r2::public_url;
-use crate::invoicing::render_text::{due_status, render_reminder_text};
 use crate::invoicing::send::{require_recipients, Recipients};
 use crate::invoicing::sync::{sync_all_report, SyncReport};
 use crate::models::{Client, Invoice};
@@ -502,10 +501,10 @@ impl ReminderRunReport {
 /// `public_base_url` is configured to build the real link from.
 pub const PREVIEW_PAGE_LINK: &str = "[the invoice's published page]";
 
-/// The body of one reminder: the saved reminder greeting, filled for this
-/// client, the reminder text, and the shared sign-off.
+/// One reminder: the saved template, or the built-in wording with the saved
+/// reminder greeting filled for this client and the shared sign-off.
 #[allow(clippy::too_many_arguments)]
-fn reminder_body(
+fn reminder_message(
     invoice: &Invoice,
     summary: &MoneySummary,
     days_past_due: i64,
@@ -514,31 +513,20 @@ fn reminder_body(
     recipients: &Recipients,
     company: &str,
     wording: &ReminderWording,
-) -> String {
-    let greeting = wording.greeting_for(&GreetingValues {
-        full_name: recipients.to_name.clone().unwrap_or_default(),
-        client_name: client.name.clone(),
-        company_name: company.trim().to_string(),
-        invoice_number: invoice.number.to_string(),
-        amount_due: money(summary.balance, &invoice.currency),
-        due_date: invoice.due_date.clone().unwrap_or_default(),
-        days_overdue: days_past_due.max(0).to_string(),
-        due_status: invoice
-            .due_date
-            .as_ref()
-            .map(|_| due_status(days_past_due))
-            .unwrap_or_default(),
-        ..GreetingValues::default()
-    });
-    append_sign_off(
-        render_reminder_text(
+    template: &SavedTemplate,
+) -> Composed {
+    reminder_email(
+        template,
+        &ReminderEmail {
             invoice,
-            summary,
+            money: summary,
             days_past_due,
+            company,
+            client_name: &client.name,
+            recipient_name: recipients.to_name.as_deref(),
             page_url,
-            greeting.as_deref(),
-        ),
-        wording.sign_off.as_deref(),
+            wording,
+        },
     )
 }
 
@@ -612,6 +600,7 @@ pub fn run_reminders<M: Mailer, G: PaymentGateway>(
     // Read once, before anything is sent: a saved value that fails its check
     // refuses the run rather than reach a client half-filled.
     let wording = ReminderWording::saved(conn)?;
+    let template = SavedTemplate::load(conn, EmailKind::Reminder)?;
     let company = crate::invoicing::wiring::company_name(conn);
     let unsynced: HashMap<i64, String> = match senders {
         Some(senders) => {
@@ -683,19 +672,21 @@ pub fn run_reminders<M: Mailer, G: PaymentGateway>(
                         let page_url = preview_base
                             .map(|base| public_url(base, &invoice.token))
                             .unwrap_or_else(|| PREVIEW_PAGE_LINK.to_string());
+                        let message = reminder_message(
+                            &invoice,
+                            &summary,
+                            days_past_due,
+                            &page_url,
+                            &client,
+                            &recipients,
+                            &company,
+                            &wording,
+                            &template,
+                        );
                         reminded.email = Some(PreviewEmail {
                             role: PreviewRole::Client,
-                            subject: reminder_subject(invoice.number),
-                            body: reminder_body(
-                                &invoice,
-                                &summary,
-                                days_past_due,
-                                &page_url,
-                                &client,
-                                &recipients,
-                                &company,
-                                &wording,
-                            ),
+                            subject: message.subject,
+                            body: message.body,
                             to: recipients.to,
                             cc: recipients.cc,
                             attachments: Vec::new(),
@@ -753,20 +744,22 @@ pub fn run_reminders<M: Mailer, G: PaymentGateway>(
         let summary = MoneySummary::of(&invoice, paid_amount(conn, invoice_id)?);
         reminded.balance = summary.balance;
         let page_url = public_url(senders.public_base, &invoice.token);
+        let message = reminder_message(
+            &invoice,
+            &summary,
+            days_past_due,
+            &page_url,
+            &client,
+            &recipients,
+            &company,
+            &wording,
+            &template,
+        );
         let sent = senders.mailer.send(&OutgoingMail {
             to: &recipients.to,
             cc: &recipients.cc,
-            subject: &reminder_subject(invoice.number),
-            text: &reminder_body(
-                &invoice,
-                &summary,
-                days_past_due,
-                &page_url,
-                &client,
-                &recipients,
-                &company,
-                &wording,
-            ),
+            subject: &message.subject,
+            text: &message.body,
             attachments: &[],
         });
         reminded.state = match sent {
@@ -953,6 +946,7 @@ mod tests {
     use crate::invoicing::invoices::{
         create_invoice, mark_published, record_payment, set_payment_link, void_invoice, NewLineItem,
     };
+    use crate::invoicing::render_text::render_reminder_text;
     use std::cell::RefCell;
 
     const BASE: &str = "https://billing.example.test/i";
@@ -1574,6 +1568,57 @@ mod tests {
             err.to_string().starts_with("The saved email sign-off: "),
             "{err}"
         );
+        assert!(mail.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_saved_template_writes_the_reminder_and_its_dry_run() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        crate::invoicing::email_templates::save(
+            &conn,
+            EmailKind::Reminder,
+            "Invoice ${invoiceNumber} is ${dueStatus}",
+            "Hi ${firstName}, ${amountDue} is ${dueStatus}.\n\nPay: ${payLink}",
+        )
+        .unwrap();
+        let token = get_invoice(&conn, id).unwrap().token;
+        let report =
+            preview_reminder_emails(&conn, "2026-08-16", &default_policy(), Some(BASE)).unwrap();
+        let email = report.reminders[0].email.clone().unwrap();
+        let mail = FakeMail::default();
+        run(&conn, "2026-08-16", &default_policy(), &mail);
+        let (_, subject, body) = mail.sent.borrow()[0].clone();
+        assert_eq!(subject, email.subject);
+        assert_eq!(body, email.body);
+        assert!(subject.starts_with("Invoice ") && subject.contains(" is "), "{subject}");
+        assert!(body.starts_with("Hi Cedar Systems, "), "{body}");
+        assert!(
+            body.ends_with(&format!("Pay: {BASE}/{token}/index.html")),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn a_saved_template_that_fails_its_check_refuses_the_run_before_any_email() {
+        let (_d, conn) = test_conn();
+        seed(&conn);
+        crate::db::set_metadata(
+            &conn,
+            &EmailKind::Reminder.metadata_key(crate::invoicing::email_templates::Part::Body),
+            "No link at all",
+        )
+        .unwrap();
+        let mail = FakeMail::default();
+        let err = run_with(
+            &conn,
+            "2026-08-16",
+            &default_policy(),
+            &mail,
+            &FakeStripe::default(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("${payLink}"), "{err}");
         assert!(mail.sent.borrow().is_empty());
     }
 

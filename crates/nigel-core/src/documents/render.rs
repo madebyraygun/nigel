@@ -619,6 +619,43 @@ pub fn email_subject(company: &str, title: &str, role: RecipientRole) -> String 
     }
 }
 
+/// The sentence a recipient's email asks them with: sign, review, or, for a
+/// CC, that the document went to `signer` and there is nothing to sign.
+pub fn document_ask(role: RecipientRole, signer: &str) -> String {
+    match role {
+        RecipientRole::Signer => "Please review the attached document and respond using the link below.".to_string(),
+        RecipientRole::Collaborator => "The attached document is shared for your review. You can request changes using the link below.".to_string(),
+        RecipientRole::Cc => format!(
+            "The attached document has been sent to {} for signature, and you are copied for your records. There is nothing for you to sign; the link below shows where signing stands, and you will be emailed when it is complete.",
+            signer_or_default(signer)
+        ),
+    }
+}
+
+/// The signer's name, or `the signer` when there is none to name.
+pub fn signer_or_default(signer: &str) -> &str {
+    if signer.is_empty() {
+        "the signer"
+    } else {
+        signer
+    }
+}
+
+/// `Cc: Name <address>, …`, the line a document email lists its CCs on, or
+/// empty when nobody is copied.
+pub fn cc_email_line(cc: &[Copied]) -> String {
+    if cc.is_empty() {
+        return String::new();
+    }
+    let listed: Vec<String> = cc.iter().map(|c| cc_line(&c.name, &c.email)).collect();
+    format!("Cc: {}", listed.join(", "))
+}
+
+/// The salutation a document email opens with when the operator wrote none.
+pub fn hello(name: &str) -> String {
+    format!("Hello {name},")
+}
+
 /// The plain-text body of one recipient's email. `greeting`, when there is
 /// one, is the operator's own opening and takes the place of the salutation,
 /// its placeholders filled for this recipient.
@@ -628,14 +665,7 @@ pub fn render_document_email_text(
     url: &str,
     greeting: Option<&str>,
 ) -> String {
-    let ask = match recipient.role {
-        RecipientRole::Signer => "Please review the attached document and respond using the link below.".to_string(),
-        RecipientRole::Collaborator => "The attached document is shared for your review. You can request changes using the link below.".to_string(),
-        RecipientRole::Cc => format!(
-            "The attached document has been sent to {} for signature, and you are copied for your records. There is nothing for you to sign; the link below shows where signing stands, and you will be emailed when it is complete.",
-            if ctx.signer.is_empty() { "the signer" } else { ctx.signer }
-        ),
-    };
+    let ask = document_ask(recipient.role, ctx.signer);
     // The operator's greeting is written to the people asked to respond; a CC
     // gets a plain salutation.
     let greeting = greeting.filter(|_| recipient.role != RecipientRole::Cc);
@@ -650,14 +680,10 @@ pub fn render_document_email_text(
                 ..GreetingValues::default()
             },
         ),
-        None => format!("Hello {},", recipient.name),
+        None => hello(recipient.name),
     };
-    let cc = if ctx.cc.is_empty() {
-        String::new()
-    } else {
-        let listed: Vec<String> = ctx.cc.iter().map(|c| cc_line(&c.name, &c.email)).collect();
-        format!("Cc: {}\n", listed.join(", "))
-    };
+    let cc = cc_email_line(ctx.cc);
+    let cc = if cc.is_empty() { cc } else { format!("{cc}\n") };
     format!(
         "{opening}\n\n{ask}\n\n{title} (version {version})\n{cc}{url}\n",
         title = ctx.title,
@@ -685,6 +711,21 @@ pub fn cc_closing_subject(company: &str, title: &str, closing: CcClosing) -> Str
     }
 }
 
+/// Why a CC's closing email says the document will not be signed.
+pub fn cc_closing_sentence(company: &str, closing: CcClosing) -> String {
+    let sender = if company.is_empty() {
+        "The sender"
+    } else {
+        company
+    };
+    match closing {
+        CcClosing::Declined => "This document was declined, so it will not be signed.".to_string(),
+        CcClosing::Withdrawn => {
+            format!("{sender} has withdrawn this document, so it will not be signed.")
+        }
+    }
+}
+
 /// The plain-text email a CC gets when the document they were copied on is
 /// declined or withdrawn. `url` is their page, when it is published.
 pub fn render_cc_closing_email_text(
@@ -695,17 +736,7 @@ pub fn render_cc_closing_email_text(
     closing: CcClosing,
     url: Option<&str>,
 ) -> String {
-    let sender = if company.is_empty() {
-        "The sender"
-    } else {
-        company
-    };
-    let what = match closing {
-        CcClosing::Declined => "This document was declined, so it will not be signed.".to_string(),
-        CcClosing::Withdrawn => {
-            format!("{sender} has withdrawn this document, so it will not be signed.")
-        }
-    };
+    let what = cc_closing_sentence(company, closing);
     let link = url.map(|u| format!("{u}\n")).unwrap_or_default();
     format!("Hello {name},\n\n{what} Nothing further is needed from you.\n\n{title} (version {version})\n{link}")
 }
@@ -728,6 +759,19 @@ pub enum Attached {
     SignedAndRecord,
     /// The signed PDF alone, when no record could be made.
     SignedOnly,
+}
+
+impl Attached {
+    /// What is attached, as the clause the confirmation's sentence ends with.
+    pub fn clause(self) -> &'static str {
+        match self {
+            Attached::ExecutedCopy => {
+                "the executed copy, the signed document with its signing record at the end, is attached"
+            }
+            Attached::SignedAndRecord => "the signed copy and its signing record are attached",
+            Attached::SignedOnly => "the signed copy is attached",
+        }
+    }
 }
 
 /// One signature as the confirmation lists it: `Accepted by Pat Example,
@@ -757,13 +801,7 @@ pub fn render_signed_email_text(
     url: Option<&str>,
     attached: Attached,
 ) -> String {
-    let attached = match attached {
-        Attached::ExecutedCopy => {
-            "the executed copy, the signed document with its signing record at the end, is attached"
-        }
-        Attached::SignedAndRecord => "the signed copy and its signing record are attached",
-        Attached::SignedOnly => "the signed copy is attached",
-    };
+    let attached = attached.clause();
     let link = url.map(|u| format!("{u}\n")).unwrap_or_default();
     let signed = signed_by
         .iter()

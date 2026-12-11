@@ -1,0 +1,431 @@
+use super::*;
+use crate::invoicing::email_templates::save;
+use std::cell::RefCell;
+
+/// Every part of `kind` saved as its own default text: what the template
+/// path renders when nothing was changed.
+fn defaults(kind: EmailKind) -> SavedTemplate {
+    SavedTemplate {
+        subject: Some(kind.default_subject().to_string()),
+        body: Some(kind.default_body().to_string()),
+    }
+}
+
+fn invoice_fixture(notes: Option<&str>, terms: Option<&str>, due: Option<&str>) -> Invoice {
+    let (invoice, _) = sample_invoice();
+    Invoice {
+        notes: notes.map(str::to_string),
+        terms: terms.map(str::to_string),
+        due_date: due.map(str::to_string),
+        ..invoice
+    }
+}
+
+#[test]
+fn the_default_invoice_template_reads_exactly_as_the_built_in_email() {
+    let (_, items) = sample_invoice();
+    for invoice in [
+        invoice_fixture(Some("Thanks, Acme."), Some("Net 30"), Some("2026-12-02")),
+        invoice_fixture(None, Some("Net 30.\nLate fee 1.5%/mo."), Some("2026-12-02")),
+        invoice_fixture(None, None, None),
+    ] {
+        for paid in [0.0, 400.0] {
+            for payment in ["", "Bank: Example Bank\nRouting 000000000"] {
+                for greeting in [None, Some("Hi ${firstName}, invoice ${invoiceNumber}.")] {
+                    for sign_off in [None, Some("Thanks,\nInitech")] {
+                        for recipient in [Some("Pat Example"), None] {
+                            let money = MoneySummary::of(&invoice, paid);
+                            let email = InvoiceEmail {
+                                invoice: &invoice,
+                                items: &items,
+                                money: &money,
+                                payment_instructions: payment,
+                                company: "Initech",
+                                client_name: "Cedar Systems",
+                                recipient_name: recipient,
+                                page_url: "https://pay.example/i/tok/index.html",
+                                greeting,
+                                sign_off,
+                            };
+                            assert_eq!(
+                                invoice_email(&defaults(EmailKind::Invoice), &email),
+                                invoice_email(&SavedTemplate::default(), &email),
+                                "{invoice:?} {paid} {payment:?} {greeting:?} {sign_off:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_default_reminder_template_reads_exactly_as_the_built_in_email_either_side_of_the_due_date() {
+    for due in [Some("2026-12-02"), None] {
+        let invoice = invoice_fixture(None, None, due);
+        for days in [-3, -1, 0, 1, 12] {
+            for greeting in [None, Some("Hi ${firstName}, you are ${dueStatus}.")] {
+                for sign_off in [None, Some("Thanks,\nInitech")] {
+                    let money = MoneySummary::of(&invoice, 100.0);
+                    let wording = ReminderWording {
+                        greeting: greeting.map(str::to_string),
+                        sign_off: sign_off.map(str::to_string),
+                    };
+                    let email = ReminderEmail {
+                        invoice: &invoice,
+                        money: &money,
+                        days_past_due: days,
+                        company: "Initech",
+                        client_name: "Cedar Systems",
+                        recipient_name: None,
+                        page_url: "https://pay.example/i/tok/index.html",
+                        wording: &wording,
+                    };
+                    assert_eq!(
+                        reminder_email(&defaults(EmailKind::Reminder), &email),
+                        reminder_email(&SavedTemplate::default(), &email),
+                        "{due:?} {days} {greeting:?} {sign_off:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn ctx<'a>(cc: &'a [Copied], signer: &'a str) -> PageContext<'a> {
+    PageContext {
+        company: "Initech",
+        client_name: "Cedar Systems",
+        kind: "proposal",
+        title: "Website rebuild",
+        token: "doc",
+        version: 2,
+        checksum: "",
+        pdf_href: "",
+        logo_src: None,
+        signer,
+        cc,
+    }
+}
+
+#[test]
+fn the_default_document_templates_read_exactly_as_the_built_in_emails() {
+    let copied = [
+        Copied {
+            name: "Sam Example".into(),
+            email: "sam@cedar.example".into(),
+        },
+        Copied {
+            name: String::new(),
+            email: "ops@cedar.example".into(),
+        },
+    ];
+    let defaults = DocumentTemplates {
+        signer: defaults(EmailKind::DocumentSigner),
+        collaborator: defaults(EmailKind::DocumentCollaborator),
+        cc: defaults(EmailKind::DocumentCc),
+    };
+    for cc in [&copied[..], &[]] {
+        for signer in ["Pat Example", ""] {
+            for role in [
+                RecipientRole::Signer,
+                RecipientRole::Collaborator,
+                RecipientRole::Cc,
+            ] {
+                for greeting in [None, Some("Hi ${firstName}, here is ${documentTitle}.")] {
+                    for sign_off in [None, Some("Thanks,\nInitech")] {
+                        let page = ctx(cc, signer);
+                        let recipient = PageRecipient {
+                            token: "r",
+                            role,
+                            name: "Pat Example",
+                        };
+                        let url = "https://docs.example/d/doc/r/index.html";
+                        assert_eq!(
+                            document_email(&defaults, &page, &recipient, url, greeting, sign_off),
+                            document_email(
+                                &DocumentTemplates::default(),
+                                &page,
+                                &recipient,
+                                url,
+                                greeting,
+                                sign_off
+                            ),
+                            "{role:?} {signer:?} {greeting:?} {sign_off:?} {}",
+                            cc.len()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_default_closing_and_signed_templates_read_exactly_as_the_built_in_emails() {
+    let lines = vec![
+        "Accepted by Pat Example, on behalf of Cedar Systems, on 2026-11-20.".to_string(),
+        "Countersigned by Jo Example on 2026-11-21.".to_string(),
+    ];
+    for url in [Some("https://docs.example/d/doc/r/index.html"), None] {
+        for sign_off in [None, Some("Thanks,\nInitech")] {
+            for closing in [CcClosing::Declined, CcClosing::Withdrawn] {
+                let email = CcClosingEmail {
+                    closing,
+                    name: "Sam Example",
+                    company: "Initech",
+                    client_name: "Cedar Systems",
+                    title: "Website rebuild",
+                    version: 2,
+                    url,
+                    sign_off,
+                };
+                assert_eq!(
+                    cc_closing_email(&defaults(closing_kind(closing)), &email),
+                    cc_closing_email(&SavedTemplate::default(), &email),
+                    "{closing:?} {url:?} {sign_off:?}"
+                );
+            }
+            for attached in [
+                Attached::ExecutedCopy,
+                Attached::SignedAndRecord,
+                Attached::SignedOnly,
+            ] {
+                for signed_by in [&lines[..], &[]] {
+                    let email = SignedEmail {
+                        name: "Pat Example",
+                        company: "Initech",
+                        client_name: "Cedar Systems",
+                        title: "Website rebuild",
+                        version: 2,
+                        signed_by,
+                        url,
+                        attached,
+                        sign_off,
+                    };
+                    assert_eq!(
+                        signed_email(&defaults(EmailKind::Signed), &email),
+                        signed_email(&SavedTemplate::default(), &email),
+                        "{attached:?} {url:?} {sign_off:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn with_nothing_saved_the_invoice_email_is_todays_email_byte_for_byte() {
+    let (invoice, items) = sample_invoice();
+    let money = MoneySummary::of(&invoice, 0.0);
+    let composed = invoice_email(
+        &SavedTemplate::default(),
+        &InvoiceEmail {
+            invoice: &invoice,
+            items: &items,
+            money: &money,
+            payment_instructions: "",
+            company: "Initech",
+            client_name: "Cedar Systems",
+            recipient_name: Some("Pat Example"),
+            page_url: "https://pay.example/p",
+            greeting: Some("Hi ${firstName},"),
+            sign_off: Some("Thanks,\nInitech"),
+        },
+    );
+    assert_eq!(composed.subject, "Invoice #1001 from Initech");
+    assert_eq!(
+        composed.body,
+        "Hi Pat,\n\n\
+         Invoice #1001 from Initech\n\n\
+         Invoice ID: 1001\nIssue Date: 2026-11-02\nDue Date: 2026-12-02 (Net 30)\n\n\
+         Website maintenance  1 x $1,200.00  $1,200.00\nHosting  3 x $50.00  $150.00\n\n\
+         Total: $1,350.00\n\n\
+         Pay now: https://pay.example/p\n\n\
+         Notes:\nThanks for your business.\n\n\
+         The invoice is also attached as a PDF.\n\n\
+         Thanks,\nInitech"
+    );
+}
+
+#[test]
+fn with_nothing_saved_the_document_email_is_todays_email_byte_for_byte() {
+    let cc = [Copied {
+        name: "Sam Example".into(),
+        email: "sam@cedar.example".into(),
+    }];
+    let composed = document_email(
+        &DocumentTemplates::default(),
+        &ctx(&cc, "Pat Example"),
+        &PageRecipient {
+            token: "r",
+            role: RecipientRole::Signer,
+            name: "Pat Example",
+        },
+        "https://docs.example/r",
+        None,
+        Some("Thanks,\nInitech"),
+    );
+    assert_eq!(
+        composed.subject,
+        "Please review and sign: Website rebuild for Initech"
+    );
+    assert_eq!(
+        composed.body,
+        "Hello Pat Example,\n\n\
+         Please review the attached document and respond using the link below.\n\n\
+         Website rebuild (version 2)\nCc: Sam Example <sam@cedar.example>\n\
+         https://docs.example/r\n\nThanks,\nInitech\n"
+    );
+}
+
+#[test]
+fn an_edited_template_fills_every_placeholder_and_a_missing_name_reads_as_the_client() {
+    let invoice = invoice_fixture(None, None, Some("2026-12-02"));
+    let money = MoneySummary::of(&invoice, 0.0);
+    let wording = ReminderWording {
+        greeting: None,
+        sign_off: Some("Thanks,\nInitech".into()),
+    };
+    let template = SavedTemplate {
+        subject: Some("${companyName}: invoice ${invoiceNumber} is ${dueStatus}".into()),
+        body: Some(
+            "Hi ${firstName} (${fullName}, ${clientName}),\n\n${amountDue} was due ${dueDate}, \
+             ${daysOverdue} days ago.\n${dueSummary}\n\n${greeting}\n\nPay: ${payLink}\n\n${signOff}"
+                .into(),
+        ),
+    };
+    let composed = reminder_email(
+        &template,
+        &ReminderEmail {
+            invoice: &invoice,
+            money: &money,
+            days_past_due: 2,
+            company: "Initech",
+            client_name: "Cedar Systems",
+            recipient_name: None,
+            page_url: "https://pay.example/p",
+            wording: &wording,
+        },
+    );
+    assert_eq!(composed.subject, "Initech: invoice 1001 is 2 days overdue");
+    assert_eq!(
+        composed.body,
+        "Hi Cedar Systems (Cedar Systems, Cedar Systems),\n\n$1,350.00 was due 2026-12-02, \
+         2 days ago.\nInvoice 1001 was due 2026-12-02 \u{2014} 2 days ago.\n\n\
+         Pay: https://pay.example/p\n\nThanks,\nInitech"
+    );
+}
+
+#[test]
+fn every_email_kind_renders_an_edited_template() {
+    let template = |kind: EmailKind| SavedTemplate {
+        subject: Some("Edited ${firstName}".into()),
+        body: Some(format!(
+            "Edited for ${{firstName}}.{}",
+            kind.required()
+                .iter()
+                .map(|r| format!(" ${{{r}}}"))
+                .collect::<String>()
+        )),
+    };
+    let (_dir, conn) = test_conn();
+    for kind in EmailKind::ALL {
+        let preview = sample(&conn, kind, &template(kind)).unwrap();
+        let [email] = &preview.emails[..] else {
+            panic!("{kind:?}: one email");
+        };
+        assert!(
+            email.subject.starts_with("Edited "),
+            "{kind:?} {}",
+            email.subject
+        );
+        assert!(
+            email.body.starts_with("Edited for "),
+            "{kind:?} {}",
+            email.body
+        );
+        if !kind.required().is_empty() {
+            assert!(
+                email.body.contains(PREVIEW_LINK_PLACEHOLDER),
+                "{kind:?} {}",
+                email.body
+            );
+        }
+        let default = sample(&conn, kind, &SavedTemplate::default()).unwrap();
+        assert!(!default.emails[0].body.contains("${"), "{kind:?}");
+        assert!(!default.emails[0].to.is_empty());
+    }
+}
+
+fn test_conn() -> (tempfile::TempDir, Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = crate::db::get_connection(&dir.path().join("t.db")).unwrap();
+    crate::db::init_db(&conn).unwrap();
+    (dir, conn)
+}
+
+#[derive(Default)]
+struct Recorder(RefCell<Vec<(String, Vec<String>, String, String)>>);
+
+impl Mailer for Recorder {
+    fn send(&self, mail: &OutgoingMail<'_>) -> Result<()> {
+        self.0.borrow_mut().push((
+            mail.to.to_string(),
+            mail.cc.to_vec(),
+            mail.subject.to_string(),
+            mail.text.to_string(),
+        ));
+        Ok(())
+    }
+}
+
+#[test]
+fn a_test_goes_to_the_operator_alone_and_says_it_is_a_test() {
+    let (_dir, conn) = test_conn();
+    save(
+        &conn,
+        EmailKind::Invoice,
+        "Bill ${invoiceNumber}",
+        "Hi ${firstName}: ${payLink}",
+    )
+    .unwrap();
+    let mailer = Recorder::default();
+    let template = SavedTemplate::load(&conn, EmailKind::Invoice).unwrap();
+    let sent = send_test(
+        &conn,
+        EmailKind::Invoice,
+        &template,
+        " owner@initech.example ",
+        &mailer,
+    )
+    .unwrap();
+    let recorded = mailer.0.borrow();
+    let [(to, cc, subject, body)] = &recorded[..] else {
+        panic!("one message, got {}", recorded.len());
+    };
+    assert_eq!(to, "owner@initech.example");
+    assert!(cc.is_empty());
+    assert_eq!(subject, "[Test] Bill 1001");
+    assert!(
+        body.starts_with("This is a test of your \u{201c}Invoice\u{201d} email"),
+        "{body}"
+    );
+    assert!(body.ends_with("Hi Pat: [link created when sent]"), "{body}");
+    assert!(!body.contains(SAMPLE_ADDRESS) && !to.contains(SAMPLE_ADDRESS));
+    assert_eq!(sent.to, "owner@initech.example");
+
+    for bad in [
+        "",
+        "   ",
+        "not-an-address",
+        "a@b.example\r\nBcc: x@y.example",
+    ] {
+        assert!(
+            send_test(&conn, EmailKind::Invoice, &template, bad, &mailer).is_err(),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(mailer.0.borrow().len(), 1, "a refused test sends nothing");
+}
