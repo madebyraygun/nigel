@@ -8,7 +8,7 @@ import {
   WcClientForm,
 } from './wc-client-form.js';
 import { describePreviewA11y } from '../../preview/axe-suite.js';
-import { describeControlsAdoption } from '../../preview/controls-suite.js';
+import { describeControlsAdoption, styleText } from '../../preview/controls-suite.js';
 import preview from './wc-client-form.preview.js';
 
 const filled: ClientFormValue = {
@@ -407,6 +407,152 @@ describe('wc-client-form', () => {
     ];
     expect(controls.length).toBeGreaterThan(8);
     expect(controls.every((control) => control.hasAttribute('disabled'))).toBe(true);
+  });
+});
+
+describe('wc-client-form on a phone', () => {
+  const text = styleText(WcClientForm).replace(/\/\*[\s\S]*?\*\//g, '');
+  const QUERY = '@container (max-width: 480px)';
+
+  /** The rules inside the narrow container query, as one string. */
+  function narrow(): string {
+    const start = text.indexOf(QUERY);
+    expect(start).toBeGreaterThan(-1);
+    let depth = 0;
+    for (let i = text.indexOf('{', start); i < text.length; i++) {
+      if (text[i] === '{') depth++;
+      else if (text[i] === '}' && --depth === 0) return text.slice(start, i + 1);
+    }
+    throw new Error('unterminated container query');
+  }
+
+  /** Everything outside the narrow query: what a form wider than 480px gets. */
+  function wide(): string {
+    return text.replace(narrow(), '');
+  }
+
+  function rule(sheet: string, selector: string): string {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = sheet.match(new RegExp(`(?:^|[}\\s])${escaped}\\s*{([^}]*)}`));
+    if (!match) throw new Error(`no rule for ${selector}`);
+    return match[1];
+  }
+
+  it('switches on the form\'s own width, once, at 480px', () => {
+    expect(rule(wide(), ':host')).toMatch(/container-type:\s*inline-size/);
+    expect(text.split(QUERY).length).toBe(2);
+  });
+
+  it('leaves a form wider than 480px exactly as it was', () => {
+    expect(rule(wide(), '.row')).toMatch(
+      /grid-template-columns:\s*34px minmax\(0, 1fr\) 28px/,
+    );
+    expect(rule(wide(), '.cells')).toMatch(
+      /grid-template-columns:\s*minmax\(0, 8fr\) minmax\(0, 9fr\) minmax\(0, 13fr\)/,
+    );
+    expect(rule(wide(), '.cell')).toMatch(/height:\s*28px/);
+    expect(wide()).not.toMatch(/\.row\.head\s*{[^}]*display:\s*none/);
+    expect(wide()).not.toMatch(/::part\(menu\)/);
+  });
+
+  it('hides the column header, which labels nothing once the fields stack', async () => {
+    expect(rule(narrow(), '.row.head')).toMatch(/display:\s*none/);
+    const el = await mount({ value: two });
+    expect(el.shadowRoot?.querySelector('.row.head')?.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('stacks a contact on three full-width lines, the tag and ••• on the first', () => {
+    const row = rule(narrow(), '.row');
+    expect(row).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\) 36px 44px/);
+    expect(row).toMatch(/column-gap:\s*4px/);
+    expect(row).toMatch(/row-gap:\s*2px/);
+    expect(row).toMatch(/padding:\s*6px 0 8px 8px/);
+    expect(row).toMatch(
+      /grid-template-areas:\s*'name tag more'\s*'title title title'\s*'email email email'\s*'error error error'/,
+    );
+    expect(rule(narrow(), '.cells')).toMatch(/display:\s*contents/);
+    expect(rule(narrow(), '.cell.name')).toMatch(/grid-area:\s*name/);
+    expect(rule(narrow(), '.cell.title')).toMatch(/grid-area:\s*title/);
+    expect(rule(narrow(), '.cell.email')).toMatch(/grid-area:\s*email/);
+    expect(rule(narrow(), '.tag')).toMatch(/grid-area:\s*tag/);
+    expect(rule(narrow(), '.cell')).toMatch(/height:\s*34px/);
+    expect(rule(narrow(), '.cell')).toMatch(/padding:\s*0 8px/);
+  });
+
+  it('sets a stacked field at 16px and never under the touch floor', () => {
+    expect(rule(narrow(), '.cell')).toMatch(
+      /font-size:\s*max\(var\(--wa-font-size-lg\),\s*var\(--nc-font-size-field-floor\)\)/,
+    );
+  });
+
+  it('keeps every stacked field\'s accessible name and the tag\'s text', async () => {
+    const el = await mount({ value: two });
+    const row = el.shadowRoot?.querySelector('[data-contact="1"]');
+    expect(row?.querySelector('[data-contact-name]')?.getAttribute('aria-label')).toBe(
+      'Name for contact 2',
+    );
+    expect(row?.querySelector('[data-contact-title]')?.getAttribute('aria-label')).toBe(
+      'Title for contact 2',
+    );
+    expect(row?.querySelector('[data-contact-email]')?.getAttribute('aria-label')).toBe(
+      'Email for contact 2',
+    );
+    expect(row?.querySelector('[data-tag]')?.textContent?.trim()).toBe('Cc');
+  });
+
+  it('gives the ••• button a 44 × 44px touch target, still inside wa-dropdown', async () => {
+    const more = rule(narrow(), '.row wa-button[data-row-actions]');
+    expect(more).toMatch(/grid-area:\s*more/);
+    expect(more).toMatch(/width:\s*44px/);
+    // The theme owns a button's height, so the 28px pill grows its target
+    // by 8px above and below rather than its box.
+    expect(rule(narrow(), '.row wa-button[data-row-actions]::after')).toMatch(
+      /inset:\s*-8px 0/,
+    );
+    const el = await mount({ value: two });
+    const trigger = el.shadowRoot?.querySelector('[data-row-actions="1"]');
+    expect(trigger?.getAttribute('slot')).toBe('trigger');
+    expect(trigger?.closest('wa-dropdown')?.getAttribute('placement')).toBe('bottom-end');
+  });
+
+  it('opens the row menu 230px wide, with 15px items about 40px tall', () => {
+    expect(rule(narrow(), 'wa-dropdown::part(menu)')).toMatch(/width:\s*230px/);
+    const item = rule(narrow(), 'wa-dropdown-item');
+    expect(item).toMatch(/font-size:\s*15px/);
+    expect(item).toMatch(/padding:\s*10px/);
+  });
+
+  it('puts a refused row\'s message under its Email line, across the row', async () => {
+    const error = rule(narrow(), '.row .error');
+    expect(error).toMatch(/grid-area:\s*error/);
+    expect(error).toMatch(/padding:\s*2px 8px 0/);
+    expect(error).toMatch(/font-size:\s*var\(--wa-font-size-s\)/);
+    const el = await mount({
+      value: two,
+      errors: { contacts: { 1: 'An email address is required' } },
+    });
+    const row = el.shadowRoot?.querySelector('[data-contact="1"]');
+    const email = row?.querySelector('[data-contact-email]');
+    const message = row?.querySelector('[data-contact-error]');
+    expect(email && message).toBeTruthy();
+    expect(email!.compareDocumentPosition(message!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('gives Add contact a 44px tap area with 15px text', () => {
+    expect(rule(narrow(), '.add')).toMatch(/font-size:\s*15px/);
+    expect(rule(narrow(), '.add::after')).toMatch(/inset:\s*-8px 0/);
+    expect(rule(narrow(), '.hint')).toMatch(/font-size:\s*var\(--wa-font-size-s\)/);
+  });
+
+  it('offers the same row menu items on a phone', async () => {
+    const el = await mount({ value: { ...two, contacts: [...two.contacts, { email: 'x@acme.test', name: '', title: '' }] } });
+    const items = [...(el.shadowRoot?.querySelectorAll('[data-row-menu="1"] wa-dropdown-item') ?? [])];
+    expect(items.map((item) => item.textContent?.trim())).toEqual([
+      'Send invoices here',
+      'Move up',
+      'Move down',
+      'Remove contact',
+    ]);
   });
 });
 
