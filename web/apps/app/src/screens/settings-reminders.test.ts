@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import './settings-reminders.js';
 import {
   firstRunMessage,
+  savedMessage,
   PREVIEW_DEBOUNCE_MS,
   type NcRemindersDirtyDetail,
   type NigelSettingsReminders,
@@ -80,7 +81,7 @@ describe('firstRunMessage', () => {
         reminders: [reminder(1251, 'Acme Co'), reminder(1252, 'Globex')],
         skipped: [],
         finished: [],
-      }),
+      }, '2026-11-08'),
     ).toBe(
       'The first run would send 2 reminders, going by the payments recorded so far: #1251 Acme Co and #1252 Globex. They follow: 3 days before, 7 days after, then every week until paid.',
     );
@@ -108,6 +109,48 @@ describe('firstRunMessage', () => {
     ).toBe('Nothing is due yet, going by the payments recorded so far.');
   });
 
+  it('says how long overdue the oldest are, and where to stop the repeats', () => {
+    const reminders = [10, 220, 95, 5].map((days, i) => ({
+      number: 1240 + i,
+      clientName: ['Acme', 'Globex', 'Initech', 'Cedar Systems'][i],
+      dueDate: new Date(Date.UTC(2026, 11, 11) - days * 86_400_000).toISOString().slice(0, 10),
+      balance: 100,
+      currency: 'USD',
+      offsetDays: 7,
+    }));
+    const message = firstRunMessage(
+      { enabled: false, summary: '', reminders, skipped: [], finished: [] },
+      '2026-12-11',
+      true,
+    );
+    expect(message).toContain(
+      '2 of them are more than 30 days overdue, the oldest #1241 Globex at 220 days.',
+    );
+    expect(message).toContain('set a stop in the cadence');
+    expect(
+      firstRunMessage(
+        { enabled: false, summary: '', reminders: reminders.slice(3), skipped: [], finished: [] },
+        '2026-12-11',
+        true,
+      ),
+    ).not.toContain('overdue');
+  });
+
+  it('lists what the save that adopted marked finished', () => {
+    const settings = {
+      enabled: false,
+      cadence: { before: [3], after: [7], every: 7, stopAfterDays: null },
+      source: 'books' as const,
+      defaultCadence: { before: [3], after: [7], every: 7, stopAfterDays: null },
+      summary: '',
+      sample: { due: '2027-01-15', dates: [], then: null },
+    };
+    expect(savedMessage(settings)).toBe('Cadence saved.');
+    expect(
+      savedMessage({ ...settings, finished: [{ number: 1240, clientName: 'Initech' }] }),
+    ).toContain('#1240 Initech was past the last reminder');
+  });
+
   it('names the invoices the cadence does not restart', () => {
     expect(
       firstRunMessage({
@@ -118,7 +161,7 @@ describe('firstRunMessage', () => {
         finished: [{ number: 1240, clientName: 'Initech', reason: 'finished' }],
       }),
     ).toBe(
-      "Nothing is due yet, going by the payments recorded so far. #1240 Initech is past the last reminder of the cadence these books used before, so it is marked finished and not chased. Turning an invoice's own reminders on restarts it.",
+      "Nothing is due yet, going by the payments recorded so far. #1240 Initech is past the last reminder of the cadence these books used before, so it is marked finished and not chased. Turning an invoice's own reminders on keeps it chased.",
     );
   });
 

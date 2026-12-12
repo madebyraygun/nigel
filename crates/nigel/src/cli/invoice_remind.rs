@@ -339,19 +339,18 @@ fn skipped_line(skipped: &Skipped) -> String {
 pub fn set_for_invoice(number: i64, enabled: bool) -> Result<()> {
     let conn = open_books()?;
     let invoice = get_invoice_by_number(&conn, number)?;
-    let was_on = nigel_core::invoicing::reminders::reminders_enabled(&conn, invoice.id)?;
-    set_reminders_enabled(&conn, invoice.id, enabled, &crate::cli::today())?;
+    let resumed = set_reminders_enabled(&conn, invoice.id, enabled, &crate::cli::today())?;
     if !enabled {
         println!("Reminders are off for invoice #{number}. It will not be chased.");
         return Ok(());
     }
-    if was_on {
-        println!("Reminders are on for invoice #{number}.");
-    } else {
+    if resumed {
         println!(
-            "Reminders are on for invoice #{number}. It gets the next step of the cadence; \
-             steps that fell while they were off are passed over."
+            "Reminders are on for invoice #{number}, and it stays chased: it gets the next step \
+             of the cadence on its day; steps that already fell are passed over."
         );
+    } else {
+        println!("Reminders are on for invoice #{number}.");
     }
     if !reminders_switched_on(&conn)? {
         println!("Reminders are off for these books, so nothing is sent until `{ENABLE_HINT}`.");
@@ -484,9 +483,21 @@ pub fn set_cadence(cadence: Cadence, today: &str) -> Result<()> {
         .ok()
         .map(|(cadence, _)| cadence);
     let saved = save_cadence(&conn, cadence, legacy, today)?;
-    println!("Cadence saved: {}.", saved.summary());
+    println!("Cadence saved: {}.", saved.cadence.summary());
+    if !saved.finished.is_empty() {
+        println!(
+            "These books now keep a cadence of their own. Marked finished — past the last \
+             reminder of the cadence they used before — and taken out of reminders \
+             (`nigel invoice remind on <number>` keeps one chased):"
+        );
+        for mark in &saved.finished {
+            let invoice = nigel_core::invoicing::invoices::get_invoice(&conn, mark.invoice)?;
+            let client = nigel_core::invoicing::clients::get_client(&conn, invoice.client_id)?;
+            println!("  #{}  {}", invoice.number, client.name);
+        }
+    }
     let passes_over = reminder_policy(&conn, legacy)?.pass_over() == PassOver::BeforeToday;
-    if before.as_ref() != Some(&saved) && passes_over {
+    if before.as_ref() != Some(&saved.cadence) && passes_over {
         println!(
             "It takes effect at the next run: steps that fell before it for open invoices are \
              passed over, not sent late, and a run sends at most one reminder per invoice."

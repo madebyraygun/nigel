@@ -924,3 +924,112 @@ fn a_simulated_fortnight_lists_each_day_and_leaves_the_books_alone() {
     assert_eq!(rows(&conn, part_way).len(), 2, "the books are untouched");
     assert_eq!(metadata(&conn, "reminder_cadence_since"), None);
 }
+
+/// `remind on` before adoption, for an invoice adoption would mark, keeps
+/// it chased: adoption leaves it alone and it gets its next step on its day.
+#[test]
+fn remind_on_before_adoption_keeps_an_invoice_adoption_would_mark() {
+    let (_d, conn) = test_conn();
+    let outbox = Outbox::default();
+    let id = invoice(&conn, "Juniper Labs", "2026-06-01", "2026-05-01");
+    seed_history(&conn, id, &[(30, "2026-07-01", "sent")]);
+    let state = |today: &str| {
+        reminder_state(
+            &conn,
+            &get_invoice(&conn, id).unwrap(),
+            paid_amount(&conn, id).unwrap(),
+            &reminder_policy(&conn, None).unwrap(),
+            today,
+        )
+        .unwrap()
+    };
+    let predicted = state("2026-12-11");
+    assert_eq!(
+        predicted.stopped,
+        Some(crate::invoicing::reminders::ReminderStop::Finished)
+    );
+    assert!(!predicted.enabled, "shown off, so turning it on keeps it");
+
+    let resumed =
+        crate::invoicing::reminders::set_reminders_enabled(&conn, id, true, "2026-12-11").unwrap();
+    assert!(resumed, "already on, but adoption would have marked it");
+    assert_eq!(state("2026-12-11").stopped, None);
+    for day in days("2026-12-12", "2026-12-21") {
+        run(&conn, &day, None, &outbox);
+    }
+    assert!(finished_marks(&conn).unwrap().is_empty());
+    assert!(crate::invoicing::reminders::reminders_enabled(&conn, id).unwrap());
+    let since: Vec<_> = sent_on(&conn, id)
+        .into_iter()
+        .filter(|(_, on)| on.as_str() >= "2026-12-01")
+        .collect();
+    assert_eq!(
+        since,
+        vec![
+            (196, "2026-12-14".to_string()),
+            (203, "2026-12-21".to_string())
+        ]
+    );
+}
+
+/// Before adoption, an invoice whose own switch is off reads as off, not as
+/// finished, and adoption leaves it unmarked.
+#[test]
+fn an_invoice_switched_off_before_adoption_reads_as_off() {
+    let (_d, conn) = test_conn();
+    let outbox = Outbox::default();
+    let id = invoice(&conn, "Acme", "2026-06-01", "2026-05-01");
+    seed_history(&conn, id, &[(30, "2026-07-01", "sent")]);
+    crate::invoicing::reminders::set_reminders_enabled(&conn, id, false, "2026-12-10").unwrap();
+    let state = reminder_state(
+        &conn,
+        &get_invoice(&conn, id).unwrap(),
+        paid_amount(&conn, id).unwrap(),
+        &reminder_policy(&conn, None).unwrap(),
+        "2026-12-11",
+    )
+    .unwrap();
+    assert_eq!(
+        state.stopped,
+        Some(crate::invoicing::reminders::ReminderStop::InvoiceOff)
+    );
+    run(&conn, "2026-12-12", None, &outbox);
+    assert!(finished_marks(&conn).unwrap().is_empty());
+}
+
+/// An invoice that never went out from Nigel — an import — is not marked:
+/// once it is sent from Nigel it joins the cadence like any other.
+#[test]
+fn an_imported_invoice_is_never_marked_finished() {
+    let (_d, conn) = test_conn();
+    let outbox = Outbox::default();
+    let sent = invoice(&conn, "Acme", "2026-06-01", "2026-05-01");
+    seed_history(&conn, sent, &[(30, "2026-07-01", "sent")]);
+    let imported = invoice(&conn, "Globex", "2026-06-01", "2026-05-01");
+    conn.execute(
+        "UPDATE invoices SET stripe_payment_link_id = NULL, stripe_payment_link_url = NULL
+         WHERE id = ?1",
+        [imported],
+    )
+    .unwrap();
+    run(&conn, "2026-12-12", None, &outbox);
+    let marks = finished_marks(&conn).unwrap();
+    assert!(marks.contains_key(&sent));
+    assert!(!marks.contains_key(&imported));
+    assert!(crate::invoicing::reminders::reminders_enabled(&conn, imported).unwrap());
+}
+
+/// The save that adopts says what it marked; a later one marks nothing.
+#[test]
+fn the_save_that_adopts_reports_what_it_marked() {
+    let (_d, conn) = test_conn();
+    let id = invoice(&conn, "Initech", "2026-06-01", "2026-05-01");
+    seed_history(&conn, id, &[(30, "2026-07-01", "sent")]);
+    let first = save_cadence(&conn, Cadence::default(), None, "2026-12-11").unwrap();
+    assert_eq!(
+        first.finished.iter().map(|m| m.invoice).collect::<Vec<_>>(),
+        vec![id]
+    );
+    let again = save_cadence(&conn, Cadence::default(), None, "2026-12-12").unwrap();
+    assert!(again.finished.is_empty());
+}

@@ -87,9 +87,9 @@ describe('reminderStatusLine', () => {
     expect(reminderStatusLine('global_off', [], '', true)).not.toContain('nigel');
   });
 
-  it('says turning a finished invoice back on restarts it from the next step', () => {
+  it('says turning a finished invoice on keeps it chased from the next step', () => {
     const line = reminderStatusLine('finished', [], '2026-12-12');
-    expect(line).toContain('Turning its reminders on restarts them from the next step');
+    expect(line).toContain('Turn its reminders on to keep it chased');
     expect(line).toContain('passed over');
   });
 

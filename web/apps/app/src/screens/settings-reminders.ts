@@ -36,23 +36,76 @@ function messageOf(error: unknown, fallback: string): string {
   return error instanceof ApiError ? error.message : fallback;
 }
 
+/** Past this many days overdue, the first-run question says how old the debts are. */
+const LONG_OVERDUE_DAYS = 30;
+
+/** Whole days from `from` to `to`, both `YYYY-MM-DD`. */
+function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+}
+
+/** Today in the browser's own calendar, as `YYYY-MM-DD`. */
+function localToday(): string {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
 /**
- * What the first run would send, the cadence it follows, and the open
- * invoices it does not restart: the question asked before reminders go on.
+ * What the first run would send, the cadence it follows, how long overdue
+ * the oldest of them are, and the open invoices it marks finished: the
+ * question asked before reminders go on. `repeatsUntilPaid` is a cadence that
+ * repeats with no stop, under which a very old invoice is reminded for good.
  */
-export function firstRunMessage(firstRun: ReminderFirstRun): string {
+export function firstRunMessage(
+  firstRun: ReminderFirstRun,
+  today: string = localToday(),
+  repeatsUntilPaid = false,
+): string {
   const due = firstRun.reminders;
   const cadence = firstRun.summary ? ` They follow: ${firstRun.summary}.` : '';
   const finished = firstRun.finished;
   const notRestarted =
     finished.length === 0
       ? ''
-      : ` ${namedList(finished)} ${finished.length === 1 ? 'is' : 'are'} past the last reminder of the cadence these books used before, so ${finished.length === 1 ? 'it is' : 'they are'} marked finished and not chased. Turning an invoice's own reminders on restarts it.`;
+      : ` ${namedList(finished)} ${finished.length === 1 ? 'is' : 'are'} past the last reminder of the cadence these books used before, so ${finished.length === 1 ? 'it is' : 'they are'} marked finished and not chased. Turning an invoice's own reminders on keeps it chased.`;
   if (due.length === 0) {
     return `Nothing is due yet, going by the payments recorded so far.${cadence}${notRestarted}`;
   }
   const count = due.length === 1 ? '1 reminder' : `${due.length} reminders`;
-  return `The first run would send ${count}, going by the payments recorded so far: ${namedList(due)}.${cadence}${notRestarted}`;
+  return `The first run would send ${count}, going by the payments recorded so far: ${namedList(due)}.${longOverdue(due, today, repeatsUntilPaid)}${cadence}${notRestarted}`;
+}
+
+/** How many of `due` are long overdue, the oldest of them, and how to end the repeats. */
+function longOverdue(
+  due: ReminderFirstRun['reminders'],
+  today: string,
+  repeatsUntilPaid: boolean,
+): string {
+  const old = due
+    .map((r) => ({ ...r, overdue: daysBetween(r.dueDate, today) }))
+    .filter((r) => r.overdue > LONG_OVERDUE_DAYS)
+    .sort((a, b) => b.overdue - a.overdue);
+  const oldest = old[0];
+  if (!oldest) return '';
+  const which =
+    old.length === 1
+      ? `#${oldest.number} ${oldest.clientName} is ${oldest.overdue} days overdue`
+      : `${old.length} of them are more than ${LONG_OVERDUE_DAYS} days overdue, the oldest #${oldest.number} ${oldest.clientName} at ${oldest.overdue} days`;
+  const stop = repeatsUntilPaid
+    ? ' The cadence repeats until paid, so they will keep being reminded; set a stop in the cadence to end the repeats.'
+    : '';
+  return ` ${which}.${stop}`;
+}
+
+/**
+ * What a save says: that it saved, and, on the save that adopted a cadence
+ * for these books, the open invoices it marked finished.
+ */
+export function savedMessage(saved: ReminderSettings): string {
+  const finished = saved.finished ?? [];
+  if (finished.length === 0) return 'Cadence saved.';
+  return `Cadence saved. ${namedList(finished)} ${finished.length === 1 ? 'was' : 'were'} past the last reminder of the cadence these books used before, so ${finished.length === 1 ? 'it is' : 'they are'} marked finished and taken out of reminders. Turn an invoice's own reminders on to keep it chased.`;
 }
 
 /** `#1251 Acme Co`, `#1251 Acme Co and #1252 Globex`, `… and 2 more`. */
@@ -255,12 +308,13 @@ export class NigelSettingsReminders extends LitElement {
     this.busy = 'save';
     try {
       const due = this.sampleDue;
-      this.adopt(await this.client.setReminderCadence(parsed.cadence));
+      const saved = await this.client.setReminderCadence(parsed.cadence);
+      this.adopt(saved);
       if (due && due !== this.sampleDue) {
         this.sampleDue = due;
         void this.refreshPreview();
       }
-      dispatchNcToast(this, { message: 'Cadence saved.', variant: 'success' });
+      dispatchNcToast(this, { message: savedMessage(saved), variant: 'success' });
     } catch (error) {
       this.error = messageOf(error, 'Could not save the cadence.');
       this.errorField = '';
@@ -283,7 +337,11 @@ export class NigelSettingsReminders extends LitElement {
         const firstRun = await this.client.getReminderFirstRun();
         const confirmed = await confirmDialog({
           heading: 'Turn payment reminders on?',
-          message: firstRunMessage(firstRun),
+          message: firstRunMessage(
+            firstRun,
+            undefined,
+            this.stored?.cadence.every != null && this.stored.cadence.stopAfterDays == null,
+          ),
           confirmLabel: 'Turn on',
         });
         if (!confirmed) return;

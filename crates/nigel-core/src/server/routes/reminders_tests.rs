@@ -364,3 +364,72 @@ async fn an_unreadable_saved_cadence_is_shown_with_a_warning_and_a_save_replaces
     assert_eq!(saved["source"], "books");
     assert!(saved.get("warning").is_none(), "{saved}");
 }
+
+/// Invoice 1251, sent from Nigel, given reminder history and a due date long
+/// past its former +30, so adoption marks it.
+fn long_past_its_cadence(db_path: &std::path::Path) {
+    let conn = crate::db::open_connection(db_path, None).unwrap();
+    conn.execute(
+        "UPDATE invoices SET due_date = '2025-01-01' WHERE number = 1251",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO invoice_reminders (invoice_id, offset_days, decided_on, outcome)
+         SELECT id, 30, '2025-01-31', 'sent' FROM invoices WHERE number = 1251",
+        [],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn the_save_that_adopts_lists_what_it_marked_finished() {
+    let _config = TempConfig::new();
+    let (_dir, db_path) = seeded_db();
+    long_past_its_cadence(&db_path);
+    let (app, token) = app_for(&db_path);
+    let uri = "/api/settings/reminders/cadence";
+    let cadence = json!({"before": [3], "after": [7], "every": 7});
+
+    let (status, saved) = put_json(&app, uri, &token, &cadence).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["finished"][0]["number"], 1251, "{saved}");
+    assert!(saved["finished"][0]["clientName"].is_string());
+
+    let (_, again) = put_json(&app, uri, &token, &cadence).await;
+    assert!(again.get("finished").is_none(), "{again}");
+}
+
+#[tokio::test]
+async fn adoption_is_refused_while_settings_json_cannot_be_read() {
+    let _config = TempConfig::new();
+    let (_dir, db_path) = seeded_db();
+    long_past_its_cadence(&db_path);
+    let (app, token) = app_for(&db_path);
+    std::fs::create_dir_all(crate::settings::config_dir()).unwrap();
+    std::fs::write(
+        crate::settings::config_dir().join("settings.json"),
+        "{ not json",
+    )
+    .unwrap();
+
+    for (uri, body) in [
+        (
+            "/api/settings/reminders/cadence",
+            json!({"before": [3], "after": [7], "every": 7}),
+        ),
+        ("/api/settings/reminders/enabled", json!({"enabled": true})),
+    ] {
+        let (status, refused) = put_json(&app, uri, &token, &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {refused}");
+        assert!(
+            refused.to_string().contains("fix settings.json first"),
+            "{refused}"
+        );
+    }
+    let conn = crate::db::open_connection(&db_path, None).unwrap();
+    assert!(!crate::invoicing::cadence::adopted(&conn).unwrap());
+    assert!(crate::invoicing::cadence::finished_marks(&conn)
+        .unwrap()
+        .is_empty());
+}

@@ -15,7 +15,8 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::invoicing::cadence::{
-    resolve_cadence_for_display, sample_dates, save_cadence, Cadence, CadenceSource, SampleDate,
+    adopted, resolve_cadence_for_display, sample_dates, save_cadence, Cadence, CadenceSource,
+    SampleDate,
 };
 use crate::invoicing::reminders::{
     preview_reminders, reminder_policy_turning_on, reminders_switched_on, switch_reminders_off,
@@ -81,6 +82,35 @@ pub struct ReminderSettings {
     /// cannot be read and `cadence` is the one that would apply without it.
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
+    /// On a save that adopted a cadence for these books: the open invoices
+    /// it marked finished. Absent otherwise.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    finished: Vec<MarkedFinished>,
+}
+
+/// An open invoice marked finished when these books adopted a cadence.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkedFinished {
+    number: i64,
+    client_name: String,
+}
+
+/// Refuses while settings.json cannot be read and these books have yet to
+/// adopt a cadence: adoption decides which invoices are finished from
+/// `reminder_offsets`, and guessing the default instead could finish the wrong
+/// ones.
+fn refuse_adopting_blind(
+    conn: &Connection,
+    settings_warning: &Option<String>,
+) -> crate::error::Result<()> {
+    match settings_warning {
+        Some(warning) if !adopted(conn)? => Err(crate::error::NigelError::Invalid(format!(
+            "{warning}. These books have not adopted a cadence yet, and adopting one decides \
+             which invoices are finished from those offsets, so fix settings.json first."
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// A cadence as a request carries it. A field this version does not know is
@@ -174,6 +204,7 @@ fn settings_of(
         source,
         default_cadence: Cadence::default(),
         warning,
+        finished: Vec::new(),
     })
 }
 
@@ -191,9 +222,10 @@ async fn get_reminders(
 }
 
 /// `PUT /api/settings/reminders/cadence`: the whole cadence, validated and
-/// stored in the books. A cadence that differs from the one in effect takes
-/// effect today: steps that already fell for an open invoice are passed over,
-/// never sent late.
+/// stored in the books. A cadence that differs from the one the books last ran
+/// under takes effect at the next run: steps that already fell for an open
+/// invoice are passed over, never sent late. The first save adopts it, and the
+/// answer lists what that marked finished.
 async fn put_cadence(
     State(state): State<AppState>,
     ApiJson(cadence): ApiJson<CadenceBody>,
@@ -203,8 +235,17 @@ async fn put_cadence(
     let (legacy, warning) = legacy_offsets();
     let today = crate::clock::today();
     let settings = with_conn(&state, move |conn| {
-        save_cadence(conn, cadence, legacy.as_deref(), &today)?;
-        settings_of(conn, legacy.as_deref(), warning, due)
+        refuse_adopting_blind(conn, &warning)?;
+        let saved = save_cadence(conn, cadence, legacy.as_deref(), &today)?;
+        let mut settings = settings_of(conn, legacy.as_deref(), warning, due)?;
+        for mark in saved.finished {
+            let invoice = crate::invoicing::invoices::get_invoice(conn, mark.invoice)?;
+            settings.finished.push(MarkedFinished {
+                number: invoice.number,
+                client_name: crate::invoicing::clients::get_client(conn, invoice.client_id)?.name,
+            });
+        }
+        Ok(settings)
     })
     .await?;
     Ok(Json(settings))
@@ -350,6 +391,7 @@ async fn put_enabled(
                     .to_string(),
             ));
         } else {
+            refuse_adopting_blind(conn, &warning)?;
             switch_reminders_on(conn, legacy.as_deref(), &today)?;
         }
         settings_of(conn, legacy.as_deref(), warning, due)

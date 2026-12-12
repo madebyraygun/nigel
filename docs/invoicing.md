@@ -1921,13 +1921,26 @@ date, not by what was sent, so an invoice that passed its last step while
 reminders were off, or was sent late, is finished too. A finished invoice's
 own reminders are turned off, its Reminders panel says why, and the mark
 records the day and the reason. An invoice part-way through continues on the
-new cadence from its next step.
+new cadence from its next step. An invoice that was never sent from Nigel — an
+import — is not marked: it joins the cadence once it is sent. A save that
+adopts lists what it marked, in `cadence set` and in Settings → Reminders, as
+a run does. While settings.json cannot be read, a save or turning reminders on
+from Settings → Reminders is refused until these books have adopted, because
+the last offset of `reminder_offsets` is what decides which invoices are
+finished.
+
+Before the day of adoption, the panel, `remind run --dry-run` and the
+first-run list already show which invoices it would mark — an invoice whose
+own reminders are off shows as off and is not marked. To keep one chased, turn
+its reminders on now, in its Reminders panel or with `remind on <number>`:
+adoption then leaves it alone, and it gets the cadence's next step on its day.
 
 Nothing is marked finished after that day. A later cadence change — adding a
 step, turning the repeat off and on again — never finishes an invoice, and a
 step it adds is sent on its day. To restart a finished invoice, turn its own
-reminders back on, in its Reminders panel or with `remind on <number>`: the
-mark is cleared, and it gets the next step of the cadence in effect.
+reminders on, in its Reminders panel or with `remind on <number>`: the mark is
+cleared, it gets the cadence's next step on its day, and steps that already
+fell are passed over.
 
 **Replace every binary that uses the books together.** A version without this
 record — or a cron job, desktop app or server still running one — sends what

@@ -1107,8 +1107,9 @@ export class NigelSettingsScreen extends SignalWatcher(LitElement) {
             description="Payment reminders for unpaid invoices sent from Nigel: whether these books send them, and when."
           >
             <p class="note reminders-intro">
-              The reminder email's greeting and sign-off come from
-              <a href="#letterhead" @click=${this.toLetterhead}>Letterhead</a>.
+              The reminder email's wording is set in
+              <a href="#emails" @click=${this.toEmails}>Emails</a>, and its greeting and sign-off
+              in <a href="#letterhead" @click=${this.toLetterhead}>Letterhead</a>.
             </p>
             <nigel-settings-reminders
               .client=${this.client}

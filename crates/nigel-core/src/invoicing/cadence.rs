@@ -514,16 +514,30 @@ pub fn save_cadence(
     cadence: Cadence,
     legacy: Option<&[i64]>,
     today: &str,
-) -> Result<Cadence> {
+) -> Result<SavedCadence> {
     cadence.validate()?;
     let cadence = cadence.normalized();
     let today = crate::invoicing::invoices::validate_date(today, "today")?;
     let json = serde_json::to_string(&cadence).map_err(|e| NigelError::Other(e.to_string()))?;
     let tx = conn.unchecked_transaction()?;
     crate::db::set_metadata(&tx, CADENCE_KEY, &json)?;
-    adopt(&tx, &former_cadence(legacy), &today)?;
+    let finished = adopt(&tx, &former_cadence(legacy), &today)?;
     tx.commit()?;
-    Ok(cadence)
+    Ok(SavedCadence { cadence, finished })
+}
+
+/// What a save stored, and the invoices it marked finished when it was the
+/// one that adopted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedCadence {
+    pub cadence: Cadence,
+    pub finished: Vec<FinishedMark>,
+}
+
+/// Whether these books have adopted a cadence of their own: see
+/// [`Standing::record`].
+pub fn adopted(conn: &Connection) -> Result<bool> {
+    Ok(crate::db::read_metadata(conn, ADOPTED_KEY)?.is_some())
 }
 
 /// What is being done when the books' standing is read: a run, or reminders
@@ -618,12 +632,22 @@ impl Standing {
     /// adoption, or — before these books adopt — one adoption on `today`
     /// would mark.
     pub fn is_finished(&self, invoice_id: i64, due: NaiveDate, today: NaiveDate) -> bool {
+        self.is_marked(invoice_id) || self.would_mark(invoice_id, due, today)
+    }
+
+    /// Whether `invoice_id` was marked finished at adoption.
+    pub fn is_marked(&self, invoice_id: i64) -> bool {
         self.finished.contains_key(&invoice_id)
-            || self.unadopted.as_ref().is_some_and(|u| {
-                u.marks
-                    && !self.resumed.contains_key(&invoice_id)
-                    && finished_by(&u.former, due, today).is_some()
-            })
+    }
+
+    /// Whether adoption on `today` would mark `invoice_id`, due on `due`:
+    /// never once these books have adopted.
+    pub fn would_mark(&self, invoice_id: i64, due: NaiveDate, today: NaiveDate) -> bool {
+        self.unadopted.as_ref().is_some_and(|u| {
+            u.marks
+                && !self.resumed.contains_key(&invoice_id)
+                && finished_by(&u.former, due, today).is_some()
+        })
     }
 
     /// Fix this standing in the books on `today`, as a live run or turning
@@ -651,7 +675,7 @@ fn day_of(day: &str, key: &str) -> Result<NaiveDate> {
         .map_err(|e| NigelError::Other(format!("invalid {key} in these books: {day} ({e})")))
 }
 
-fn any_reminder_rows(conn: &Connection) -> Result<bool> {
+pub(crate) fn any_reminder_rows(conn: &Connection) -> Result<bool> {
     Ok(
         conn.query_row("SELECT EXISTS (SELECT 1 FROM invoice_reminders)", [], |r| {
             r.get(0)
@@ -674,11 +698,12 @@ fn finished_by(former: &Cadence, due: NaiveDate, today: NaiveDate) -> Option<Nai
 /// reminders, mark finished every open invoice whose former cadence had run
 /// its course, turning its own reminders off. Already adopted, nothing
 /// changes.
-fn adopt(conn: &Connection, former: &Cadence, today: &str) -> Result<()> {
-    if crate::db::read_metadata(conn, ADOPTED_KEY)?.is_some() {
-        return Ok(());
+fn adopt(conn: &Connection, former: &Cadence, today: &str) -> Result<Vec<FinishedMark>> {
+    if adopted(conn)? {
+        return Ok(Vec::new());
     }
     let day = day_of(today, "day of adoption")?;
+    let mut newly = Vec::new();
     if FINISHED_STAYS_FINISHED && any_reminder_rows(conn)? {
         let resumed = resumed_days(conn)?;
         let mut marks: Vec<FinishedMark> = finished_marks(conn)?.into_values().collect();
@@ -693,7 +718,7 @@ fn adopt(conn: &Connection, former: &Cadence, today: &str) -> Result<()> {
                 "UPDATE invoices SET reminders_enabled = 0 WHERE id = ?1",
                 [invoice],
             )?;
-            marks.push(FinishedMark {
+            newly.push(FinishedMark {
                 invoice,
                 on: today.to_string(),
                 reason: format!(
@@ -703,13 +728,16 @@ fn adopt(conn: &Connection, former: &Cadence, today: &str) -> Result<()> {
                 ),
             });
         }
+        marks.extend(newly.iter().cloned());
         write_marks(conn, &marks)?;
     }
-    crate::db::set_metadata(conn, ADOPTED_KEY, today)
+    crate::db::set_metadata(conn, ADOPTED_KEY, today)?;
+    Ok(newly)
 }
 
-/// Open invoices with a balance, a due date and reminders on, with their due
-/// dates.
+/// Open invoices sent from Nigel with a balance, a due date and reminders on,
+/// with their due dates. An invoice that arrived another way has never been
+/// reminded, and joins the cadence once it is sent.
 fn open_invoices(conn: &Connection) -> Result<Vec<(i64, NaiveDate)>> {
     let statuses = crate::invoicing::invoices::OPEN_STATUSES
         .iter()
@@ -722,6 +750,7 @@ fn open_invoices(conn: &Connection) -> Result<Vec<(i64, NaiveDate)>> {
            AND due_date IS NOT NULL
            AND voided_at IS NULL
            AND reminders_enabled = 1
+           AND stripe_payment_link_url IS NOT NULL
          ORDER BY number"
     ))?;
     let rows = stmt
@@ -764,8 +793,9 @@ fn resumed_days(conn: &Connection) -> Result<BTreeMap<i64, NaiveDate>> {
         .collect()
 }
 
-/// An invoice's own reminders turned back on `today`: its finished mark, if
-/// any, is cleared, and steps that fell before `today` are passed over.
+/// An invoice's own reminders turned on `today` by someone who wants it
+/// chased: its finished mark, if any, is cleared, adoption will not mark it,
+/// and steps that fell before `today` are passed over.
 pub fn resume_invoice(conn: &Connection, invoice_id: i64, today: &str) -> Result<()> {
     let day = day_of(today, "today")?;
     let mut marks = finished_marks(conn)?;
@@ -1000,7 +1030,8 @@ mod tests {
             Some(&[-5, 10]),
             "2026-12-11",
         )
-        .unwrap();
+        .unwrap()
+        .cadence;
         assert_eq!(saved.before, vec![2, 7], "stored in order");
         assert_eq!(
             resolve_cadence(&conn, Some(&[-5, 10])).unwrap(),

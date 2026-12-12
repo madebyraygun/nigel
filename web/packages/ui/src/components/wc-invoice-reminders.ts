@@ -47,7 +47,7 @@ const STOPPED: Record<string, string> = {
     'Reminders are off for this invoice. It will not be chased. Turned back on, it gets the next step of the cadence; steps that fell while they were off are passed over.',
   global_off: 'Reminders are off for these books.',
   finished:
-    'The cadence these books used before had run its course for this invoice when they moved to this one, so it is not chased. Turning its reminders on restarts them from the next step; steps that already fell are passed over.',
+    'Past the last reminder of the cadence these books used before, so it is not chased. Turn its reminders on to keep it chased: it gets the next step of the cadence on its day, and steps that already fell are passed over.',
 };
 
 /** What the status line adds for someone who can turn reminders on. */

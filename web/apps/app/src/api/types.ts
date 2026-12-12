@@ -1981,6 +1981,8 @@ export interface ReminderSettings extends CadencePreview {
   defaultCadence: ReminderCadence;
   /** Present when settings.json could not be read. */
   warning?: string;
+  /** On the save that adopted a cadence for these books: the open invoices it marked finished. */
+  finished?: { number: number; clientName: string }[];
 }
 
 /** `GET /api/settings/reminders/first-run` — what the next run would send with reminders on. */

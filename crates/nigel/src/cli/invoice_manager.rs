@@ -1807,7 +1807,7 @@ impl InvoiceManager {
         let (id, number) = (detail.invoice.id, detail.invoice.number);
         let enabled = !detail.reminders.enabled;
         let outcome = set_reminders_enabled(conn, id, enabled, &crate::cli::today())
-            .and_then(|()| self.load_detail(conn, id));
+            .and_then(|_| self.load_detail(conn, id));
         match outcome {
             Ok(()) => self.set_status(format!(
                 "Reminders {} for invoice #{number}.",

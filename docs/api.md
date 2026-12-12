@@ -1118,8 +1118,10 @@ invoice was never sent.
   `paid`, `no_due_date`, `no_payment_link`, `finished`, `invoice_off`,
   `global_off`. `finished` is an invoice whose former cadence had run its
   course when the books adopted their own (see
-  [changing the cadence](invoicing.md#changing-the-cadence)); its own switch
-  is off, and turning it on restarts it.
+  [changing the cadence](invoicing.md#changing-the-cadence)), or, before
+  they adopt, one adoption would mark; `enabled` then reads `false`, and
+  turning it on keeps it chased. Before adoption, an invoice whose own switch
+  is off reads `invoice_off`.
   `no_payment_link` is an invoice that was never sent from Nigel — an import —
   and so has no published page for a reminder to link to. With `stopped` null
   and `pending` empty, the cadence has run its course.
@@ -2004,8 +2006,9 @@ request sent twice lands where it was aimed. It is accepted for an invoice in
 any status: the switch is a fact about the record, and `reminders.stopped` says
 whether anything else is holding reminders back. Nothing is sent by this route
 and no reminder already recorded is removed. Turning an invoice's reminders
-back on clears its `finished` mark, and steps that fell before that day are
-passed over: it gets the next step on its day.
+on clears its `finished` mark — or, before the books adopt, keeps adoption
+from marking it — and steps that fell before that day are passed over: it
+gets the next step on its day.
 
 A missing or non-boolean `enabled` is `400`; an unknown number is `404` with
 `details.reason` = `invoice_not_found`.
@@ -2859,7 +2862,11 @@ none may be listed twice on one side; `every` must be 1 to 365; `stopAfterDays`
 needs `every`, must be 1 to 365 and no earlier than the first repeat (a repeat
 falling on the stop day goes); and the cadence must hold at least one reminder.
 A refusal is `400` with the reason as the message, and nothing is written; an
-unknown field is `400` too. For books that have sent reminders, a cadence that
+unknown field is `400` too. The save that adopts a cadence for these books
+answers `finished`, `[{ number, clientName }]`, the open invoices it marked
+finished; the field is absent otherwise. While settings.json cannot be read
+and the books have not adopted, the save — and `PUT …/enabled` with `true` —
+is `400`: adoption needs settings.json's `reminder_offsets`. For books that have sent reminders, a cadence that
 differs from the one they last ran under takes effect at the next run: steps
 that fell before that run's day for an open invoice are passed over, never
 sent late. The first save is also when the books adopt a cadence of their own,

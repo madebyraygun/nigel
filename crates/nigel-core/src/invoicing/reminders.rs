@@ -273,14 +273,19 @@ pub fn reminders_enabled(conn: &Connection, invoice_id: i64) -> Result<bool> {
 
 /// Take one invoice out of the cadence, or put it back.
 ///
-/// Settles on the state asked for, so a repeat is a no-op. Rows already
-/// written stay: switching back on resumes from what is still undischarged.
+/// Settles on the state asked for. Rows already written stay.
+///
+/// Turning it on resumes the invoice — clears a finished mark, keeps adoption
+/// from marking it, and passes over steps that fell before `today` — when it
+/// was off, is marked finished, or these books have reminder history and
+/// have not adopted yet, so adoption might mark it. Answers whether it did.
 pub fn set_reminders_enabled(
     conn: &Connection,
     invoice_id: i64,
     enabled: bool,
     today: &str,
-) -> Result<()> {
+) -> Result<bool> {
+    use crate::invoicing::cadence::{adopted, any_reminder_rows, finished_marks, resume_invoice};
     let today = validate_date(today, "today")?;
     let tx = conn.unchecked_transaction()?;
     let was_on = reminders_enabled(&tx, invoice_id)?;
@@ -288,11 +293,15 @@ pub fn set_reminders_enabled(
         "UPDATE invoices SET reminders_enabled = ?1 WHERE id = ?2",
         rusqlite::params![enabled, invoice_id],
     )?;
-    if enabled && !was_on {
-        crate::invoicing::cadence::resume_invoice(&tx, invoice_id, &today)?;
+    let resumes = enabled
+        && (!was_on
+            || finished_marks(&tx)?.contains_key(&invoice_id)
+            || (!adopted(&tx)? && any_reminder_rows(&tx)?));
+    if resumes {
+        resume_invoice(&tx, invoice_id, &today)?;
     }
     tx.commit()?;
-    Ok(())
+    Ok(resumes)
 }
 
 /// What one invoice's undischarged, already-passed offsets come to.
@@ -477,16 +486,18 @@ pub fn reminder_state(
         Some(ReminderStop::NoDueDate)
     } else if !sent_from_nigel(invoice) {
         Some(ReminderStop::NoPaymentLink)
+    } else if policy.standing.is_marked(invoice.id) {
+        Some(ReminderStop::Finished)
+    } else if !enabled {
+        Some(ReminderStop::InvoiceOff)
     } else if invoice
         .due_date
         .as_deref()
         .map(|due| parse_date(due, "due"))
         .transpose()?
-        .is_some_and(|due| policy.is_finished(invoice.id, due, today))
+        .is_some_and(|due| policy.standing.would_mark(invoice.id, due, today))
     {
         Some(ReminderStop::Finished)
-    } else if !enabled {
-        Some(ReminderStop::InvoiceOff)
     } else if !policy.enabled {
         Some(ReminderStop::GlobalOff)
     } else {
@@ -519,7 +530,8 @@ pub fn reminder_state(
     };
 
     Ok(ReminderState {
-        enabled,
+        // A finished invoice reads as off, so turning it on is what restarts it.
+        enabled: enabled && stopped != Some(ReminderStop::Finished),
         global_enabled: policy.enabled,
         history,
         pending,
@@ -624,8 +636,8 @@ pub struct Skipped {
 /// Why a finished invoice is not reminded again: see
 /// [`crate::invoicing::cadence::FINISHED_STAYS_FINISHED`].
 pub const FINISHED: &str =
-    "finished — the former cadence had run its course when these books adopted their own; \
-     turn its reminders back on to restart them";
+    "finished — past the last reminder of the cadence these books used before; turn its \
+     reminders on (`remind on <number>` or its Reminders switch) to keep it chased";
 
 /// Why an invoice with no payment link is never reminded.
 pub const NEVER_SENT_FROM_NIGEL: &str =

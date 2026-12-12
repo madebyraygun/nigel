@@ -167,6 +167,7 @@ describe('settings screen', () => {
     await el.updateComplete;
     expect(el.shadowRoot?.querySelector('wc-settings-index')?.active).toBe('reminders');
 
+    expect(section(el, 'reminders')?.querySelector('a[href="#emails"]')).toBeTruthy();
     const toLetterhead = section(el, 'reminders')?.querySelector(
       'a[href="#letterhead"]',
     ) as HTMLAnchorElement;
