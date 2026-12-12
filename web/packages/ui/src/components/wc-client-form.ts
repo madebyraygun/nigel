@@ -321,6 +321,110 @@ export class WcClientForm extends LitElement {
       .add {
         margin-top: var(--wa-space-xs);
       }
+
+      /*
+       * A phone: each contact stacks on three full-width lines — Name with
+       * its tag and ••• on the right, Title, then Email — and the column
+       * header goes, since there are no columns left to label. The Name line
+       * alone stops 88px short of the row's edge, for the tag and the button.
+       */
+      @container (max-width: 480px) {
+        .row.head {
+          display: none;
+        }
+
+        .row {
+          grid-template-columns: minmax(0, 1fr) 36px 44px;
+          grid-template-areas:
+            'name tag more'
+            'title title title'
+            'email email email'
+            'error error error';
+          column-gap: 4px;
+          row-gap: 2px;
+          padding: 6px 0 8px 8px;
+        }
+
+        .row.head + .row {
+          border-top: 0;
+          border-top-left-radius: 7px;
+          border-top-right-radius: 7px;
+        }
+
+        .cells {
+          display: contents;
+        }
+
+        .cell {
+          height: 34px;
+          padding: 0 8px;
+          font-size: max(var(--wa-font-size-lg), var(--nc-font-size-field-floor));
+        }
+
+        .cell.name {
+          grid-area: name;
+        }
+
+        .cell.title {
+          grid-area: title;
+          width: calc(100% - 8px);
+        }
+
+        .cell.email {
+          grid-area: email;
+          width: calc(100% - 8px);
+        }
+
+        .tag {
+          grid-area: tag;
+        }
+
+        /* The theme owns a button's height, so the 28px pill reaches the
+           44px touch minimum through a taller target. It stops at the top of
+           the Title line and takes the rest from the padding above. */
+        .row wa-button[data-row-actions] {
+          grid-area: more;
+          position: relative;
+          width: 44px;
+        }
+
+        .row wa-button[data-row-actions]::after {
+          content: '';
+          position: absolute;
+          inset: -11px 0 -5px;
+        }
+
+        wa-dropdown::part(menu) {
+          width: 230px;
+        }
+
+        wa-dropdown-item {
+          font-size: 15px;
+          padding: 10px;
+        }
+
+        .row .error {
+          grid-area: error;
+          padding: 2px 8px 0;
+          font-size: var(--wa-font-size-s);
+        }
+
+        .add {
+          position: relative;
+          margin-block: 10px 8px;
+          font-size: 15px;
+        }
+
+        .add::after {
+          content: '';
+          position: absolute;
+          inset: -8px 0;
+        }
+
+        .hint {
+          font-size: var(--wa-font-size-s);
+        }
+      }
     `,
   ];
 
