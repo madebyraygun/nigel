@@ -2,9 +2,10 @@ use clap::{CommandFactory, Parser};
 
 use nigel::cli::{
     self, AccountsCommands, BrowseCommands, CategoriesCommands, Cli, ClientCommands, Commands,
-    DocumentCommands, EmailCommands, ImportsCommands, InvoiceCommands, InvoiceRemindCommands,
-    InvoiceScheduleCommands, InvoiceTemplateCommands, PasswordCommand, ReportCommands,
-    RulesCommands, SyncCommands, UserCommands,
+    DocumentCommands, EmailCommands, ImportsCommands, InvoiceCommands,
+    InvoiceRemindCadenceCommands, InvoiceRemindCommands, InvoiceScheduleCommands,
+    InvoiceTemplateCommands, PasswordCommand, ReportCommands, RulesCommands, SyncCommands,
+    UserCommands,
 };
 use nigel_core::error;
 
@@ -478,11 +479,18 @@ fn dispatch(command: Commands) -> error::Result<()> {
                     today,
                     dry_run,
                     show_email,
-                } => cli::invoice_remind::run(
-                    today.as_deref().unwrap_or(&cli::today()),
-                    dry_run,
-                    show_email,
-                ),
+                    through,
+                } => match through {
+                    Some(through) => cli::invoice_remind::simulate(
+                        today.as_deref().unwrap_or(&cli::today()),
+                        &through,
+                    ),
+                    None => cli::invoice_remind::run(
+                        today.as_deref().unwrap_or(&cli::today()),
+                        dry_run,
+                        show_email,
+                    ),
+                },
                 InvoiceRemindCommands::On { number } => {
                     cli::invoice_remind::set_for_invoice(number, true)
                 }
@@ -495,6 +503,23 @@ fn dispatch(command: Commands) -> error::Result<()> {
                 InvoiceRemindCommands::Disable => {
                     cli::invoice_remind::set_global(false, false, &cli::today())
                 }
+                InvoiceRemindCommands::Cadence { due, command } => match command {
+                    None => cli::invoice_remind::show_cadence(due.as_deref(), &cli::today()),
+                    Some(InvoiceRemindCadenceCommands::Set {
+                        before,
+                        after,
+                        every,
+                        stop_after,
+                    }) => cli::invoice_remind::set_cadence(
+                        nigel_core::invoicing::cadence::Cadence {
+                            before,
+                            after,
+                            every,
+                            stop_after_days: stop_after,
+                        },
+                        &cli::today(),
+                    ),
+                },
             },
             InvoiceCommands::Schedule { command } => match command {
                 InvoiceScheduleCommands::Add {

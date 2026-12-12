@@ -80,6 +80,11 @@ pub const ROUTE_ROLES: &[(Method, &str, Access)] = &[
     (PUT, "/api/settings/app", A),
     (GET, "/api/settings/company", R),
     (PUT, "/api/settings/company", A),
+    (GET, "/api/settings/reminders", R),
+    (PUT, "/api/settings/reminders/cadence", A),
+    (POST, "/api/settings/reminders/preview", A),
+    (GET, "/api/settings/reminders/first-run", R),
+    (PUT, "/api/settings/reminders/enabled", A),
     (POST, "/api/settings/data-dir", A),
     (POST, "/api/settings/password/set", A),
     (POST, "/api/settings/password/change", A),
@@ -340,6 +345,11 @@ PUT    /api/settings/emails/{key}                      admin
 DELETE /api/settings/emails/{key}                      admin
 POST   /api/settings/emails/{key}/preview              admin
 POST   /api/settings/emails/{key}/test                 admin
+GET    /api/settings/reminders                         read-only
+PUT    /api/settings/reminders/cadence                 admin
+POST   /api/settings/reminders/preview                 admin
+GET    /api/settings/reminders/first-run               read-only
+PUT    /api/settings/reminders/enabled                 admin
 POST   /api/settings/data-dir                          admin
 POST   /api/settings/password/set                      admin
 POST   /api/settings/password/change                   admin

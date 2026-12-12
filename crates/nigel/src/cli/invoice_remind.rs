@@ -2,13 +2,17 @@ use rusqlite::Connection;
 
 use nigel_core::db::get_connection;
 use nigel_core::error::{NigelError, Result};
+use nigel_core::invoicing::cadence::{
+    sample_dates, save_cadence, Cadence, CadenceSource, PassOver,
+};
 use nigel_core::invoicing::document::money;
 use nigel_core::invoicing::greeting::{format_email_preview, EmailPreview};
 use nigel_core::invoicing::invoices::get_invoice_by_number;
 use nigel_core::invoicing::reminders::{
     held_back_alert, preview_reminder_emails, preview_reminders, reminder_policy,
-    reminders_switched_on, run_reminders, set_reminders_enabled, switch_reminders, Delivery,
-    Reminded, ReminderPolicy, ReminderRunReport, ReminderSenders, SendState, Skipped,
+    reminder_policy_turning_on, reminders_switched_on, run_reminders, set_reminders_enabled,
+    switch_reminders_off, switch_reminders_on, Delivery, Reminded, ReminderRunReport,
+    ReminderSenders, SendState, Skipped,
 };
 use nigel_core::invoicing::stripe::StripeClient;
 use nigel_core::invoicing::sync::SyncReport;
@@ -27,12 +31,28 @@ pub(crate) fn offset_label(offset: i64) -> String {
     }
 }
 
+/// How many passed-over offsets a line names before it abbreviates.
+const OFFSETS_SHOWN: usize = 5;
+
+/// `-3, +1, +7`; a long list keeps its first and last few:
+/// `-3, +7, +14 … +105, +112 (17 in all)`.
 fn offset_list(offsets: &[i64]) -> String {
-    offsets
-        .iter()
-        .map(|offset| format!("{offset:+}"))
-        .collect::<Vec<_>>()
-        .join(", ")
+    let join = |offsets: &[i64]| {
+        offsets
+            .iter()
+            .map(|offset| format!("{offset:+}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if offsets.len() <= OFFSETS_SHOWN {
+        return join(offsets);
+    }
+    format!(
+        "{} … {} ({} in all)",
+        join(&offsets[..3]),
+        join(&offsets[offsets.len() - 2..]),
+        offsets.len()
+    )
 }
 
 fn open_books() -> Result<Connection> {
@@ -51,7 +71,7 @@ fn open_books() -> Result<Connection> {
 pub fn run(today: &str, dry_run: bool, show_email: bool) -> Result<()> {
     let settings = try_load_settings()?;
     let conn = open_books()?;
-    let policy = reminder_policy(&conn, &settings.reminder_offsets)?;
+    let policy = reminder_policy(&conn, settings.reminder_offsets.as_deref())?;
 
     let report = if dry_run {
         let public_base = invoicing_config_from(&settings).public_base_url;
@@ -130,6 +150,67 @@ pub fn run(today: &str, dry_run: bool, show_email: bool) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// `nigel invoice remind run --dry-run --through`: each day's run from `from`
+/// through `through`, simulated on a copy of the books.
+pub fn simulate(from: &str, through: &str) -> Result<()> {
+    let settings = try_load_settings()?;
+    let conn = open_books()?;
+    let scratch = std::env::temp_dir().join(format!(
+        "nigel-remind-simulation-{}-{}.db",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let days = nigel_core::invoicing::reminders::simulate_reminders(
+        &conn,
+        &scratch,
+        from,
+        through,
+        settings.reminder_offsets.as_deref(),
+    );
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", scratch.display()));
+    }
+    print!("{}", simulation_text(from, through, &days?));
+    Ok(())
+}
+
+/// The days of a simulation, as `simulate` prints them.
+fn simulation_text(from: &str, through: &str, days: &[(String, ReminderRunReport)]) -> String {
+    let mut out = format!(
+        "Runs simulated each day from {from} through {through}, going by the payments recorded \
+         so far. Nothing was sent and the books are unchanged.\n"
+    );
+    let mut count = 0;
+    for (day, report) in days {
+        let lines: Vec<String> = report
+            .reminders
+            .iter()
+            .filter(|r| r.state != SendState::NothingToSend)
+            .map(|r| {
+                let mut shown = r.clone();
+                if shown.state == SendState::Sent {
+                    count += 1;
+                    shown.state = SendState::WouldSend;
+                }
+                line(&shown)
+            })
+            .collect();
+        if !lines.is_empty() {
+            out.push_str(&format!("{day}\n{}\n", lines.join("\n")));
+        }
+    }
+    if let Some((_, first)) = days.first() {
+        if !first.skipped.is_empty() {
+            out.push_str("Not reminded:\n");
+            for skipped in &first.skipped {
+                out.push_str(&format!("{}\n", skipped_line(skipped)));
+            }
+        }
+    }
+    out.push_str(&format!("{count} reminder(s) in {} day(s).\n", days.len()));
+    out
 }
 
 /// What the payment sync before a live run did, as `notice:` lines.
@@ -258,12 +339,19 @@ fn skipped_line(skipped: &Skipped) -> String {
 pub fn set_for_invoice(number: i64, enabled: bool) -> Result<()> {
     let conn = open_books()?;
     let invoice = get_invoice_by_number(&conn, number)?;
-    set_reminders_enabled(&conn, invoice.id, enabled)?;
+    let resumed = set_reminders_enabled(&conn, invoice.id, enabled, &crate::cli::today())?;
     if !enabled {
         println!("Reminders are off for invoice #{number}. It will not be chased.");
         return Ok(());
     }
-    println!("Reminders are on for invoice #{number}.");
+    if resumed {
+        println!(
+            "Reminders are on for invoice #{number}, and it stays chased: it gets the next step \
+             of the cadence on its day; steps that already fell are passed over."
+        );
+    } else {
+        println!("Reminders are on for invoice #{number}.");
+    }
     if !reminders_switched_on(&conn)? {
         println!("Reminders are off for these books, so nothing is sent until `{ENABLE_HINT}`.");
     }
@@ -275,7 +363,7 @@ pub fn set_for_invoice(number: i64, enabled: bool) -> Result<()> {
 pub fn set_global(enabled: bool, yes: bool, today: &str) -> Result<()> {
     let conn = open_books()?;
     if !enabled {
-        switch_reminders(&conn, false)?;
+        switch_reminders_off(&conn)?;
         println!("Reminders are off. `nigel invoice remind run` sends nothing.");
         return Ok(());
     }
@@ -284,19 +372,20 @@ pub fn set_global(enabled: bool, yes: bool, today: &str) -> Result<()> {
         return Ok(());
     }
     let settings = try_load_settings()?;
-    let policy = ReminderPolicy::new(true, &settings.reminder_offsets);
-    if policy.offsets().is_empty() {
+    let legacy = settings.reminder_offsets.as_deref();
+    let policy = reminder_policy_turning_on(&conn, legacy)?;
+    if policy.is_empty() {
         println!(
             "`reminder_offsets` in settings.json is empty, so there is nothing to send. \
-             Reminders stay off."
+             Set a cadence with `nigel invoice remind cadence set`. Reminders stay off."
         );
         return Ok(());
     }
     let preview = preview_reminders(&conn, today, &policy)?;
-    println!(
-        "Cadence: {} days from each invoice's due date.",
-        offset_list(policy.offsets())
-    );
+    println!("Cadence: {}.", policy.cadence().summary());
+    if let Some(note) = source_note(policy.source()) {
+        println!("{note}");
+    }
     println!(
         "The first run would send {} reminder(s), going by the payments recorded so far:",
         due_count(&preview)
@@ -310,8 +399,116 @@ pub fn set_global(enabled: bool, yes: bool, today: &str) -> Result<()> {
         println!("Reminders stay off.");
         return Ok(());
     }
-    switch_reminders(&conn, true)?;
+    switch_reminders_on(&conn, legacy, today)?;
     println!("Reminders are on. `nigel invoice remind run` sends what is due; schedule it daily.");
+    Ok(())
+}
+
+/// What a reader needs told about where the cadence came from, if anything.
+fn source_note(source: CadenceSource) -> Option<&'static str> {
+    match source {
+        CadenceSource::Books => None,
+        CadenceSource::Default => Some("This is the default; no cadence is saved in these books."),
+        CadenceSource::Settings => Some(
+            "This comes from `reminder_offsets` in settings.json, which is deprecated. Save a \
+             cadence in the books with `nigel invoice remind cadence set`, then remove the key.",
+        ),
+    }
+}
+
+/// How many repeating steps a sample schedule shows.
+const SAMPLE_REPEATS: usize = 3;
+
+/// The cadence as text: the summary, where it came from, the switch, and the
+/// dates a sample invoice due on `due` would be reminded on.
+fn cadence_text(cadence: &Cadence, source: CadenceSource, on: bool, due: &str) -> Result<String> {
+    let due_day = chrono::NaiveDate::parse_from_str(due, "%Y-%m-%d")
+        .map_err(|_| NigelError::Invalid(format!("--due must be YYYY-MM-DD, got {due}")))?;
+    let mut text = format!("Cadence: {}.\n", cadence.summary());
+    if let Some(note) = source_note(source) {
+        text.push_str(note);
+        text.push('\n');
+    }
+    text.push_str(if on {
+        "Reminders are on for these books.\n"
+    } else {
+        "Reminders are off for these books. Turn them on with `nigel invoice remind enable`.\n"
+    });
+    let (dates, more) = sample_dates(cadence, due_day, SAMPLE_REPEATS);
+    text.push_str(&format!("\nFor an invoice due {due}:\n"));
+    for date in &dates {
+        text.push_str(&format!(
+            "  {}  {}\n",
+            date.date,
+            offset_label(date.offset_days)
+        ));
+    }
+    if let (true, Some(then)) = (more, cadence.repeat_phrase()) {
+        text.push_str(&format!("  then {then}\n"));
+    }
+    Ok(text)
+}
+
+/// How far from today the sample invoice is due when no date is given.
+const SAMPLE_DUE_IN_DAYS: i64 = 30;
+
+/// `nigel invoice remind cadence`: the cadence these books run under, with
+/// the dates a sample invoice due on `due` — 30 days from `today` by default —
+/// would be reminded on.
+pub fn show_cadence(due: Option<&str>, today: &str) -> Result<()> {
+    let settings = try_load_settings()?;
+    let conn = open_books()?;
+    let policy = reminder_policy(&conn, settings.reminder_offsets.as_deref())?;
+    let due = match due {
+        Some(due) => due.to_string(),
+        None => (chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d")
+            .map_err(|e| NigelError::Other(e.to_string()))?
+            + chrono::Duration::days(SAMPLE_DUE_IN_DAYS))
+        .format("%Y-%m-%d")
+        .to_string(),
+    };
+    print!(
+        "{}",
+        cadence_text(policy.cadence(), policy.source(), policy.enabled, &due)?
+    );
+    Ok(())
+}
+
+/// `nigel invoice remind cadence set`: save a cadence in these books.
+pub fn set_cadence(cadence: Cadence, today: &str) -> Result<()> {
+    let settings = try_load_settings()?;
+    let conn = open_books()?;
+    let legacy = settings.reminder_offsets.as_deref();
+    let before = nigel_core::invoicing::cadence::resolve_cadence(&conn, legacy)
+        .ok()
+        .map(|(cadence, _)| cadence);
+    let saved = save_cadence(&conn, cadence, legacy, today)?;
+    println!("Cadence saved: {}.", saved.cadence.summary());
+    if !saved.finished.is_empty() {
+        println!(
+            "These books now keep a cadence of their own. Marked finished — past the last \
+             reminder of the cadence they used before — and taken out of reminders \
+             (`nigel invoice remind on <number>` keeps one chased):"
+        );
+        for mark in &saved.finished {
+            let invoice = nigel_core::invoicing::invoices::get_invoice(&conn, mark.invoice)?;
+            let client = nigel_core::invoicing::clients::get_client(&conn, invoice.client_id)?;
+            println!("  #{}  {}", invoice.number, client.name);
+        }
+    }
+    let passes_over = reminder_policy(&conn, legacy)?.pass_over() == PassOver::BeforeToday;
+    if before.as_ref() != Some(&saved.cadence) && passes_over {
+        println!(
+            "It takes effect at the next run: steps that fell before it for open invoices are \
+             passed over, not sent late, and a run sends at most one reminder per invoice."
+        );
+    }
+    if legacy.is_some() {
+        println!(
+            "`reminder_offsets` in settings.json is no longer read for these books; you can \
+             remove it."
+        );
+    }
     Ok(())
 }
 
@@ -351,6 +548,55 @@ mod tests {
     }
 
     #[test]
+    fn the_cadence_text_lists_a_sample_schedule_and_how_it_goes_on() {
+        let text = cadence_text(
+            &Cadence::default(),
+            CadenceSource::Default,
+            false,
+            "2027-01-15",
+        )
+        .unwrap();
+        assert_eq!(
+            text,
+            "Cadence: 3 days before, 7 days after, then every week until paid.\n\
+             This is the default; no cadence is saved in these books.\n\
+             Reminders are off for these books. Turn them on with `nigel invoice remind enable`.\n\
+             \n\
+             For an invoice due 2027-01-15:\n\
+             \x20 2027-01-12  3 days before due\n\
+             \x20 2027-01-22  7 days after due\n\
+             \x20 2027-01-29  14 days after due\n\
+             \x20 2027-02-05  21 days after due\n\
+             \x20 2027-02-12  28 days after due\n\
+             \x20 then every week until paid\n"
+        );
+    }
+
+    #[test]
+    fn a_cadence_from_settings_says_it_is_deprecated() {
+        let text = cadence_text(
+            &Cadence::from_offsets(&[-5, 10]),
+            CadenceSource::Settings,
+            true,
+            "2027-01-15",
+        )
+        .unwrap();
+        assert!(
+            text.contains("settings.json, which is deprecated"),
+            "{text}"
+        );
+        assert!(text.contains("Reminders are on"), "{text}");
+        assert!(!text.contains("then every"), "{text}");
+        assert!(cadence_text(
+            &Cadence::default(),
+            CadenceSource::Books,
+            true,
+            "15/01/2027"
+        )
+        .is_err());
+    }
+
+    #[test]
     fn offsets_read_as_distances_from_the_due_date() {
         assert_eq!(offset_label(-3), "3 days before due");
         assert_eq!(offset_label(-1), "1 day before due");
@@ -358,6 +604,8 @@ mod tests {
         assert_eq!(offset_label(1), "1 day after due");
         assert_eq!(offset_label(30), "30 days after due");
         assert_eq!(offset_list(&[-3, 1, 7]), "-3, +1, +7");
+        let weekly: Vec<i64> = std::iter::once(-3).chain((1..=16).map(|w| w * 7)).collect();
+        assert_eq!(offset_list(&weekly), "-3, +7, +14 … +105, +112 (17 in all)");
     }
 
     #[test]

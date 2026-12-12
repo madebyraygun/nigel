@@ -116,8 +116,8 @@ struct InvoiceDetail {
     /// discharged, the ones still to come as of `as_of`, and why none are when
     /// none are.
     reminders: ReminderState,
-    /// Why `reminders.pending` was worked out on the default cadence: the
-    /// settings file could not be read. Absent when it was.
+    /// Why `reminders.pending` may not match settings.json: the file could not
+    /// be read, so its deprecated `reminder_offsets` were not. Absent when it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     reminders_warning: Option<String>,
 }
@@ -173,17 +173,32 @@ fn detail_for(conn: &Connection, invoice: Invoice, today: &str) -> ApiResult<Inv
     // Only what is still to come depends on settings, and pay and send read
     // the detail after their write has committed: a broken settings.json is
     // a warning on the screen, never a failed request that invites a retry.
-    let (offsets, reminders_warning) = match crate::settings::try_load_settings() {
+    let (legacy, settings_warning) = match crate::settings::try_load_settings() {
         Ok(settings) => (settings.reminder_offsets, None),
         Err(e) => (
-            reminders::DEFAULT_OFFSETS.to_vec(),
+            None,
             Some(format!(
-                "Upcoming reminders are shown on the default cadence: {e}"
+                "Upcoming reminders are shown without settings.json, which could not be read: {e}"
             )),
         ),
     };
-    let policy = reminders::reminder_policy(conn, &offsets)?;
-    let reminders = reminders::reminder_state(conn, &invoice, paid, &policy, today)?;
+    let (reminders, cadence_warning) =
+        match reminders::reminder_policy_for_display(conn, legacy.as_deref()).and_then(
+            |(policy, warning)| {
+                reminders::reminder_state(conn, &invoice, paid, &policy, today)
+                    .map(|state| (state, warning))
+            },
+        ) {
+            Ok((state, warning)) => (state, warning.map(|w| format!("Upcoming reminders: {w}"))),
+            Err(e) => (
+                reminders::ReminderState::unknown(),
+                Some(format!("Reminders could not be read: {e}")),
+            ),
+        };
+    let reminders_warning = match (settings_warning, cadence_warning) {
+        (Some(a), Some(b)) => Some(format!("{a} {b}")),
+        (a, b) => a.or(b),
+    };
 
     let invoice = inv::with_effective_status(invoice, paid, today);
 
@@ -630,7 +645,7 @@ async fn set_reminders(
     let today = crate::clock::today();
     let detail = with_conn_api(&state, move |conn| {
         let invoice = find_invoice(conn, number)?;
-        reminders::set_reminders_enabled(conn, invoice.id, request.enabled)?;
+        reminders::set_reminders_enabled(conn, invoice.id, request.enabled, &today)?;
         detail_for(conn, invoice, &today)
     })
     .await?;
@@ -1444,7 +1459,8 @@ mod tests {
 
     fn turn_reminders_on(db_path: &std::path::Path) {
         let conn = crate::db::get_connection(db_path).expect("conn");
-        crate::invoicing::reminders::switch_reminders(&conn, true).expect("switch");
+        crate::invoicing::reminders::switch_reminders_on(&conn, None, "2026-01-01")
+            .expect("switch");
     }
 
     #[tokio::test]
@@ -1497,9 +1513,12 @@ mod tests {
             reminders["pending"],
             json!([
                 {"offsetDays": 14, "dueOn": "2026-04-20"},
-                {"offsetDays": 30, "dueOn": "2026-05-06"},
-            ])
+                {"offsetDays": 21, "dueOn": "2026-04-27"},
+                {"offsetDays": 28, "dueOn": "2026-05-04"},
+            ]),
+            "the default cadence, its repeats shown a few at a time"
         );
+        assert_eq!(reminders["then"], "every week until paid", "{body}");
 
         // The other reasons nothing is pending, read off the seeded invoices.
         for (number, stopped) in [
@@ -2702,6 +2721,28 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{paid}");
         assert_eq!(paid["status"], "paid", "{paid}");
         assert!(paid["remindersWarning"].is_string(), "{paid}");
+    }
+
+    #[tokio::test]
+    async fn a_payment_with_an_unreadable_saved_cadence_succeeds_after_its_write() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let (app, token) = app_for(&db_path);
+        let conn = crate::db::open_connection(&db_path, None).expect("conn");
+        crate::db::set_metadata(&conn, "reminder_cadence", "{not json").expect("break it");
+
+        let (status, paid) = post_json(
+            &app,
+            "/api/invoices/1250/pay",
+            &token,
+            &serde_json::json!({ "date": "2026-03-14" }),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK, "{paid}");
+        assert_eq!(paid["status"], "paid", "{paid}");
+        let warning = paid["remindersWarning"].as_str().expect("a warning");
+        assert!(warning.contains("save one to replace it"), "{warning}");
     }
 
     #[tokio::test]

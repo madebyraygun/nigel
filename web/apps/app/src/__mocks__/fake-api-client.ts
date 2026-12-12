@@ -126,6 +126,10 @@ import type {
   UploadResponse,
   PayResult,
   VoidResult,
+  CadencePreview,
+  ReminderCadence,
+  ReminderFirstRun,
+  ReminderSettings,
 } from "../api/types.js";
 import { DOCUMENT_SEND_STEPS, UPLOAD_NOT_FOUND } from "../api/types.js";
 import { ApiError, appPasswordChangeRequired, appSignInRequired } from "../api/client.js";
@@ -315,6 +319,116 @@ export function conflictError(
     status: 409,
     details: { reason, ...details },
   });
+}
+
+/** A 400 exactly as the server shapes a refused cadence. */
+export function badRequest(message: string): ApiError {
+  return new ApiError({ code: "bad_request", rawCode: "bad_request", message, status: 400 });
+}
+
+/** The default reminder cadence: 3 days before, 7 after, then weekly until paid. */
+export const DEFAULT_CADENCE: ReminderCadence = {
+  before: [3],
+  after: [7],
+  every: 7,
+  stopAfterDays: null,
+};
+
+/** The server's validation, enough of it to drive the screen's refusals. */
+export function cadenceRefusal(cadence: ReminderCadence): string | null {
+  for (const [days, side, least] of [
+    [cadence.before, "before", 1],
+    [cadence.after, "after", 0],
+  ] as const) {
+    for (const [i, day] of days.entries()) {
+      if (!Number.isInteger(day) || day < least || day > 365) {
+        return `Days ${side} the due date must be whole days from ${least} to 365; ${day} is not.`;
+      }
+      if (days.indexOf(day) !== i) {
+        return `${day} days ${side} the due date is listed twice.`;
+      }
+    }
+  }
+  if (cadence.every !== null && (cadence.every < 1 || cadence.every > 365)) {
+    return `Reminders repeat every 1 to 365 days; ${cadence.every} is not.`;
+  }
+  if (cadence.stopAfterDays !== null) {
+    if (cadence.every === null) {
+      return "A stop applies to repeating reminders: set how often they repeat, or repeat until paid.";
+    }
+    const first = Math.max(0, ...cadence.after) + cadence.every;
+    if (cadence.stopAfterDays < first) {
+      return `The first repeat falls ${first} days overdue, so a stop at ${cadence.stopAfterDays} days allows none. Make the stop ${first} days or later.`;
+    }
+  }
+  if (cadence.before.length === 0 && cadence.after.length === 0 && cadence.every === null) {
+    return "A cadence needs at least one reminder: a day before or after the due date, or a repeat.";
+  }
+  return null;
+}
+
+function addDays(iso: string, days: number): string {
+  const date = new Date(`${iso}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function dayList(days: number[]): string {
+  const unit = days.length === 1 && days[0] === 1 ? "day" : "days";
+  const words = days.map(String);
+  const joined =
+    words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
+  return `${joined} ${unit}`;
+}
+
+function interval(every: number): string {
+  if (every === 1) return "every day";
+  if (every === 7) return "every week";
+  if (every % 7 === 0) return `every ${every / 7} weeks`;
+  return `every ${every} days`;
+}
+
+/** The server's summary and sample, for the cadences the tests use. */
+export function cadencePreview(cadence: ReminderCadence, due: string): CadencePreview {
+  const parts: string[] = [];
+  if (cadence.before.length > 0) {
+    parts.push(`${dayList([...cadence.before].sort((a, b) => b - a))} before`);
+  }
+  if (cadence.after.length > 0) {
+    parts.push(`${dayList([...cadence.after].sort((a, b) => a - b))} after`);
+  }
+  const until =
+    cadence.stopAfterDays === null ? "until paid" : `until ${cadence.stopAfterDays} days overdue`;
+  let summary: string;
+  if (cadence.every !== null) {
+    const from = cadence.after.length === 0 ? " after the due date" : "";
+    parts.push(`then ${interval(cadence.every)}${from} ${until}`);
+    summary = parts.join(", ");
+  } else {
+    summary =
+      parts.length < 2
+        ? `${parts.join("")}, and no more after that`
+        : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}, and no more after that`;
+  }
+  const offsets = [...cadence.before.map((d) => -d), ...cadence.after].sort((a, b) => a - b);
+  let more = false;
+  if (cadence.every !== null) {
+    let next = Math.max(0, ...cadence.after) + cadence.every;
+    const inRange = (o: number) => cadence.stopAfterDays === null || o <= cadence.stopAfterDays;
+    for (let taken = 0; taken < 3 && inRange(next); taken += 1) {
+      offsets.push(next);
+      next += cadence.every;
+    }
+    more = inRange(next);
+  }
+  return {
+    summary,
+    sample: {
+      due,
+      dates: offsets.map((offsetDays) => ({ offsetDays, date: addDays(due, offsetDays) })),
+      then: more && cadence.every !== null ? `${interval(cadence.every)} ${until}` : null,
+    },
+  };
 }
 
 /** A 404 exactly as the server shapes one, for the missing-row paths. */
@@ -1081,6 +1195,86 @@ export class FakeApiClient implements ApiClient {
     reminderEmailGreeting: "",
     emailSignOff: "",
   } satisfies Company;
+  /** The books' reminder switch and cadence. */
+  remindersEnabled = false;
+  reminderCadence: ReminderCadence | null = null;
+  /** What `getReminderFirstRun` answers. */
+  reminderFirstRun: ReminderFirstRun = {
+    enabled: false,
+    summary: "",
+    reminders: [
+      {
+        number: 1251,
+        clientName: "Acme Co",
+        dueDate: "2026-04-06",
+        balance: 1200,
+        currency: "USD",
+        offsetDays: 28,
+      },
+    ],
+    skipped: [],
+    finished: [],
+  };
+  /** The sample's due date when none is asked for. */
+  reminderSampleDue = "2027-01-15";
+  /** Thrown by every reminders call when set. */
+  remindersError: Error | null = null;
+
+  private reminderSettings(due?: string): ReminderSettings {
+    const cadence = this.reminderCadence ?? DEFAULT_CADENCE;
+    return {
+      enabled: this.remindersEnabled,
+      cadence,
+      source: this.reminderCadence ? "books" : "default",
+      defaultCadence: DEFAULT_CADENCE,
+      ...cadencePreview(cadence, due ?? this.reminderSampleDue),
+    };
+  }
+
+  async getReminderSettings(due?: string): Promise<ReminderSettings> {
+    this.calls.push(`getReminderSettings${due ? `:${due}` : ""}`);
+    if (this.remindersError) throw this.remindersError;
+    return this.reminderSettings(due);
+  }
+
+  async setReminderCadence(cadence: ReminderCadence): Promise<ReminderSettings> {
+    this.calls.push(`setReminderCadence:${JSON.stringify(cadence)}`);
+    if (this.remindersError) throw this.remindersError;
+    const refusal = cadenceRefusal(cadence);
+    if (refusal) throw badRequest(refusal);
+    this.reminderCadence = {
+      ...cadence,
+      before: [...cadence.before].sort((a, b) => a - b),
+      after: [...cadence.after].sort((a, b) => a - b),
+    };
+    return this.reminderSettings();
+  }
+
+  async previewReminderCadence(cadence: ReminderCadence, due?: string): Promise<CadencePreview> {
+    this.calls.push(`previewReminderCadence:${JSON.stringify(cadence)}`);
+    if (this.remindersError) throw this.remindersError;
+    const refusal = cadenceRefusal(cadence);
+    if (refusal) throw badRequest(refusal);
+    return cadencePreview(cadence, due ?? this.reminderSampleDue);
+  }
+
+  async getReminderFirstRun(): Promise<ReminderFirstRun> {
+    this.calls.push("getReminderFirstRun");
+    if (this.remindersError) throw this.remindersError;
+    return {
+      ...this.reminderFirstRun,
+      enabled: this.remindersEnabled,
+      summary: this.reminderSettings().summary,
+    };
+  }
+
+  async setRemindersEnabled(enabled: boolean): Promise<ReminderSettings> {
+    this.calls.push(`setRemindersEnabled:${enabled}`);
+    if (this.remindersError) throw this.remindersError;
+    this.remindersEnabled = enabled;
+    return this.reminderSettings();
+  }
+
   /** Only `setCompany` throws this, so a save failure can be told from a load one. */
   companyError: Error | null = null;
   /** Only `getCompany` throws this, which is the other half of that pair. */
@@ -1759,6 +1953,7 @@ export class FakeApiClient implements ApiClient {
         globalEnabled: false,
         history: [],
         pending: [],
+        then: null,
         stopped: "draft",
       },
     };
@@ -1904,7 +2099,7 @@ export class FakeApiClient implements ApiClient {
             enabled: true,
             stopped: reminders.stopped === "invoice_off" ? null : reminders.stopped,
           }
-        : { ...reminders, enabled: false, pending: [], stopped: "invoice_off" },
+        : { ...reminders, enabled: false, pending: [], then: null, stopped: "invoice_off" },
     };
     this.invoiceDetails[number] = updated;
     return updated;

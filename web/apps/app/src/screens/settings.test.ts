@@ -92,13 +92,23 @@ describe('settings screen', () => {
     expect(index?.groups.flatMap((g) => g.items.map((i) => i.id))).toEqual([
       'letterhead',
       'emails',
+      'reminders',
       'security',
       'bank-sync',
       'location',
       'appearance',
       'updates',
     ]);
-    for (const id of ['letterhead', 'emails', 'security', 'bank-sync', 'location', 'appearance', 'updates']) {
+    for (const id of [
+      'letterhead',
+      'emails',
+      'reminders',
+      'security',
+      'bank-sync',
+      'location',
+      'appearance',
+      'updates',
+    ]) {
       expect(section(el, id), id).toBeTruthy();
     }
     expect(index?.active).toBe('letterhead');
@@ -145,6 +155,55 @@ describe('settings screen', () => {
     await el.updateComplete;
     expect(scroll).toHaveBeenCalled();
     expect(el.shadowRoot?.querySelector('wc-settings-index')?.active).toBe('emails');
+  });
+
+  it('links Reminders and Letterhead to each other', async () => {
+    const { el } = await mount();
+    const toReminders = el.shadowRoot?.querySelector(
+      '[data-reminders-link] a',
+    ) as HTMLAnchorElement;
+    expect(toReminders.getAttribute('href')).toBe('#reminders');
+    toReminders.click();
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('wc-settings-index')?.active).toBe('reminders');
+
+    expect(section(el, 'reminders')?.querySelector('a[href="#emails"]')).toBeTruthy();
+    const toLetterhead = section(el, 'reminders')?.querySelector(
+      'a[href="#letterhead"]',
+    ) as HTMLAnchorElement;
+    toLetterhead.click();
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('wc-settings-index')?.active).toBe('letterhead');
+  });
+
+  it('shows reminders read-only to anyone but an admin', async () => {
+    const { el } = await mount();
+    const reminders = () =>
+      el.shadowRoot?.querySelector('nigel-settings-reminders') as HTMLElement & {
+        readonly: boolean;
+      };
+    expect(reminders().readonly).toBe(false);
+    getAppStore().session.principal.set({ mode: 'shared', role: 'read_only', user: null });
+    await el.updateComplete;
+    expect(reminders().readonly).toBe(true);
+    getAppStore().session.principal.set({ mode: 'shared', role: 'admin', user: null });
+    await el.updateComplete;
+    expect(reminders().readonly).toBe(false);
+  });
+
+  it('counts an unsaved cadence as unsaved changes', async () => {
+    const { el } = await mount();
+    const reminders = el.shadowRoot?.querySelector('nigel-settings-reminders') as HTMLElement;
+    const report = (dirty: boolean) =>
+      reminders.dispatchEvent(
+        new CustomEvent('nc-reminders-dirty', { detail: { dirty }, bubbles: true, composed: true }),
+      );
+    report(true);
+    await el.updateComplete;
+    expect(unsavedChanges()?.heading).toBe('Discard the unsaved cadence?');
+    report(false);
+    await el.updateComplete;
+    expect(unsavedChanges()).toBeNull();
   });
 
   it('scrolls to a section picked from the index and marks it', async () => {

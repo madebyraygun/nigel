@@ -25,6 +25,10 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::error::{NigelError, Result};
+use crate::invoicing::cadence::{
+    finished_marks, former_cadence, resolve_cadence, resolve_cadence_for_display, Adopting,
+    Cadence, CadenceSource, PassOver, Standing,
+};
 use crate::invoicing::client_emails::{reminder_email, Composed, ReminderEmail};
 use crate::invoicing::clients::get_client;
 use crate::invoicing::document::MoneySummary;
@@ -39,10 +43,6 @@ use crate::invoicing::send::{require_recipients, Recipients};
 use crate::invoicing::sync::{sync_all_report, SyncReport};
 use crate::models::{Client, Invoice};
 
-/// The cadence a fresh installation adopts once reminders are switched on:
-/// days relative to the due date, negative before it.
-pub const DEFAULT_OFFSETS: [i64; 5] = [-3, 1, 7, 14, 30];
-
 /// The metadata key that holds the global switch.
 const GLOBAL_SWITCH: &str = "reminders_enabled";
 
@@ -52,38 +52,136 @@ pub fn reminders_switched_on(conn: &Connection) -> Result<bool> {
     Ok(crate::db::read_metadata(conn, GLOBAL_SWITCH)?.as_deref() == Some("1"))
 }
 
-/// Turn reminders on or off for these books.
-pub fn switch_reminders(conn: &Connection, on: bool) -> Result<()> {
-    crate::db::set_metadata(conn, GLOBAL_SWITCH, if on { "1" } else { "0" })
+/// Turn reminders off for these books.
+pub fn switch_reminders_off(conn: &Connection) -> Result<()> {
+    crate::db::set_metadata(conn, GLOBAL_SWITCH, "0")
 }
 
-/// The policy these books run under: their own switch, and the cadence the
-/// front end resolved from settings.
-pub fn reminder_policy(conn: &Connection, offsets: &[i64]) -> Result<ReminderPolicy> {
-    Ok(ReminderPolicy::new(reminders_switched_on(conn)?, offsets))
+/// Turn reminders on for these books on `today`. Books that have sent
+/// reminders before pass over what fell while they were off, so turning them
+/// back on never sends a step late. Already on, nothing changes.
+pub fn switch_reminders_on(conn: &Connection, legacy: Option<&[i64]>, today: &str) -> Result<()> {
+    if reminders_switched_on(conn)? {
+        return Ok(());
+    }
+    let today = validate_date(today, "today")?;
+    let policy = reminder_policy_turning_on(conn, legacy)?;
+    let tx = conn.unchecked_transaction()?;
+    policy.standing.record(&tx, &policy.cadence, &today)?;
+    crate::db::set_metadata(&tx, GLOBAL_SWITCH, "1")?;
+    tx.commit()?;
+    Ok(())
 }
 
-/// The global switch and the cadence a run is handed.
+/// The policy these books run under: their own switch, their own cadence —
+/// or `legacy`, settings.json's deprecated `reminder_offsets`, until one is
+/// saved — and how they stand with it: what a cadence change passes over and
+/// which invoices are finished.
 ///
-/// Injected rather than read: nothing under `invoicing/` reads settings.
+/// `legacy` is handed in because nothing under `invoicing/` reads settings.
+pub fn reminder_policy(conn: &Connection, legacy: Option<&[i64]>) -> Result<ReminderPolicy> {
+    let (cadence, source) = resolve_cadence(conn, legacy)?;
+    policy_on(conn, cadence, source, legacy, Adopting::Running)
+}
+
+/// [`reminder_policy`] as it would stand the moment reminders are turned on:
+/// what the first run would send.
+pub fn reminder_policy_turning_on(
+    conn: &Connection,
+    legacy: Option<&[i64]>,
+) -> Result<ReminderPolicy> {
+    let (cadence, source) = resolve_cadence(conn, legacy)?;
+    let adopting = if reminders_switched_on(conn)? {
+        Adopting::Running
+    } else {
+        Adopting::TurningOn
+    };
+    let mut policy = policy_on(conn, cadence, source, legacy, adopting)?;
+    policy.enabled = true;
+    Ok(policy)
+}
+
+/// [`reminder_policy`] for a screen: a saved cadence this version cannot read
+/// is shown as the one that would apply without it, with a sentence saying
+/// so, rather than failing a request whose write has already committed.
+pub fn reminder_policy_for_display(
+    conn: &Connection,
+    legacy: Option<&[i64]>,
+) -> Result<(ReminderPolicy, Option<String>)> {
+    let (cadence, source, warning) = resolve_cadence_for_display(conn, legacy)?;
+    let policy = policy_on(conn, cadence, source, legacy, Adopting::Running)?;
+    Ok((policy, warning))
+}
+
+fn policy_on(
+    conn: &Connection,
+    cadence: Cadence,
+    source: CadenceSource,
+    legacy: Option<&[i64]>,
+    adopting: Adopting,
+) -> Result<ReminderPolicy> {
+    Ok(ReminderPolicy {
+        enabled: reminders_switched_on(conn)?,
+        standing: Standing::of(conn, &cadence, &former_cadence(legacy), adopting)?,
+        cadence,
+        source,
+    })
+}
+
+/// The global switch, the cadence and how the books stand with it: what a
+/// run is handed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReminderPolicy {
     pub enabled: bool,
-    offsets: Vec<i64>,
+    cadence: Cadence,
+    source: CadenceSource,
+    standing: Standing,
 }
 
 impl ReminderPolicy {
-    /// `offsets` in any order, with repeats; the policy holds them ascending
-    /// and distinct.
-    pub fn new(enabled: bool, offsets: &[i64]) -> Self {
-        let mut offsets = offsets.to_vec();
-        offsets.sort_unstable();
-        offsets.dedup();
-        Self { enabled, offsets }
+    /// A policy on `cadence` that passes nothing over and finishes nothing.
+    pub fn with_cadence(enabled: bool, cadence: Cadence) -> Self {
+        Self {
+            enabled,
+            cadence,
+            source: CadenceSource::Books,
+            standing: Standing::fresh(),
+        }
     }
 
-    pub fn offsets(&self) -> &[i64] {
-        &self.offsets
+    /// A policy on a list of offsets, as settings.json held them.
+    pub fn new(enabled: bool, offsets: &[i64]) -> Self {
+        Self::with_cadence(enabled, Cadence::from_offsets(offsets))
+    }
+
+    /// The same policy, passing over what `pass_over` says.
+    pub fn passing_over(mut self, pass_over: PassOver) -> Self {
+        self.standing.pass_over = pass_over;
+        self
+    }
+
+    /// What a run under this policy passes over.
+    pub fn pass_over(&self) -> PassOver {
+        self.standing.pass_over
+    }
+
+    /// Whether `invoice_id`, due on `due`, is finished on `today`: see
+    /// [`crate::invoicing::cadence::FINISHED_STAYS_FINISHED`].
+    pub fn is_finished(&self, invoice_id: i64, due: NaiveDate, today: NaiveDate) -> bool {
+        self.standing.is_finished(invoice_id, due, today)
+    }
+
+    pub fn cadence(&self) -> &Cadence {
+        &self.cadence
+    }
+
+    pub fn source(&self) -> CadenceSource {
+        self.source
+    }
+
+    /// Whether the cadence sends anything at all.
+    pub fn is_empty(&self) -> bool {
+        self.cadence.before.is_empty() && self.cadence.after.is_empty() && !self.cadence.repeats()
     }
 }
 
@@ -175,19 +273,35 @@ pub fn reminders_enabled(conn: &Connection, invoice_id: i64) -> Result<bool> {
 
 /// Take one invoice out of the cadence, or put it back.
 ///
-/// Settles on the state asked for, so a repeat is a no-op. Rows already
-/// written stay: switching back on resumes from what is still undischarged.
-pub fn set_reminders_enabled(conn: &Connection, invoice_id: i64, enabled: bool) -> Result<()> {
-    let changed = conn.execute(
+/// Settles on the state asked for. Rows already written stay.
+///
+/// Turning it on resumes the invoice — clears a finished mark, keeps adoption
+/// from marking it, and passes over steps that fell before `today` — when it
+/// was off, is marked finished, or these books have reminder history and
+/// have not adopted yet, so adoption might mark it. Answers whether it did.
+pub fn set_reminders_enabled(
+    conn: &Connection,
+    invoice_id: i64,
+    enabled: bool,
+    today: &str,
+) -> Result<bool> {
+    use crate::invoicing::cadence::{adopted, any_reminder_rows, finished_marks, resume_invoice};
+    let today = validate_date(today, "today")?;
+    let tx = conn.unchecked_transaction()?;
+    let was_on = reminders_enabled(&tx, invoice_id)?;
+    tx.execute(
         "UPDATE invoices SET reminders_enabled = ?1 WHERE id = ?2",
         rusqlite::params![enabled, invoice_id],
     )?;
-    if changed == 0 {
-        return Err(NigelError::NotFound(format!(
-            "Invoice not found: id {invoice_id}"
-        )));
+    let resumes = enabled
+        && (!was_on
+            || finished_marks(&tx)?.contains_key(&invoice_id)
+            || (!adopted(&tx)? && any_reminder_rows(&tx)?));
+    if resumes {
+        resume_invoice(&tx, invoice_id, &today)?;
     }
-    Ok(())
+    tx.commit()?;
+    Ok(resumes)
 }
 
 /// What one invoice's undischarged, already-passed offsets come to.
@@ -219,18 +333,21 @@ fn latest_sent(rows: &[ReminderRow]) -> Option<i64> {
         .max()
 }
 
-/// Whether an offset may still be emailed: after the latest one that was, and
-/// after the day the invoice was sent. An invoice sent late, or backdated,
-/// does not chase the client the next morning for days that passed before
-/// they had it.
+/// Whether an offset may still be emailed: after the latest one that was,
+/// after the day the invoice was sent, and on or after `first_day`, the day
+/// the cadence in effect was adopted. An invoice sent late, or backdated, does
+/// not chase the client the next morning for days that passed before they had
+/// it, and a cadence change never sends a step that fell before the change.
 fn sendable(
     due: NaiveDate,
     published: Option<NaiveDate>,
+    first_day: Option<NaiveDate>,
     latest_sent: Option<i64>,
     offset: i64,
 ) -> bool {
     latest_sent.is_none_or(|sent| offset > sent)
         && published.is_none_or(|published| offset_date(due, offset) > published)
+        && first_day.is_none_or(|first| offset_date(due, offset) >= first)
 }
 
 /// Decide one invoice.
@@ -240,25 +357,32 @@ fn sendable(
 /// message rather than three in a minute. Nothing earlier than the latest
 /// offset already sent is ever sent, so an offset added to the cadence behind
 /// an escalation cannot fire a gentle nudge after it, and nothing falling on or
-/// before the day the invoice was sent is.
+/// before the day the invoice was sent is, nor anything that fell before the
+/// cadence in effect was adopted: a cadence change passes those over. A
+/// finished invoice has nothing planned.
 fn plan(
+    invoice_id: i64,
     due: NaiveDate,
     published: Option<NaiveDate>,
     today: NaiveDate,
-    offsets: &[i64],
+    policy: &ReminderPolicy,
     rows: &[ReminderRow],
 ) -> Plan {
+    if policy.is_finished(invoice_id, due, today) {
+        return Plan::default();
+    }
     let latest_sent = latest_sent(rows);
-    let passed: Vec<i64> = offsets
-        .iter()
-        .copied()
-        .filter(|offset| offset_date(due, *offset) <= today)
+    let first_day = policy.standing.first_day(invoice_id, today);
+    let passed: Vec<i64> = policy
+        .cadence
+        .offsets_through((today - due).num_days())
+        .into_iter()
         .filter(|offset| rows.iter().all(|row| row.offset_days != *offset))
         .collect();
     let send = passed
         .iter()
         .copied()
-        .filter(|offset| sendable(due, published, latest_sent, *offset))
+        .filter(|offset| sendable(due, published, first_day, latest_sent, *offset))
         .max();
     let supersede = passed
         .into_iter()
@@ -292,6 +416,9 @@ pub enum ReminderStop {
     InvoiceOff,
     /// The global switch.
     GlobalOff,
+    /// It had every step of a cadence that did not repeat before the one in
+    /// effect took over, and is not restarted.
+    Finished,
 }
 
 /// One invoice's reminders as a screen shows them: what was decided, what is
@@ -304,10 +431,32 @@ pub struct ReminderState {
     /// The global switch.
     pub global_enabled: bool,
     pub history: Vec<ReminderRow>,
-    /// Empty whenever `stopped` is set.
+    /// Empty whenever `stopped` is set. A repeating cadence lists its next
+    /// few steps, not every one.
     pub pending: Vec<PendingReminder>,
+    /// How the cadence goes on past the last of `pending` — `every week until
+    /// paid` — or `None` when `pending` is all there is.
+    pub then: Option<String>,
     pub stopped: Option<ReminderStop>,
 }
+
+impl ReminderState {
+    /// What a screen shows when the state could not be read: nothing to come,
+    /// and no claim about either switch it has not read.
+    pub fn unknown() -> Self {
+        Self {
+            enabled: true,
+            global_enabled: true,
+            history: Vec::new(),
+            pending: Vec::new(),
+            then: None,
+            stopped: None,
+        }
+    }
+}
+
+/// How many repeating steps an invoice's pending list shows.
+pub const PENDING_REPEATS: usize = 3;
 
 /// Read one invoice's reminder state on `today`.
 ///
@@ -337,41 +486,56 @@ pub fn reminder_state(
         Some(ReminderStop::NoDueDate)
     } else if !sent_from_nigel(invoice) {
         Some(ReminderStop::NoPaymentLink)
+    } else if policy.standing.is_marked(invoice.id) {
+        Some(ReminderStop::Finished)
     } else if !enabled {
         Some(ReminderStop::InvoiceOff)
+    } else if invoice
+        .due_date
+        .as_deref()
+        .map(|due| parse_date(due, "due"))
+        .transpose()?
+        .is_some_and(|due| policy.standing.would_mark(invoice.id, due, today))
+    {
+        Some(ReminderStop::Finished)
     } else if !policy.enabled {
         Some(ReminderStop::GlobalOff)
     } else {
         None
     };
 
-    let pending = match (stopped, invoice.due_date.as_deref()) {
+    let (pending, more) = match (stopped, invoice.due_date.as_deref()) {
         (None, Some(due)) => {
             let due = parse_date(due, "due")?;
             let published = published_day(invoice);
-            let next = plan(due, published, today, policy.offsets(), &history).send;
+            let next = plan(invoice.id, due, published, today, policy, &history).send;
             let latest_sent = latest_sent(&history);
-            policy
-                .offsets()
-                .iter()
-                .copied()
+            let first_day = policy.standing.first_day(invoice.id, today);
+            let (upcoming, more) = policy
+                .cadence
+                .upcoming((today - due).num_days(), PENDING_REPEATS);
+            let pending = next
+                .into_iter()
+                .chain(upcoming)
                 .filter(|offset| history.iter().all(|row| row.offset_days != *offset))
-                .filter(|offset| sendable(due, published, latest_sent, *offset))
-                .filter(|offset| offset_date(due, *offset) > today || Some(*offset) == next)
+                .filter(|offset| sendable(due, published, first_day, latest_sent, *offset))
                 .map(|offset| PendingReminder {
                     offset_days: offset,
                     due_on: offset_date(due, offset).format("%Y-%m-%d").to_string(),
                 })
-                .collect()
+                .collect();
+            (pending, more)
         }
-        _ => Vec::new(),
+        _ => (Vec::new(), false),
     };
 
     Ok(ReminderState {
-        enabled,
+        // A finished invoice reads as off, so turning it on is what restarts it.
+        enabled: enabled && stopped != Some(ReminderStop::Finished),
         global_enabled: policy.enabled,
         history,
         pending,
+        then: more.then(|| policy.cadence.repeat_phrase()).flatten(),
         stopped,
     })
 }
@@ -468,6 +632,12 @@ pub struct Skipped {
     pub client_name: String,
     pub reason: &'static str,
 }
+
+/// Why a finished invoice is not reminded again: see
+/// [`crate::invoicing::cadence::FINISHED_STAYS_FINISHED`].
+pub const FINISHED: &str =
+    "finished — past the last reminder of the cadence these books used before; turn its \
+     reminders on (`remind on <number>` or its Reminders switch) to keep it chased";
 
 /// Why an invoice with no payment link is never reminded.
 pub const NEVER_SENT_FROM_NIGEL: &str =
@@ -569,6 +739,100 @@ pub fn preview_reminder_emails(
     )
 }
 
+/// What a run each day from `from` through `through` would send, going by the
+/// payments already recorded. The days are run, in order, on `scratch`: a copy
+/// of the books made here, so each day sees what the days before it would
+/// have sent. Nothing is emailed, Stripe is not asked, and the books are not
+/// touched. Books with reminders off are run as if turned on on `from`.
+pub fn simulate_reminders(
+    conn: &Connection,
+    scratch: &std::path::Path,
+    from: &str,
+    through: &str,
+    legacy: Option<&[i64]>,
+) -> Result<Vec<(String, ReminderRunReport)>> {
+    let from = parse_date(&validate_date(from, "from")?, "from")?;
+    let through = parse_date(&validate_date(through, "through")?, "through")?;
+    if through < from {
+        return Err(NigelError::Invalid(format!(
+            "--through {through} is before the first day, {from}."
+        )));
+    }
+    let mut copy = crate::db::get_connection(scratch)?;
+    {
+        let backup = rusqlite::backup::Backup::new(conn, &mut copy)?;
+        backup.run_to_completion(256, std::time::Duration::ZERO, None)?;
+    }
+    let from_text = from.format("%Y-%m-%d").to_string();
+    let marked_before = finished_marks(&copy)?;
+    switch_reminders_on(&copy, legacy, &from_text)?;
+    let mut marked_on_turning_on = Vec::new();
+    for invoice_id in finished_marks(&copy)?.into_keys() {
+        if !marked_before.contains_key(&invoice_id) {
+            let invoice = get_invoice(&copy, invoice_id)?;
+            marked_on_turning_on.push(Skipped {
+                invoice_id,
+                number: invoice.number,
+                client_name: get_client(&copy, invoice.client_id)?.name,
+                reason: FINISHED,
+            });
+        }
+    }
+
+    let mut days = Vec::new();
+    let mut day = from;
+    while day <= through {
+        let today = day.format("%Y-%m-%d").to_string();
+        let policy = reminder_policy(&copy, legacy)?;
+        let report = run_reminders(
+            &copy,
+            &today,
+            &policy,
+            Delivery::Send(&ReminderSenders {
+                mailer: &Unsent,
+                public_base: "https://simulated.invalid",
+                gateway: &NoNewPayments,
+            }),
+        )?;
+        days.push((today, report));
+        day += Duration::days(1);
+    }
+    if let Some((_, first)) = days.first_mut() {
+        first.skipped.splice(0..0, marked_on_turning_on);
+    }
+    Ok(days)
+}
+
+/// The mailer a simulation sends through: nothing leaves the machine.
+struct Unsent;
+impl Mailer for Unsent {
+    fn send(&self, _mail: &OutgoingMail<'_>) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// The gateway a simulation syncs against: no payment beyond those recorded.
+struct NoNewPayments;
+impl PaymentGateway for NoNewPayments {
+    fn create_payment_link(
+        &self,
+        _invoice: &Invoice,
+        _client: &Client,
+    ) -> Result<crate::invoicing::gateway::PaymentLink> {
+        Err(NigelError::Invalid(
+            "a simulation creates no payment link".into(),
+        ))
+    }
+    fn paid_sessions(&self, _link: &str) -> Result<Vec<crate::invoicing::gateway::PaidSession>> {
+        Ok(Vec::new())
+    }
+    fn deactivate_payment_link(&self, _id: &str) -> Result<()> {
+        Err(NigelError::Invalid(
+            "a simulation deactivates nothing".into(),
+        ))
+    }
+}
+
 /// Discharge every reminder offset now due.
 ///
 /// An invoice is in scope when money is owed on it (stored status `sent`,
@@ -620,6 +884,21 @@ pub fn run_reminders<M: Mailer, G: PaymentGateway>(
     let company = crate::invoicing::wiring::company_name(conn);
     let unsynced: HashMap<i64, String> = match senders {
         Some(senders) => {
+            // Fixed before anything is sent, so later runs pass over what this
+            // one passes over.
+            let marked_before = finished_marks(conn)?;
+            policy.standing.record(conn, &policy.cadence, &today_text)?;
+            for invoice_id in finished_marks(conn)?.into_keys() {
+                if !marked_before.contains_key(&invoice_id) {
+                    let invoice = get_invoice(conn, invoice_id)?;
+                    report.skipped.push(Skipped {
+                        invoice_id,
+                        number: invoice.number,
+                        client_name: get_client(conn, invoice.client_id)?.name,
+                        reason: FINISHED,
+                    });
+                }
+            }
             let sync = sync_all_report(conn, &today_text, senders.gateway).map_err(|e| {
                 NigelError::Other(format!(
                     "the payment sync failed, so no reminder was sent: {e}"
@@ -659,9 +938,18 @@ pub fn run_reminders<M: Mailer, G: PaymentGateway>(
             continue;
         }
         let due = parse_date(&due_text, "due")?;
+        if policy.is_finished(invoice_id, due, today) {
+            report.skipped.push(Skipped {
+                invoice_id,
+                number: invoice.number,
+                client_name: get_client(conn, invoice.client_id)?.name,
+                reason: FINISHED,
+            });
+            continue;
+        }
         let published = published_day(&invoice);
         let rows = reminder_rows(conn, invoice_id)?;
-        let plan = plan(due, published, today, policy.offsets(), &rows);
+        let plan = plan(invoice_id, due, published, today, policy, &rows);
         if plan.is_empty() {
             continue;
         }
@@ -879,7 +1167,7 @@ fn plan_for(
     if balance <= 0.0 || invoice.voided_at.is_some() || !reminders_enabled(conn, invoice_id)? {
         return Ok(None);
     }
-    Ok(Some(plan(due, published, today, policy.offsets(), rows)))
+    Ok(Some(plan(invoice_id, due, published, today, policy, rows)))
 }
 
 /// Claim `offset` under a write lock taken before the rows are read, so a
@@ -1090,6 +1378,9 @@ mod tests {
         }
     }
 
+    /// A cadence that does not repeat: `-3, +1, +7, +14, +30`.
+    const DEFAULT_OFFSETS: [i64; 5] = crate::invoicing::cadence::FORMER_DEFAULT_OFFSETS;
+
     fn on(offsets: &[i64]) -> ReminderPolicy {
         ReminderPolicy::new(true, offsets)
     }
@@ -1223,10 +1514,11 @@ mod tests {
         let published = published_day(&get_invoice(&conn, id).unwrap());
         let policy = default_policy();
         let stale = plan(
+            id,
             due,
             published,
             today,
-            policy.offsets(),
+            &policy,
             &reminder_rows(&conn, id).unwrap(),
         );
         assert_eq!(stale.send, Some(1));
@@ -1489,21 +1781,28 @@ mod tests {
         let (_b, other) = test_conn();
         assert!(!reminders_switched_on(&opted_in).unwrap(), "off by default");
 
-        switch_reminders(&opted_in, true).unwrap();
+        switch_reminders_on(&opted_in, None, "2026-08-01").unwrap();
 
         assert!(
-            reminder_policy(&opted_in, &DEFAULT_OFFSETS)
+            reminder_policy(&opted_in, Some(&DEFAULT_OFFSETS))
                 .unwrap()
                 .enabled
         );
-        assert!(!reminder_policy(&other, &DEFAULT_OFFSETS).unwrap().enabled);
-        switch_reminders(&opted_in, false).unwrap();
+        assert!(
+            !reminder_policy(&other, Some(&DEFAULT_OFFSETS))
+                .unwrap()
+                .enabled
+        );
+        switch_reminders_off(&opted_in).unwrap();
         assert!(!reminders_switched_on(&opted_in).unwrap());
     }
 
     #[test]
     fn a_policy_holds_its_offsets_ascending_and_distinct() {
-        assert_eq!(on(&[7, -3, 7, 1]).offsets(), &[-3, 1, 7]);
+        assert_eq!(
+            on(&[7, -3, 7, 1]).cadence().offsets_through(100),
+            vec![-3, 1, 7]
+        );
     }
 
     #[test]
@@ -1896,19 +2195,19 @@ mod tests {
     }
 
     #[test]
-    fn the_per_invoice_switch_stops_it_and_resumes_from_what_is_undischarged() {
+    fn the_per_invoice_switch_stops_it_and_resumes_from_the_day_it_is_turned_back_on() {
         let (_d, conn) = test_conn();
         let id = seed(&conn);
         let mail = FakeMail::default();
         assert!(reminders_enabled(&conn, id).unwrap(), "on by default");
 
-        set_reminders_enabled(&conn, id, false).unwrap();
+        set_reminders_enabled(&conn, id, false, "2026-08-01").unwrap();
         let off = run(&conn, "2026-08-15", &default_policy(), &mail);
         assert!(off.reminders.is_empty());
         assert!(mail.sent.borrow().is_empty());
         assert!(rows(&conn, id).is_empty());
 
-        set_reminders_enabled(&conn, id, true).unwrap();
+        set_reminders_enabled(&conn, id, true, "2026-08-22").unwrap();
         run(&conn, "2026-08-22", &default_policy(), &mail);
         assert_eq!(mail.sent.borrow().len(), 1);
         assert_eq!(
@@ -1921,7 +2220,7 @@ mod tests {
     fn the_switch_on_an_unknown_invoice_is_not_found() {
         let (_d, conn) = test_conn();
         assert!(matches!(
-            set_reminders_enabled(&conn, 99, false),
+            set_reminders_enabled(&conn, 99, false, "2026-08-01"),
             Err(NigelError::NotFound(_))
         ));
         assert!(matches!(
@@ -2005,7 +2304,7 @@ mod tests {
             [client],
         )
         .unwrap();
-        set_reminders_enabled(&conn, conn.last_insert_rowid(), false).unwrap();
+        set_reminders_enabled(&conn, conn.last_insert_rowid(), false, "2026-08-01").unwrap();
 
         let report = run(&conn, "2026-09-30", &default_policy(), &FakeMail::default());
 
@@ -2025,7 +2324,7 @@ mod tests {
         .unwrap();
         crate::db::set_metadata(&conn, "schema_version", "26").unwrap();
         crate::migrations::run_migrations(&conn).unwrap();
-        let policy = reminder_policy(&conn, &DEFAULT_OFFSETS).unwrap();
+        let policy = reminder_policy(&conn, Some(&DEFAULT_OFFSETS)).unwrap();
         let mail = FakeMail::default();
 
         let report = run(&conn, "2026-09-30", &policy, &mail);
@@ -2035,11 +2334,11 @@ mod tests {
         assert!(mail.sent.borrow().is_empty());
         assert!(rows(&conn, id).is_empty());
         // Switching it on is what starts the cadence, on the default offsets.
-        switch_reminders(&conn, true).unwrap();
+        switch_reminders_on(&conn, None, "2026-08-01").unwrap();
         run(
             &conn,
             "2026-09-30",
-            &reminder_policy(&conn, &DEFAULT_OFFSETS).unwrap(),
+            &reminder_policy(&conn, Some(&DEFAULT_OFFSETS)).unwrap(),
             &mail,
         );
         assert_eq!(mail.sent.borrow().len(), 1);
@@ -2394,12 +2693,12 @@ mod tests {
         assert!(global_off.pending.is_empty());
         assert!(!global_off.global_enabled && global_off.enabled);
 
-        set_reminders_enabled(&conn, id, false).unwrap();
+        set_reminders_enabled(&conn, id, false, "2026-08-01").unwrap();
         let invoice_off = state(&conn, id, &default_policy(), today);
         assert_eq!(invoice_off.stopped, Some(ReminderStop::InvoiceOff));
         assert!(!invoice_off.enabled);
         assert!(invoice_off.pending.is_empty());
-        set_reminders_enabled(&conn, id, true).unwrap();
+        set_reminders_enabled(&conn, id, true, "2026-08-01").unwrap();
 
         conn.execute(
             "UPDATE invoices SET stripe_payment_link_id = NULL, stripe_payment_link_url = NULL",
@@ -2459,7 +2758,7 @@ mod tests {
         let (_d, conn) = test_conn();
         let id = seed(&conn);
         run(&conn, "2026-08-11", &default_policy(), &FakeMail::default());
-        set_reminders_enabled(&conn, id, false).unwrap();
+        set_reminders_enabled(&conn, id, false, "2026-08-01").unwrap();
 
         let json = serde_json::to_value(state(&conn, id, &default_policy(), "2026-08-12")).unwrap();
 
@@ -2472,6 +2771,7 @@ mod tests {
                     {"offsetDays": -3, "decidedOn": "2026-08-11", "outcome": "sent"}
                 ],
                 "pending": [],
+                "then": null,
                 "stopped": "invoice_off"
             })
         );

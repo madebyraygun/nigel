@@ -21,6 +21,7 @@ pub mod exports;
 pub mod imports;
 pub mod invoices;
 pub mod reconcile;
+pub mod reminders;
 pub mod reports;
 pub mod review;
 pub mod rules;
@@ -166,6 +167,7 @@ fn data_router() -> Router<AppState> {
         .merge(reconcile::routes())
         .merge(settings::routes())
         .merge(emails::routes())
+        .merge(reminders::routes())
         .merge(setup::routes())
         .merge(clients::routes())
         .merge(invoices::routes())

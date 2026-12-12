@@ -15,6 +15,7 @@ use crate::cli::invoice::{
 use crate::tui::{FOOTER_STYLE, GREEN, HEADER_STYLE};
 use nigel_core::error::{NigelError, Result};
 use nigel_core::fmt::money;
+use nigel_core::invoicing::cadence::Cadence;
 use nigel_core::invoicing::clients::{get_client, list_clients, ClientScope};
 use nigel_core::invoicing::gateway::{AssetPublisher, Mailer, PaymentGateway};
 use nigel_core::invoicing::invoices::{
@@ -25,7 +26,7 @@ use nigel_core::invoicing::invoices::{
 };
 use nigel_core::invoicing::reminders::{
     reminder_state, set_reminders_enabled, ReminderOutcome, ReminderPolicy, ReminderState,
-    ReminderStop, DEFAULT_OFFSETS,
+    ReminderStop,
 };
 use nigel_core::invoicing::render_html::{load_template, Branding};
 use nigel_core::invoicing::send::{send_invoice, SendOutcome};
@@ -466,7 +467,7 @@ impl InvoiceManager {
             status_message: None,
             status_ttl: 0,
             greeting: greeting.to_string(),
-            reminder_policy: ReminderPolicy::new(false, &DEFAULT_OFFSETS),
+            reminder_policy: ReminderPolicy::with_cadence(false, Cadence::default()),
         }
     }
 
@@ -1805,8 +1806,8 @@ impl InvoiceManager {
         };
         let (id, number) = (detail.invoice.id, detail.invoice.number);
         let enabled = !detail.reminders.enabled;
-        let outcome =
-            set_reminders_enabled(conn, id, enabled).and_then(|()| self.load_detail(conn, id));
+        let outcome = set_reminders_enabled(conn, id, enabled, &crate::cli::today())
+            .and_then(|_| self.load_detail(conn, id));
         match outcome {
             Ok(()) => self.set_status(format!(
                 "Reminders {} for invoice #{number}.",
@@ -2032,6 +2033,10 @@ fn reminder_status(state: &ReminderState, today: &str) -> String {
         Some(ReminderStop::GlobalOff) => {
             "off — turn on with `nigel invoice remind enable`".to_string()
         }
+        Some(ReminderStop::Finished) => {
+            "finished — the former cadence had run its course; turn reminders on to restart"
+                .to_string()
+        }
         None => match state.pending.first() {
             None => "done — the cadence has run its course".to_string(),
             Some(next) if next.due_on.as_str() <= today => {
@@ -2074,6 +2079,12 @@ fn reminder_lines(state: &ReminderState, today: &str) -> Vec<Line<'static>> {
         };
         lines.push(Line::from(Span::styled(
             row(&pending.due_on, pending.offset_days, word),
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
+    if let Some(then) = &state.then {
+        lines.push(Line::from(Span::styled(
+            format!("   then {then}"),
             Style::default().fg(Color::DarkGray),
         )));
     }
@@ -2386,7 +2397,7 @@ mod tests {
             &conn,
             id,
             "2026-03-15",
-            &ReminderPolicy::new(false, &DEFAULT_OFFSETS),
+            &ReminderPolicy::with_cadence(false, Cadence::default()),
         )
         .unwrap();
         assert_eq!(detail.invoice.status, "overdue");
@@ -2813,6 +2824,7 @@ mod tests {
             global_enabled: true,
             history: vec![],
             pending: vec![],
+            then: None,
             stopped,
         };
         for (stop, expected) in [
@@ -2828,6 +2840,10 @@ mod tests {
             (
                 ReminderStop::GlobalOff,
                 "off — turn on with `nigel invoice remind enable`",
+            ),
+            (
+                ReminderStop::Finished,
+                "finished — the former cadence had run its course; turn reminders on to restart",
             ),
         ] {
             assert_eq!(reminder_status(&state(Some(stop)), "2026-08-01"), expected);
@@ -2849,6 +2865,7 @@ mod tests {
                 outcome: ReminderOutcome::Superseded,
             }],
             pending: vec![],
+            then: None,
             stopped: Some(ReminderStop::GlobalOff),
         };
         for line in reminder_lines(&state, "2026-08-12") {

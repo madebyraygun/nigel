@@ -130,9 +130,14 @@ nigel invoice schedule run                        # Generate everything due (cro
 nigel invoice remind run --dry-run                # Show what would be sent; sync, send and record nothing
 nigel invoice remind run --dry-run --today 2026-09-01  # Preview as of another date (--today needs --dry-run)
 nigel invoice remind run --dry-run --show-email   # Also print each email in full: headers, greeting, body, sign-off
+nigel invoice remind run --dry-run --today 2026-12-12 --through 2026-12-25  # Each day's run in turn, on a copy of the books: who would be emailed when
 nigel invoice remind enable                       # Show the first run, ask, then turn reminders on for these books
 nigel invoice remind enable --yes                 # The same without the question, for a script
 nigel invoice remind disable                      # Turn them off again
+nigel invoice remind cadence                      # The cadence, and the dates an invoice due in 30 days would be reminded on
+nigel invoice remind cadence --due 2027-01-15     # The same dates for an invoice due then
+nigel invoice remind cadence set --before 3 --after 7 --every 7   # Set it: 3 days before, 7 after, then weekly
+nigel invoice remind cadence set --before 7,3 --after 1,7 --every 14 --stop-after 60  # Stop repeating at 60 days overdue
 nigel invoice remind run                          # Sync Stripe, then send every reminder due (cron/launchd; never prompts)
 nigel invoice remind off 1248                     # Take one invoice out of the reminder cadence
 nigel invoice remind on 1248                      # Put it back
@@ -256,8 +261,9 @@ will, then each point in the cadence already dealt with — `sent`,
 `passed over` or `unconfirmed`, with the date — and each one still to come, marked `scheduled`
 or `next run`. `r` on that screen switches reminders off or on for the open
 invoice, which is the switch `nigel invoice remind off|on <number>` sets. The
-switch for the whole of the books is not on the dashboard; it is
-`nigel invoice remind enable`.
+switch for the whole of the books and its cadence are not on the dashboard;
+they are `nigel invoice remind enable` and `nigel invoice remind cadence`, or
+Settings → Reminders in the web app.
 
 ### Users
 

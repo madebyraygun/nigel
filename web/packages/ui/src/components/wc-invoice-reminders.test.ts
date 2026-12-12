@@ -77,12 +77,26 @@ describe('reminderStatusLine', () => {
       'no_payment_link',
       'invoice_off',
       'global_off',
+      'finished',
     ]) {
       const line = reminderStatusLine(reason, PENDING, '2026-08-23');
       expect(line, reason).not.toContain('Reminders are stopped (');
       expect(line, reason).not.toContain('next reminder');
     }
-    expect(reminderStatusLine('global_off', [], '')).toContain('nigel invoice remind enable');
+    expect(reminderStatusLine('global_off', [], '', true)).toContain('Settings → Reminders');
+    expect(reminderStatusLine('global_off', [], '', true)).not.toContain('nigel');
+  });
+
+  it('says turning a finished invoice on keeps it chased from the next step', () => {
+    const line = reminderStatusLine('finished', [], '2026-12-12');
+    expect(line).toContain('Turn its reminders on to keep it chased');
+    expect(line).toContain('passed over');
+  });
+
+  it('tells only someone who can turn reminders on where to do it', async () => {
+    expect(reminderStatusLine('global_off', [], '')).toBe('Reminders are off for these books.');
+    const el = await mount({ stopped: 'global_off', canTurnOn: true });
+    expect(switchRow(el).description).toContain('Turn them on in Settings → Reminders.');
   });
 
   it('shows a reason it does not know rather than hiding that reminders stopped', () => {
@@ -133,9 +147,10 @@ describe('wc-invoice-reminders', () => {
   it('keeps the history on show when the switch is off', async () => {
     const el = await mount({ enabled: false, stopped: 'invoice_off', history: HISTORY });
     expect(switchRow(el).checked).toBe(false);
-    expect(switchRow(el).description).toBe(
+    expect(switchRow(el).description).toContain(
       'Reminders are off for this invoice. It will not be chased.',
     );
+    expect(switchRow(el).description).toContain('passed over');
     expect(cells(el, 'tr[data-history]')).toHaveLength(3);
   });
 
@@ -164,6 +179,14 @@ describe('wc-invoice-reminders', () => {
     el.enabled = false;
     await el.updateComplete;
     expect(switchRow(el).checked).toBe(false);
+  });
+
+  it('says how a repeating cadence goes on after the rows it lists', async () => {
+    const el = await mount({ pending: PENDING, then: 'every week until paid' });
+    expect(cells(el, 'tr[data-then]')).toEqual([['', 'Then every week until paid']]);
+    el.pending = [];
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('tr[data-then]')).toBeNull();
   });
 
   it('holds the switch while a write is in flight', async () => {

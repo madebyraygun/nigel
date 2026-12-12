@@ -1077,9 +1077,12 @@ still to come — each point in the cadence with its date, marked Sent, Passed
 over, Unconfirmed, Scheduled or Next run — and a switch that takes the invoice out of the
 cadence or puts it back, the same switch as `nigel invoice remind off|on`. The
 line under the switch says what happens next, or why nothing will: the invoice
-is paid, void, still a draft, has no due date, was never sent from Nigel, or
-reminders are off for these books. Turning reminders on for the books is done
-from the CLI, with `nigel invoice remind enable`.
+is paid, void, still a draft, has no due date, was never sent from Nigel, is
+finished (see [changing the cadence](#changing-the-cadence)), or reminders are
+off for these books. A repeating cadence shows its next few
+dates and a line such as "Then every week until paid". Reminders for the whole
+of the books are turned on and off, and their cadence set, in **Settings →
+Reminders**.
 
 Drafting a new invoice is a full screen rather than a dialog, with repeatable
 line items and a running subtotal. A/R aging lives under **Reports** as its
@@ -1821,6 +1824,8 @@ nigel invoice remind run --dry-run     # what a run would send; syncs, sends and
 nigel invoice remind run --dry-run --show-email  # the same, with each email printed in full
 nigel invoice remind enable            # show the first run, ask, and turn reminders on for these books
 nigel invoice remind disable           # and off again
+nigel invoice remind cadence           # the cadence and the dates a sample invoice would be reminded on
+nigel invoice remind cadence set --before 3 --after 7 --every 7   # change it
 nigel invoice remind run               # send every reminder currently due
 nigel invoice remind off 1248          # take one invoice out of the cadence
 nigel invoice remind on 1248           # put it back
@@ -1833,6 +1838,10 @@ asks before it turns anything on; `--yes` skips the question for a script, and
 with no terminal and no `--yes` it refuses. `remind run --dry-run` shows the
 same list whenever you like, with reminders on or off.
 
+In the web app the switch and the cadence are in **Settings → Reminders**.
+Turning reminders on there shows the same list and asks first. Only an admin
+can change either; everyone else sees them read-only.
+
 The switch belongs to the books, not the installation: it is stored in the
 database, beside the per-invoice switches and the record of what was sent.
 `nigel load` or the web app's data-directory switch never carries reminders on
@@ -1840,23 +1849,129 @@ to books that were not opted in.
 
 ### The cadence
 
-The cadence is a list of day offsets relative to each invoice's due date:
-negative before it, positive after. `settings.json` holds it:
+Each books file has its own cadence, stored in the database beside the switch.
+It has four parts, all counted in days from each invoice's due date:
 
-| settings.json key | Meaning | Default |
+| Part | Meaning | Default |
 |---|---|---|
-| `reminder_offsets` | The cadence, in days from the due date | `[-3, 1, 7, 14, 30]` |
+| Before | Days before the due date to send a reminder | 3 |
+| After | Days after the due date to send a reminder | 7 |
+| Repeat | Then keep reminding this many days apart, counted from the last "after" day (or from the due date when there is none) | every 7 days |
+| Stop | Stop repeating once an invoice is this many days overdue; a repeat that falls on that day still goes | never: until paid |
 
-With the default cadence a client hears three days before the due date, the day
-after it, and then at one week, two weeks and thirty days overdue. The list is
-also the cap: there is no separate maximum, and once the last offset has been
-dealt with the invoice is not chased again. Edit `reminder_offsets` to change
-it; order and repeats do not matter.
+With the default a client hears three days before the due date, a week after
+it, and every week after that until the invoice is paid. Before and after may
+each hold several days (`--before 7,3`, `--after 1,7,14`) or none. Days before
+are whole numbers from 1 to 365, days after from 0 (the due date itself) to
+365, and none may be listed twice; the repeat is 1 to 365 days; the stop needs
+a repeat, is at most 365 days overdue, and must allow at least one repeat — no
+earlier than the last "after" day plus one interval. A cadence with no repeat
+sends nothing after its last "after" day.
 
-There is one cadence for the installation. The escape hatch is per invoice:
+```bash
+nigel invoice remind cadence                         # the cadence, and dates for an invoice due 30 days out
+nigel invoice remind cadence --due 2027-01-15        # dates for an invoice due then
+nigel invoice remind cadence set --before 3 --after 7 --every 7
+nigel invoice remind cadence set --before 7,3 --after 1,7 --every 14 --stop-after 60
+nigel invoice remind cadence set --after 7,14,30     # no repeat: three reminders, then none
+```
+
+`cadence set` takes the whole cadence: a part left out is empty. Settings →
+Reminders edits the same four parts, says the cadence in a sentence ("3 days
+before, 7 days after, then every week until paid"), and lists the dates an
+invoice due on a day you choose would be reminded on.
+
+The invoice's own **Reminders** panel lists each step already dealt with and
+the ones to come. A repeating cadence is shown as its next few steps and a
+"Then every week until paid" line rather than an endless list.
+
+There is one cadence per books file. The escape hatch is per invoice:
 `remind off <number>` takes the invoice you are negotiating over out of the
-cadence without turning the feature off, and `remind on <number>` puts it back,
-picking up from whatever has not been dealt with yet.
+cadence without turning the feature off, and `remind on <number>` puts it back:
+it gets the cadence's next step on its day, and steps that fell while it was
+off are passed over, not sent late. Putting back a finished invoice restarts
+it (see below).
+
+#### Changing the cadence
+
+**A cadence change never sends a reminder late.** Books that have sent
+reminders keep a record of the cadence they last ran under. When the cadence in
+effect differs from it — a cadence saved in Settings → Reminders or with
+`cadence set`, `reminder_offsets` edited or removed in settings.json, or a
+different default — the change takes effect at the next run. A step of the new
+cadence that fell before the day of that run is passed over for every open
+invoice, not sent. Steps from that day on are sent as usual, and a run still
+sends at most one reminder per invoice. So an invoice due on 9 December that
+had its 1-day reminder on the 11th, and moves to the default, hears next on
+the 16th, its 7-day step.
+
+Turning reminders back on works the same way, for the books or for one
+invoice: what fell while they were off is passed over. Saving the same cadence
+again changes nothing. Books that have never sent a reminder pass nothing
+over: turning reminders on catches each overdue invoice up with one email.
+
+**Moving to a cadence of the books' own happens once.** The first time this
+version saves a cadence, runs live, or turns reminders on for a books file —
+whichever comes first — it records the day. Books that have sent reminders
+before then mark **finished** every open invoice whose former cadence had run
+its course by that day: its due date plus the former cadence's last step
+(30 days after, under the former default `-3, +1, +7, +14, +30`, or the last
+offset in settings.json's `reminder_offsets`) fell before it. That goes by the
+date, not by what was sent, so an invoice that passed its last step while
+reminders were off, or was sent late, is finished too. A finished invoice's
+own reminders are turned off, its Reminders panel says why, and the mark
+records the day and the reason. An invoice part-way through continues on the
+new cadence from its next step. An invoice that was never sent from Nigel — an
+import — is not marked: it joins the cadence once it is sent. A save that
+adopts lists what it marked, in `cadence set` and in Settings → Reminders, as
+a run does. While settings.json cannot be read, a save or turning reminders on
+from Settings → Reminders is refused until these books have adopted, because
+the last offset of `reminder_offsets` is what decides which invoices are
+finished.
+
+Before the day of adoption, the panel, `remind run --dry-run` and the
+first-run list already show which invoices it would mark — an invoice whose
+own reminders are off shows as off and is not marked. To keep one chased, turn
+its reminders on now, in its Reminders panel or with `remind on <number>`:
+adoption then leaves it alone, and it gets the cadence's next step on its day.
+
+Nothing is marked finished after that day. A later cadence change — adding a
+step, turning the repeat off and on again — never finishes an invoice, and a
+step it adds is sent on its day. To restart a finished invoice, turn its own
+reminders on, in its Reminders panel or with `remind on <number>`: the mark is
+cleared, it gets the cadence's next step on its day, and steps that already
+fell are passed over.
+
+**Replace every binary that uses the books together.** A version without this
+record — or a cron job, desktop app or server still running one — sends what
+it thinks is due under its own rules, so a mix of old and new brings back the
+late catch-up reminders this section exists to prevent. Stop the old ones
+before the first run of the new version.
+
+#### Seeing who will be emailed
+
+`remind run --dry-run` shows what one run would send today, or on another day
+with `--today`. To see a stretch of days, add `--through`:
+
+```bash
+nigel invoice remind run --dry-run --today 2026-12-12 --through 2026-12-25
+```
+
+Each day's run is simulated in order on a copy of the books, so a day sees
+what the days before it would have sent, and the list says who would be
+emailed on which day. It goes by the payments already recorded, sends nothing,
+asks Stripe nothing and leaves the books unchanged. Books with reminders off
+are simulated as if turned on on the first day.
+
+#### settings.json `reminder_offsets`
+
+`reminder_offsets` is **deprecated**. Until a cadence is saved in the books, a
+value set there is the books' cadence — negative offsets as days before, the
+rest as days after, `0` as the due date itself, and no repeat — and
+`nigel invoice remind cadence` and Settings → Reminders say so. A
+`reminder_offsets` of `[-3, 1, 7, 14, 30]` reads as unset: settings.json files
+carry that value whether or not anyone chose it. Save a cadence in the books,
+then remove the key.
 
 ### What a run does
 

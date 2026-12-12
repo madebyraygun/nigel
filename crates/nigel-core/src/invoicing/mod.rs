@@ -1,3 +1,4 @@
+pub mod cadence;
 pub mod client_emails;
 pub mod clients;
 pub mod document;

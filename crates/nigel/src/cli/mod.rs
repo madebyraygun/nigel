@@ -765,6 +765,11 @@ pub enum InvoiceRemindCommands {
         /// greeting, body and sign-off
         #[arg(long, requires = "dry_run")]
         show_email: bool,
+        /// With --dry-run, run every day from --today (or today) through this
+        /// date, YYYY-MM-DD, on a copy of the books, and list who would be
+        /// emailed each day. Nothing is sent and the books are not changed
+        #[arg(long, requires = "dry_run", conflicts_with = "show_email")]
+        through: Option<String>,
     },
     /// Put one invoice back in the reminder cadence.
     On {
@@ -785,6 +790,39 @@ pub enum InvoiceRemindCommands {
     },
     /// Turn reminders off for these books.
     Disable,
+    /// Show the reminder cadence for these books and the dates a sample
+    /// invoice would be reminded on.
+    #[command(args_conflicts_with_subcommands = true)]
+    Cadence {
+        /// The sample invoice's due date: YYYY-MM-DD (default: 30 days from today)
+        #[arg(long)]
+        due: Option<String>,
+        #[command(subcommand)]
+        command: Option<InvoiceRemindCadenceCommands>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum InvoiceRemindCadenceCommands {
+    /// Save the reminder cadence for these books. What is given is the whole
+    /// cadence: a part left out is empty. Steps that already fell for an open
+    /// invoice are passed over, never sent late.
+    Set {
+        /// Days before the due date to send a reminder, e.g. `--before 3` or
+        /// `--before 7,3`
+        #[arg(long, value_delimiter = ',')]
+        before: Vec<i64>,
+        /// Days after the due date to send a reminder, e.g. `--after 7`
+        #[arg(long, value_delimiter = ',')]
+        after: Vec<i64>,
+        /// Then repeat this many days apart after the last --after day
+        #[arg(long)]
+        every: Option<i64>,
+        /// Stop repeating once an invoice is this many days overdue (default:
+        /// repeat until paid)
+        #[arg(long, requires = "every")]
+        stop_after: Option<i64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1510,10 +1548,83 @@ mod tests {
             vec!["nigel", "invoice", "remind", "run", "--dry-run"],
             vec!["nigel", "invoice", "remind", "enable"],
             vec!["nigel", "invoice", "remind", "off", "1249"],
+            vec!["nigel", "invoice", "remind", "disable"],
+            vec!["nigel", "invoice", "remind", "cadence"],
+            vec![
+                "nigel",
+                "invoice",
+                "remind",
+                "cadence",
+                "--due",
+                "2027-01-15",
+            ],
+            vec![
+                "nigel", "invoice", "remind", "cadence", "set", "--after", "7",
+            ],
         ] {
             let cli = Cli::try_parse_from(&args).unwrap();
             assert!(!launch_sync_allowed(&cli.command.unwrap()), "{args:?}");
         }
+    }
+
+    #[test]
+    fn cadence_set_takes_lists_a_repeat_and_a_stop() {
+        let cli = Cli::try_parse_from([
+            "nigel",
+            "invoice",
+            "remind",
+            "cadence",
+            "set",
+            "--before",
+            "7,3",
+            "--after",
+            "1",
+            "--after",
+            "7",
+            "--every",
+            "7",
+            "--stop-after",
+            "90",
+        ])
+        .unwrap();
+        let Some(Commands::Invoice {
+            command:
+                InvoiceCommands::Remind {
+                    command:
+                        InvoiceRemindCommands::Cadence {
+                            command:
+                                Some(InvoiceRemindCadenceCommands::Set {
+                                    before,
+                                    after,
+                                    every,
+                                    stop_after,
+                                }),
+                            ..
+                        },
+                },
+        }) = cli.command
+        else {
+            panic!("not a cadence set");
+        };
+        assert_eq!(before, vec![7, 3]);
+        assert_eq!(after, vec![1, 7]);
+        assert_eq!(every, Some(7));
+        assert_eq!(stop_after, Some(90));
+        assert!(
+            Cli::try_parse_from([
+                "nigel",
+                "invoice",
+                "remind",
+                "cadence",
+                "set",
+                "--after",
+                "7",
+                "--stop-after",
+                "30"
+            ])
+            .is_err(),
+            "a stop needs a repeat"
+        );
     }
 
     #[test]

@@ -6010,7 +6010,9 @@ fn reminders_are_off_until_enabled_from_the_cli() {
 
     remind(&env, &["enable", "--yes"]).success().stdout(
         predicate::str::contains("Reminders are on.")
-            .and(predicate::str::contains("-3, +1, +7, +14, +30"))
+            .and(predicate::str::contains(
+                "Cadence: 3 days before, 7 days after, then every week until paid.",
+            ))
             .and(predicate::str::contains("#1248  Acme Co")),
     );
     remind(&env, &["run", "--today", "2026-09-01", "--dry-run"])
@@ -6028,6 +6030,82 @@ fn reminders_are_off_until_enabled_from_the_cli() {
     remind(&env, &["run"])
         .success()
         .stdout(predicate::str::contains("Reminders are off."));
+}
+
+#[test]
+fn the_reminder_cadence_is_shown_and_saved_from_the_cli() {
+    let env = TestEnv::new();
+    init_with_an_open_invoice(&env);
+
+    remind(&env, &["cadence", "--due", "2027-01-15"])
+        .success()
+        .stdout(
+            predicate::str::contains(
+                "Cadence: 3 days before, 7 days after, then every week until paid.",
+            )
+            .and(predicate::str::contains("This is the default"))
+            .and(predicate::str::contains("  2027-01-22  7 days after due"))
+            .and(predicate::str::contains("  then every week until paid")),
+        );
+
+    remind(
+        &env,
+        &[
+            "cadence",
+            "set",
+            "--before",
+            "3",
+            "--after",
+            "7",
+            "--every",
+            "14",
+            "--stop-after",
+            "60",
+        ],
+    )
+    .success()
+    .stdout(
+        predicate::str::contains(
+            "Cadence saved: 3 days before, 7 days after, then every 2 weeks until 60 days overdue.",
+        )
+        .and(predicate::str::contains("passed over").not()),
+    );
+    remind(&env, &["cadence", "--due", "2027-01-15"])
+        .success()
+        .stdout(
+            predicate::str::contains("every 2 weeks until 60 days overdue")
+                .and(predicate::str::contains("This is the default").not())
+                .and(predicate::str::contains("  2027-03-05  49 days after due"))
+                .and(predicate::str::contains("  then").not()),
+        );
+
+    // Refused whole: nothing is saved.
+    remind(&env, &["cadence", "set", "--before", "0"])
+        .failure()
+        .stderr(predicate::str::contains("from 1 to 365"));
+    remind(
+        &env,
+        &[
+            "cadence",
+            "set",
+            "--after",
+            "7",
+            "--every",
+            "30",
+            "--stop-after",
+            "10",
+        ],
+    )
+    .failure()
+    .stderr(predicate::str::contains("allows none"));
+    remind(&env, &["cadence", "set", "--after", "7,7"])
+        .failure()
+        .stderr(predicate::str::contains("listed twice"));
+    remind(&env, &["cadence"])
+        .success()
+        .stdout(predicate::str::contains(
+            "every 2 weeks until 60 days overdue",
+        ));
 }
 
 /// A live run checks Stripe for payments before it mails anyone, so without a
@@ -6084,10 +6162,17 @@ fn the_per_invoice_switch_takes_an_invoice_out_of_the_run_and_puts_it_back() {
         .success()
         .stdout(predicate::str::contains("0 reminder(s) would be sent"));
 
-    remind(&env, &["on", "1248"])
-        .success()
-        .stdout(predicate::str::contains("off for these books").not());
-    remind(&env, &["run", "--today", "2026-09-01", "--dry-run"])
+    // Back on today: what fell while it was off is passed over, and the
+    // weekly repeat falls within the week after.
+    remind(&env, &["on", "1248"]).success().stdout(
+        predicate::str::contains("off for these books")
+            .not()
+            .and(predicate::str::contains("passed over")),
+    );
+    let week_on = (chrono::Local::now().date_naive() + chrono::Duration::days(7))
+        .format("%Y-%m-%d")
+        .to_string();
+    remind(&env, &["run", "--today", &week_on, "--dry-run"])
         .success()
         .stdout(predicate::str::contains("1 reminder(s) would be sent"));
 
@@ -6153,4 +6238,40 @@ fn a_reminder_run_lists_an_invoice_with_no_payment_link_as_skipped() {
         .stdout(predicate::str::contains("0 reminder(s) would be sent").and(
             predicate::str::contains("#1248  Acme Co  skipped: no payment link"),
         ));
+}
+
+#[test]
+fn a_dry_run_over_a_range_of_days_lists_who_would_be_emailed_each_day() {
+    let env = TestEnv::new();
+    init_with_an_open_invoice(&env);
+
+    remind(
+        &env,
+        &[
+            "run",
+            "--dry-run",
+            "--today",
+            "2026-08-10",
+            "--through",
+            "2026-08-22",
+        ],
+    )
+    .success()
+    .stdout(
+        predicate::str::contains("Runs simulated each day from 2026-08-10 through 2026-08-22")
+            .and(predicate::str::contains(
+                "2026-08-11\n  #1248  Acme Co  $1,500.00  due 2026-08-14  would send (3 days before due)",
+            ))
+            .and(predicate::str::contains(
+                "2026-08-21\n  #1248  Acme Co  $1,500.00  due 2026-08-14  would send (7 days after due)",
+            ))
+            .and(predicate::str::contains("2 reminder(s) in 13 day(s).")),
+    );
+    let rows: i64 = env
+        .db()
+        .query_row("SELECT COUNT(*) FROM invoice_reminders", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "the books are unchanged");
+
+    remind(&env, &["run", "--through", "2026-08-22"]).failure();
 }

@@ -1,4 +1,4 @@
-import { LitElement, html, css } from 'lit';
+import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import './wc-switch-row.js';
 import type { NcSwitchChangeDetail } from './wc-switch-row.js';
@@ -43,10 +43,15 @@ const STOPPED: Record<string, string> = {
   no_due_date: 'This invoice has no due date, so there is nothing to count from.',
   no_payment_link:
     'This invoice was not sent from Nigel, so there is no page for a reminder to link to. Send it to start reminders.',
-  invoice_off: 'Reminders are off for this invoice. It will not be chased.',
-  global_off:
-    'Reminders are off for these books. Turn them on with “nigel invoice remind enable”.',
+  invoice_off:
+    'Reminders are off for this invoice. It will not be chased. Turned back on, it gets the next step of the cadence; steps that fell while they were off are passed over.',
+  global_off: 'Reminders are off for these books.',
+  finished:
+    'Past the last reminder of the cadence these books used before, so it is not chased. Turn its reminders on to keep it chased: it gets the next step of the cadence on its day, and steps that already fell are passed over.',
 };
+
+/** What the status line adds for someone who can turn reminders on. */
+const GLOBAL_OFF_ADMIN = 'Reminders are off for these books. Turn them on in Settings → Reminders.';
 
 /**
  * Why nothing is pending, or what happens next when something is.
@@ -58,7 +63,9 @@ export function reminderStatusLine(
   stopped: string | null,
   pending: PendingReminderRow[],
   asOf: string,
+  canTurnOn = false,
 ): string {
+  if (stopped === 'global_off' && canTurnOn) return GLOBAL_OFF_ADMIN;
   if (stopped !== null) return STOPPED[stopped] ?? `Reminders are stopped (${stopped}).`;
   const next = pending[0];
   if (!next) return 'Every reminder in the cadence has been dealt with.';
@@ -127,7 +134,8 @@ export class WcInvoiceReminders extends LitElement {
       text-align: end;
     }
 
-    tr[data-pending] td {
+    tr[data-pending] td,
+    tr[data-then] td {
       color: var(--wa-color-muted);
     }
 
@@ -148,6 +156,13 @@ export class WcInvoiceReminders extends LitElement {
   @property({ attribute: false })
   pending: PendingReminderRow[] = [];
 
+  /**
+   * How a repeating cadence goes on past the last pending row — `every week
+   * until paid` — or null when the rows are all there is.
+   */
+  @property({ attribute: false })
+  then: string | null = null;
+
   /** Why nothing is pending — the server's reason code — or null. */
   @property({ attribute: false })
   stopped: string | null = null;
@@ -159,6 +174,13 @@ export class WcInvoiceReminders extends LitElement {
   /** A write is in flight: the switch waits for it. */
   @property({ type: Boolean, reflect: true })
   busy = false;
+
+  /**
+   * Whoever is looking may turn reminders on for the books — an admin — so
+   * the line that says they are off also says where.
+   */
+  @property({ type: Boolean, attribute: 'can-turn-on' })
+  canTurnOn = false;
 
   private onSwitch = (event: Event): void => {
     event.stopPropagation();
@@ -217,6 +239,12 @@ export class WcInvoiceReminders extends LitElement {
                 </tr>
               `,
             )}
+            ${this.then && this.pending.length > 0
+              ? html`<tr data-then>
+                  <td></td>
+                  <td class="offset" colspan="2">Then ${this.then}</td>
+                </tr>`
+              : nothing}
           </tbody>
         </table>
       </div>
@@ -227,7 +255,7 @@ export class WcInvoiceReminders extends LitElement {
     return html`
       <wc-switch-row
         label="Send payment reminders"
-        description=${reminderStatusLine(this.stopped, this.pending, this.asOf)}
+        description=${reminderStatusLine(this.stopped, this.pending, this.asOf, this.canTurnOn)}
         ?checked=${this.enabled}
         ?disabled=${this.busy}
         @nc-switch-change=${this.onSwitch}
