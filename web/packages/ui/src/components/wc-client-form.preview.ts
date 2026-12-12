@@ -69,6 +69,28 @@ const preview: Preview = {
       `,
     },
     {
+      // Under 480px each contact stacks on three lines and the column header
+      // goes. The box stands in for the dialog's content area in a 390px
+      // window.
+      name: 'stacked-at-phone-width',
+      render: () => html`
+        <div style="inline-size: 22rem">
+          <wc-client-form .value=${several}></wc-client-form>
+        </div>
+      `,
+    },
+    {
+      name: 'refused-row-at-phone-width',
+      render: () => html`
+        <div style="inline-size: 22rem">
+          <wc-client-form
+            .value=${{ ...one, contacts: [...one.contacts, { email: '', name: 'Dana Chen', title: '' }] }}
+            .errors=${{ contacts: { 1: 'An email address is required' } }}
+          ></wc-client-form>
+        </div>
+      `,
+    },
+    {
       name: 'name required',
       render: () => html`
         <wc-client-form

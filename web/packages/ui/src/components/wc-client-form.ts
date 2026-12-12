@@ -380,7 +380,8 @@ export class WcClientForm extends LitElement {
         }
 
         /* The theme owns a button's height, so the 28px pill reaches the
-           44px touch minimum through a target 8px taller above and below. */
+           44px touch minimum through a taller target. It stops at the top of
+           the Title line and takes the rest from the padding above. */
         .row wa-button[data-row-actions] {
           grid-area: more;
           position: relative;
@@ -390,7 +391,7 @@ export class WcClientForm extends LitElement {
         .row wa-button[data-row-actions]::after {
           content: '';
           position: absolute;
-          inset: -8px 0;
+          inset: -11px 0 -5px;
         }
 
         wa-dropdown::part(menu) {

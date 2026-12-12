@@ -485,7 +485,7 @@ describe('wc-client-form on a phone', () => {
     );
   });
 
-  it('keeps every stacked field\'s accessible name and the tag\'s text', async () => {
+  it('names each field by its role and row, not by a column header, which a phone hides', async () => {
     const el = await mount({ value: two });
     const row = el.shadowRoot?.querySelector('[data-contact="1"]');
     expect(row?.querySelector('[data-contact-name]')?.getAttribute('aria-label')).toBe(
@@ -504,11 +504,14 @@ describe('wc-client-form on a phone', () => {
     const more = rule(narrow(), '.row wa-button[data-row-actions]');
     expect(more).toMatch(/grid-area:\s*more/);
     expect(more).toMatch(/width:\s*44px/);
+    // The target is positioned against the button, or it would cover the form.
+    expect(more).toMatch(/position:\s*relative/);
     // The theme owns a button's height, so the 28px pill grows its target
-    // by 8px above and below rather than its box.
-    expect(rule(narrow(), '.row wa-button[data-row-actions]::after')).toMatch(
-      /inset:\s*-8px 0/,
-    );
+    // rather than its box: 44px tall, ending where the Title line begins.
+    const target = rule(narrow(), '.row wa-button[data-row-actions]::after');
+    expect(target).toMatch(/content:\s*''/);
+    expect(target).toMatch(/position:\s*absolute/);
+    expect(target).toMatch(/inset:\s*-11px 0 -5px/);
     const el = await mount({ value: two });
     const trigger = el.shadowRoot?.querySelector('[data-row-actions="1"]');
     expect(trigger?.getAttribute('slot')).toBe('trigger');
@@ -539,12 +542,17 @@ describe('wc-client-form on a phone', () => {
   });
 
   it('gives Add contact a 44px tap area with 15px text', () => {
-    expect(rule(narrow(), '.add')).toMatch(/font-size:\s*15px/);
-    expect(rule(narrow(), '.add::after')).toMatch(/inset:\s*-8px 0/);
+    const add = rule(narrow(), '.add');
+    expect(add).toMatch(/font-size:\s*15px/);
+    expect(add).toMatch(/position:\s*relative/);
+    const target = rule(narrow(), '.add::after');
+    expect(target).toMatch(/content:\s*''/);
+    expect(target).toMatch(/position:\s*absolute/);
+    expect(target).toMatch(/inset:\s*-8px 0/);
     expect(rule(narrow(), '.hint')).toMatch(/font-size:\s*var\(--wa-font-size-s\)/);
   });
 
-  it('offers the same row menu items on a phone', async () => {
+  it('keeps the row menu in the markup, so a phone gets the same items as a wide form', async () => {
     const el = await mount({ value: { ...two, contacts: [...two.contacts, { email: 'x@acme.test', name: '', title: '' }] } });
     const items = [...(el.shadowRoot?.querySelectorAll('[data-row-menu="1"] wa-dropdown-item') ?? [])];
     expect(items.map((item) => item.textContent?.trim())).toEqual([
