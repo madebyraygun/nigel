@@ -18,6 +18,9 @@ use nigel_core::documents::model::{
 use nigel_core::documents::record::{
     record_countersign, record_decline, record_manual_accept, record_manual_change_request,
 };
+use nigel_core::documents::remind::{
+    preview_reminder, reminder_target, send_reminder, ReminderContext,
+};
 use nigel_core::documents::render::CcClosing;
 use nigel_core::documents::replace::replace_draft_pdf;
 use nigel_core::documents::send::{
@@ -37,7 +40,8 @@ use nigel_core::invoicing::greeting::{
 };
 use nigel_core::invoicing::wiring::{
     build_document_clients, company_name, complete_execution_configured, document_mailer_setup,
-    optional_document_publisher, optional_response_source, regenerate_signing_record_configured,
+    document_publisher_setup, optional_document_publisher, optional_response_source,
+    regenerate_signing_record_configured,
 };
 use nigel_core::settings::{
     derive_documents_base, documents_config, documents_status, get_data_dir, DocumentsConfig,
@@ -381,6 +385,102 @@ pub fn send(
         clients.source(),
     )?;
     println!("{out}");
+    Ok(())
+}
+
+pub(crate) fn remind_with<M: Mailer>(
+    conn: &Connection,
+    id: i64,
+    ctx: &ReminderContext<'_>,
+    mailer: &M,
+) -> Result<String> {
+    let outcome = send_reminder(conn, id, ctx, mailer)?;
+    let mut out = format!("Reminded about document #{id} v{}:\n", outcome.version);
+    for link in &outcome.reminded {
+        out.push_str(&format!(
+            "  {:<12}  {} <{}>  {}\n",
+            link.role.as_str(),
+            link.name,
+            link.email,
+            link.url
+        ));
+    }
+    for warning in &outcome.warnings {
+        out.push_str(&format!("notice: {warning}\n"));
+    }
+    Ok(out.trim_end().to_string())
+}
+
+/// What confirming a reminder does, under its preview.
+pub fn format_remind_summary(title: &str, version: i64, sent_on: &str, people: usize) -> String {
+    let whom = if people == 1 {
+        "the 1 person".to_string()
+    } else {
+        format!("the {people} people")
+    };
+    format!(
+        "Document: {title}, version {version}, sent {sent_on}\nThis emails {whom} above the link they were already sent. Nothing is republished and the pages stay as they are."
+    )
+}
+
+/// `message` is the greeting asked for on the command line: `None` uses the
+/// saved document greeting, an empty string none.
+pub fn remind(id: i64, yes: bool, message: Option<String>, today: &str) -> Result<()> {
+    let conn = get_connection(&get_data_dir().join("nigel.db"))?;
+    let target = reminder_target(&conn, id)?;
+    let greeting = resolve_greeting(
+        message.as_deref(),
+        &document_default(&conn)?,
+        GreetingKind::Document,
+    )?;
+    let config = documents_config();
+    let company = company_name(&conn);
+    let publisher = document_publisher_setup(&config).map_err(|u| {
+        NigelError::Invalid(format!(
+            "Reminders link to the document's pages, but {}; {}.",
+            u.why(),
+            u.fix()
+        ))
+    })?;
+    let (mailer, cautions) = document_mailer_setup(&config, &company).map_err(|u| {
+        NigelError::Invalid(format!(
+            "Reminders are emailed, but {}; {}.",
+            u.why(),
+            u.fix()
+        ))
+    })?;
+    for caution in cautions {
+        eprintln!("notice: {caution}");
+    }
+
+    let email = preview_reminder(&conn, id, &company, greeting.as_deref())?;
+    print!("{}", format_email_preview(&email));
+    if !yes {
+        let sent_on = target.version.sent_at.as_deref().map_or("", date_part);
+        println!(
+            "{}",
+            format_remind_summary(
+                &target.document.title,
+                target.version.number,
+                sent_on,
+                target.recipients.len(),
+            )
+        );
+        let refusal =
+            format!("Refusing to remind about document #{id} without confirmation. Pass --yes.");
+        if !confirm_or_refuse("Send the reminder? [y/N]", &refusal, false)? {
+            println!("Aborted.");
+            return Ok(());
+        }
+    }
+
+    let ctx = ReminderContext {
+        company: &company,
+        documents_base: publisher.public_base(),
+        today,
+        greeting: greeting.as_deref(),
+    };
+    println!("{}", remind_with(&conn, id, &ctx, &mailer)?);
     Ok(())
 }
 
@@ -941,6 +1041,15 @@ pub fn format_document_show(
             ));
             push_note(&mut out, &request.note);
         }
+        for reminder in &record.reminders {
+            out.push_str(&format!(
+                "  reminded {} {} <{}> on {}\n",
+                reminder.role.as_str(),
+                printable(&reminder.name),
+                printable(&reminder.email),
+                date_part(&reminder.sent_at)
+            ));
+        }
     }
     out
 }
@@ -949,7 +1058,8 @@ pub fn format_document_show(
 mod tests {
     use super::*;
     use nigel_core::documents::model::{
-        ChangeRequest, Document, DocumentVersion, Method, Recipient, Signature, VersionRecord,
+        ChangeRequest, Document, DocumentReminder, DocumentVersion, Method, Recipient, Signature,
+        VersionRecord,
     };
     use nigel_core::documents::send::DocumentSendStep;
     use nigel_core::documents::sync::{DocumentSyncFailure, DocumentSyncLine};
@@ -1088,6 +1198,38 @@ mod tests {
         assert!(sync_with(&conn, "Initech", &src, Some(&p))
             .unwrap()
             .contains("→ accepted"));
+    }
+
+    #[test]
+    fn remind_with_prints_each_person_reminded_and_show_lists_them() {
+        let _config = nigel_core::settings::TempConfigDir::new();
+        let (dir, conn) = test_conn();
+        let (id, _, _) = sent_document_with_fakes(&conn, dir.path());
+        let ctx = ReminderContext {
+            company: "Initech",
+            documents_base: FakeDocumentPublisher::BASE,
+            today: "2026-10-12",
+            greeting: None,
+        };
+        let mailer = FakeMailer::default();
+        let out = remind_with(&conn, id, &ctx, &mailer).unwrap();
+        assert!(
+            out.starts_with(&format!("Reminded about document #{id} v1:")),
+            "{out}"
+        );
+        assert_eq!(out.matches("/index.html").count(), 2);
+        assert_eq!(mailer.sent.borrow().len(), 2);
+        let shown = format_document_show(&document_record(&conn, id).unwrap(), |_| false);
+        assert!(shown.contains("reminded signer Pat Example <pat@cedar.test> on 2026-10-12"));
+        assert!(shown.contains("reminded collaborator Sam Example <sam@cedar.test> on 2026-10-12"));
+    }
+
+    #[test]
+    fn the_remind_summary_says_nothing_is_republished() {
+        assert_eq!(
+            format_remind_summary("Website rebuild", 1, "2026-10-05", 2),
+            "Document: Website rebuild, version 1, sent 2026-10-05\nThis emails the 2 people above the link they were already sent. Nothing is republished and the pages stay as they are."
+        );
     }
 
     #[test]
@@ -1502,6 +1644,14 @@ mod tests {
                         user_agent: None,
                         checksum: "sha256:cc".into(),
                     }],
+                    reminders: vec![DocumentReminder {
+                        id: 1,
+                        version_id: 1,
+                        role: RecipientRole::Signer,
+                        name: "Pat Example".into(),
+                        email: "pat@cedar.test".into(),
+                        sent_at: "2026-10-04".into(),
+                    }],
                 },
                 VersionRecord {
                     version: version(2, 2, "sha256:bb", None),
@@ -1509,6 +1659,7 @@ mod tests {
                     ccs: vec![],
                     signatures: vec![],
                     change_requests: vec![],
+                    reminders: vec![],
                 },
             ],
         }
@@ -1554,6 +1705,7 @@ mod tests {
             "changes requested by Sam Example (online) at 2026-10-05T17:04:11Z, ip 203.0.113.7"
         ));
         assert!(out.contains("    | Fix the dates"));
+        assert!(out.contains("reminded signer Pat Example <pat@cedar.test> on 2026-10-04"));
         assert!(out.contains("Version 2  sha256:bb  draft"));
     }
 

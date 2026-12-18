@@ -905,6 +905,19 @@ pub enum DocumentCommands {
         #[arg(long = "no-message", conflicts_with = "message")]
         no_message: bool,
     },
+    /// Remind the signer and collaborators of a sent document, emailing each the link they were sent. Nothing is republished.
+    Remind {
+        id: i64,
+        /// Send without confirmation (required when stdin is not a TTY)
+        #[arg(long)]
+        yes: bool,
+        /// Open each email with this greeting instead of the saved default
+        #[arg(long, value_name = "TEXT")]
+        message: Option<String>,
+        /// Send the emails with no greeting
+        #[arg(long = "no-message", conflicts_with = "message")]
+        no_message: bool,
+    },
     /// Replace the PDF of a draft, keeping its client, kind and title. Once sent, use `revise`.
     Replace {
         id: i64,
@@ -1415,6 +1428,46 @@ mod tests {
             greeting_arg(Some("Thanks, Acme."), false),
             Some("Thanks, Acme.".into())
         );
+    }
+
+    #[test]
+    fn document_remind_takes_yes_and_message_and_refuses_both_messages() {
+        let Some(Commands::Document {
+            command:
+                DocumentCommands::Remind {
+                    id,
+                    yes,
+                    message,
+                    no_message,
+                },
+        }) = Cli::try_parse_from([
+            "nigel",
+            "document",
+            "remind",
+            "6",
+            "--yes",
+            "--message",
+            "Hi",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("expected document remind");
+        };
+        assert_eq!(
+            (id, yes, message.as_deref(), no_message),
+            (6, true, Some("Hi"), false)
+        );
+        assert!(Cli::try_parse_from([
+            "nigel",
+            "document",
+            "remind",
+            "6",
+            "--message",
+            "Hi",
+            "--no-message"
+        ])
+        .is_err());
     }
 
     #[test]

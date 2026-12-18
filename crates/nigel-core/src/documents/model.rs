@@ -248,6 +248,20 @@ pub struct VersionRecord {
     pub ccs: Vec<Recipient>,
     pub signatures: Vec<Signature>,
     pub change_requests: Vec<ChangeRequest>,
+    /// The reminders emailed about this version, oldest first.
+    pub reminders: Vec<DocumentReminder>,
+}
+
+/// One reminder emailed to a signer or collaborator, as it was addressed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentReminder {
+    pub id: i64,
+    pub version_id: i64,
+    pub role: RecipientRole,
+    pub name: String,
+    pub email: String,
+    pub sent_at: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
