@@ -2626,8 +2626,11 @@ is recorded rather than reminded about; when the responses cannot be fetched,
 it refuses instead of reminding someone who may already have signed. The email
 gives the send date written out ("December 11, 2026") and names the version
 only from version 2 on. Each reminder is recorded with its date and recipient, and
-`nigel document show` lists them under their version. A failure stops at that
-recipient: the ones already emailed are recorded and named.
+`nigel document show` and the document's history list them under their
+version. Nobody is reminded twice on one day: a run leaves out anyone already
+reminded about the version that day and says so, and is refused when that
+leaves nobody. A failure stops at that recipient; the ones already emailed are
+recorded and named, so running it again the same day emails only the rest.
 
 ### Revising, recording by hand and withdrawing
 

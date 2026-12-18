@@ -19,7 +19,7 @@ use nigel_core::documents::record::{
     record_countersign, record_decline, record_manual_accept, record_manual_change_request,
 };
 use nigel_core::documents::remind::{
-    check_responses, preview_reminder, reminder_target, send_reminder, ReminderContext,
+    check_responses, due_today, preview_reminder, reminder_target, send_reminder, ReminderContext,
 };
 use nigel_core::documents::render::CcClosing;
 use nigel_core::documents::replace::replace_draft_pdf;
@@ -464,9 +464,12 @@ pub fn remind(id: i64, yes: bool, message: Option<String>, today: &str) -> Resul
     if !checked.recorded.is_empty() {
         crate::cli::notify::deliver(&conn);
     }
-    let target = reminder_target(&conn, id)?;
+    let (target, skipped) = due_today(&conn, id, today)?;
+    for note in &skipped {
+        eprintln!("notice: {}", printable(note));
+    }
 
-    let email = preview_reminder(&conn, id, &company, greeting.as_deref())?;
+    let email = preview_reminder(&conn, id, &company, greeting.as_deref(), today)?;
     print!("{}", format_email_preview(&email));
     if !yes {
         let sent_on = target.version.sent_at.as_deref().map_or("", date_part);

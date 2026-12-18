@@ -1735,6 +1735,15 @@ export interface DocumentSignature {
   checksum: string;
 }
 
+export interface DocumentReminder {
+  id: number;
+  versionId: number;
+  role: 'signer' | 'collaborator';
+  name: string;
+  email: string;
+  sentAt: string;
+}
+
 export interface DocumentChangeRequest {
   id: number;
   versionId: number;
@@ -1765,6 +1774,8 @@ export interface DocumentVersionDetail {
   ccs?: DocumentRecipient[];
   signatures: DocumentSignature[];
   changeRequests: DocumentChangeRequest[];
+  /** The reminders emailed about the version, oldest first. Absent from an older server. */
+  reminders?: DocumentReminder[];
   /** The version's PDF is absent from the data directory. */
   fileMissing: boolean;
   /**

@@ -123,6 +123,29 @@ describe("wc-document-timeline", () => {
     );
   });
 
+  it("lists a reminder with who it went to and when, and no evidence", async () => {
+    const el = await mount([
+      {
+        ...V1,
+        events: [
+          {
+            ...ACCEPT,
+            kind: "reminder",
+            role: null,
+            recipientRole: "collaborator",
+            name: "Sam Example",
+            at: "2026-10-12",
+          },
+        ],
+      },
+    ]);
+    const reminder = el.shadowRoot!.querySelector("[data-reminder]")!;
+    expect(reminder.textContent!.replace(/\s+/g, " ").trim()).toBe(
+      "Reminder emailed to Sam Example (collaborator) — 2026-10-12",
+    );
+    expect(reminder.querySelector("[data-evidence]")).toBeNull();
+  });
+
   it("marks an unsent version as a draft", async () => {
     const el = await mount([
       { ...V1, sentAt: null, recipients: [], events: [] },

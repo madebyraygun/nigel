@@ -37,8 +37,8 @@ use crate::documents::lifecycle::{
     republish_after_change, revise_with_republish, withdraw_with_teardown,
 };
 use crate::documents::model::{
-    validate_moment, ChangeRequest, Document, DocumentKind, DocumentListRow, DocumentStatus,
-    DocumentVersion, NewRecipient, Recipient, RecipientRole, Signature,
+    validate_moment, ChangeRequest, Document, DocumentKind, DocumentListRow, DocumentReminder,
+    DocumentStatus, DocumentVersion, NewRecipient, Recipient, RecipientRole, Signature,
 };
 use crate::documents::record::{
     record_countersign, record_decline, record_manual_accept, record_manual_change_request,
@@ -176,6 +176,8 @@ struct VersionDetail {
     ccs: Vec<RecipientDetail>,
     signatures: Vec<Signature>,
     change_requests: Vec<ChangeRequest>,
+    /// The reminders emailed about the version, oldest first.
+    reminders: Vec<DocumentReminder>,
     /// `true` when the version's PDF is absent from the data directory.
     file_missing: bool,
 }
@@ -260,6 +262,7 @@ fn detail_for(conn: &Connection, data_dir: &Path, id: i64) -> ApiResult<Document
                 ccs,
                 signatures: v.signatures,
                 change_requests: v.change_requests,
+                reminders: v.reminders,
             }
         })
         .collect();
@@ -2182,6 +2185,48 @@ mod tests {
             "a CC is not a recipient who responds"
         );
         assert_eq!(mailer.sent.borrow().len(), 2);
+    }
+
+    #[test]
+    fn the_detail_lists_each_versions_reminders() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let conn = crate::db::open_connection(&db_path, None).unwrap();
+        let (publisher, source) = (
+            FakeDocumentPublisher::default(),
+            FakeResponseSource::default(),
+        );
+        super::send_with(
+            &conn,
+            db_path.parent().unwrap(),
+            1,
+            send_request(&[]),
+            "Initech",
+            Some("https://docs.example.test/d/respond"),
+            "2026-10-05",
+            &publisher,
+            &FakeMailer::default(),
+            &source,
+        )
+        .expect("sends");
+        crate::documents::remind::send_reminder(
+            &conn,
+            1,
+            &crate::documents::remind::ReminderContext {
+                company: "Initech",
+                documents_base: FakeDocumentPublisher::BASE,
+                today: "2026-10-12",
+                greeting: None,
+            },
+            &FakeMailer::default(),
+        )
+        .expect("reminds");
+        let detail = super::detail_for(&conn, db_path.parent().unwrap(), 1).expect("detail");
+        let json = serde_json::to_value(&detail).expect("serializes");
+        let reminders = &json["versions"][0]["reminders"];
+        assert_eq!(reminders.as_array().map(Vec::len), Some(1), "{json}");
+        assert_eq!(reminders[0]["role"], "signer");
+        assert_eq!(reminders[0]["sentAt"], "2026-10-12");
     }
 
     #[test]
