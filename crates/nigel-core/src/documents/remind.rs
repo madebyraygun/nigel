@@ -13,10 +13,11 @@ use super::send::RecipientLink;
 use super::store::{
     change_requests, get_document, latest_sent_version, latest_version, recipients, signatures,
 };
+use super::sync::{sync_document, DocumentSyncLine};
 use crate::error::{NigelError, Result};
 use crate::invoicing::client_emails::{document_reminder_email, Composed, DocumentReminderEmail};
 use crate::invoicing::email_templates::{EmailKind, SavedTemplate};
-use crate::invoicing::gateway::{Mailer, OutgoingMail};
+use crate::invoicing::gateway::{DocumentPublisher, Mailer, OutgoingMail, ResponseSource};
 use crate::invoicing::greeting::{
     saved_sign_off, EmailPreview, PreviewEmail, PreviewRole, PREVIEW_LINK_PLACEHOLDER,
 };
@@ -108,6 +109,33 @@ pub fn reminder_target(conn: &Connection, document_id: i64) -> Result<ReminderTa
         version,
         client_name,
         recipients: waiting,
+    })
+}
+
+/// Fetches the document's online responses and records any new one, so nobody
+/// who has already answered is reminded. The launch sync is best-effort and
+/// carries on past a failure; this one refuses the reminder instead, since a
+/// signature it could not fetch may be sitting there. `source` is `None` when
+/// the response store is not configured, which refuses too.
+pub fn check_responses<R: ResponseSource, P: DocumentPublisher>(
+    conn: &Connection,
+    document_id: i64,
+    company: &str,
+    source: Option<&R>,
+    publisher: Option<&P>,
+) -> Result<DocumentSyncLine> {
+    let unchecked = |why: String| {
+        NigelError::Conflict {
+        code: "document_responses_unchecked",
+        message: format!(
+            "No reminder was sent: document #{document_id}'s online responses could not be checked ({why}), and someone may already have signed. Run `nigel document sync`, then try again."
+        ),
+    }
+    };
+    let source = source.ok_or_else(|| unchecked("the response store is not configured".into()))?;
+    sync_document(conn, document_id, company, source, publisher).map_err(|e| match e {
+        NigelError::NotFound(_) => e,
+        other => unchecked(other.to_string()),
     })
 }
 
@@ -241,7 +269,7 @@ pub fn send_reminder<M: Mailer>(
             };
             return Err(NigelError::Other(message));
         }
-        conn.execute(
+        let recorded = conn.execute(
             "INSERT INTO document_reminders (version_id, role, name, email, sent_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -251,7 +279,18 @@ pub fn send_reminder<M: Mailer>(
                 r.email,
                 ctx.today
             ],
-        )?;
+        );
+        if let Err(e) = recorded {
+            let emailed = reminded
+                .iter()
+                .map(|l: &RecipientLink| format_address(Some(&l.name), &l.email))
+                .chain(std::iter::once(to.clone()))
+                .collect::<Vec<_>>();
+            return Err(NigelError::Other(format!(
+                "The reminder to {to} was emailed but could not be recorded ({e}). Emailed so far: {}.",
+                emailed.join(", ")
+            )));
+        }
         notes.extend(note);
         reminded.push(RecipientLink {
             role: r.role,

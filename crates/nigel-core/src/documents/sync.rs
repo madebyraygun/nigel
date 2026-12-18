@@ -134,7 +134,9 @@ struct Fetched {
     response: DocumentResponse,
 }
 
-fn sync_document<R: ResponseSource, P: DocumentPublisher>(
+/// Fetches and records the new online responses to one document's latest
+/// sent version. A fetch that fails is an error.
+pub fn sync_document<R: ResponseSource, P: DocumentPublisher>(
     conn: &Connection,
     id: i64,
     company: &str,

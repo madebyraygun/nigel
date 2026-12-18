@@ -2620,9 +2620,12 @@ the same `--message`, `--no-message` and `--yes`.
 It works only from `sent`, when the document is waiting on the client. A
 draft, a document with changes requested, an accepted, executed, declined or
 withdrawn one, and one being revised (a newer draft after the sent version)
-are refused before anything is emailed. Like other commands it syncs responses
-first, so a signature that has just come in is recorded rather than reminded
-about. Each reminder is recorded with its date and recipient, and
+are refused before anything is emailed. It first fetches this document's
+online responses and records any new one, so a signature that has just come in
+is recorded rather than reminded about; when the responses cannot be fetched,
+it refuses instead of reminding someone who may already have signed. The email
+gives the send date written out ("December 11, 2026") and names the version
+only from version 2 on. Each reminder is recorded with its date and recipient, and
 `nigel document show` lists them under their version. A failure stops at that
 recipient: the ones already emailed are recorded and named.
 

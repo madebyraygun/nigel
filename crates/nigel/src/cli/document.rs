@@ -19,7 +19,7 @@ use nigel_core::documents::record::{
     record_countersign, record_decline, record_manual_accept, record_manual_change_request,
 };
 use nigel_core::documents::remind::{
-    preview_reminder, reminder_target, send_reminder, ReminderContext,
+    check_responses, preview_reminder, reminder_target, send_reminder, ReminderContext,
 };
 use nigel_core::documents::render::CcClosing;
 use nigel_core::documents::replace::replace_draft_pdf;
@@ -427,7 +427,7 @@ pub fn format_remind_summary(title: &str, version: i64, sent_on: &str, people: u
 /// saved document greeting, an empty string none.
 pub fn remind(id: i64, yes: bool, message: Option<String>, today: &str) -> Result<()> {
     let conn = get_connection(&get_data_dir().join("nigel.db"))?;
-    let target = reminder_target(&conn, id)?;
+    reminder_target(&conn, id)?;
     let greeting = resolve_greeting(
         message.as_deref(),
         &document_default(&conn)?,
@@ -452,6 +452,19 @@ pub fn remind(id: i64, yes: bool, message: Option<String>, today: &str) -> Resul
     for caution in cautions {
         eprintln!("notice: {caution}");
     }
+
+    let source = optional_response_source(&config);
+    let checked = check_responses(&conn, id, &company, source.as_ref(), Some(&publisher))?;
+    for response in checked.recorded.iter().chain(&checked.refused) {
+        eprintln!("notice: {}", printable(response));
+    }
+    for warning in &checked.warnings {
+        eprintln!("notice: {}", printable(warning));
+    }
+    if !checked.recorded.is_empty() {
+        crate::cli::notify::deliver(&conn);
+    }
+    let target = reminder_target(&conn, id)?;
 
     let email = preview_reminder(&conn, id, &company, greeting.as_deref())?;
     print!("{}", format_email_preview(&email));

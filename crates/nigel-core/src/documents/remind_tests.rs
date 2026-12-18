@@ -53,7 +53,12 @@ fn the_signer_and_collaborator_get_their_existing_links_and_each_is_recorded() {
     for (mail, r) in sent.iter().zip(&people) {
         let link = document_page_url(FakeDocumentPublisher::BASE, &document.token, &r.token);
         assert!(mail.text.contains(&link), "{}", mail.text);
-        assert!(mail.text.contains("sent on 2026-10-05"), "{}", mail.text);
+        assert!(
+            mail.text
+                .contains("reminder that Website rebuild, sent on October 5, 2026,"),
+            "{}",
+            mail.text
+        );
         assert!(mail.attachments.is_empty());
         assert_eq!(mail.subject, "Reminder: Website rebuild for Initech");
     }
@@ -92,6 +97,121 @@ fn the_signer_and_collaborator_get_their_existing_links_and_each_is_recorded() {
         people.iter().map(|r| r.token.clone()).collect::<Vec<_>>(),
         "every link stays the one first sent"
     );
+}
+
+#[test]
+fn a_revised_document_names_its_version_in_the_reminder() {
+    let (dir, conn) = test_conn();
+    let (id, publisher, source) = sent_document_with_fakes(&conn, dir.path());
+    add_version(&conn, dir.path(), id, &fixture_pdf("v2"), "2026-10-08").unwrap();
+    send_document(
+        &conn,
+        id,
+        &[pat()],
+        &SendContext {
+            data_dir: dir.path(),
+            company: "Initech",
+            response_url: None,
+            today: "2026-10-09",
+            greeting: None,
+            expected_checksum: None,
+        },
+        &publisher,
+        &FakeMailer::default(),
+        &source,
+    )
+    .unwrap();
+    let mailer = FakeMailer::default();
+    send_reminder(&conn, id, &ctx(), &mailer).unwrap();
+    let sent = mailer.sent.borrow();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0]
+            .text
+            .contains("reminder that Website rebuild (version 2), sent on October 9, 2026,"),
+        "{}",
+        sent[0].text
+    );
+}
+
+fn waiting_signature(
+    conn: &rusqlite::Connection,
+    id: i64,
+) -> crate::documents::wire::DocumentResponse {
+    let version = latest_version(conn, id).unwrap();
+    let signer = recipients(conn, version.id)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.role == RecipientRole::Signer)
+        .unwrap();
+    crate::documents::wire::DocumentResponse {
+        action: crate::documents::wire::ResponseAction::Accept,
+        version: version.number,
+        checksum: version.checksum,
+        recipient_token: signer.token,
+        typed_name: Some("Pat Example".into()),
+        title: None,
+        consent: Some(true),
+        note: None,
+        received_at: "2026-10-11T09:00:00Z".into(),
+        ip: Some("203.0.113.7".into()),
+        user_agent: Some("UA".into()),
+    }
+}
+
+#[test]
+fn a_signature_waiting_in_the_store_is_recorded_and_the_reminder_refused() {
+    let (dir, conn) = test_conn();
+    let (id, publisher, source) = sent_document_with_fakes(&conn, dir.path());
+    let document = get_document(&conn, id).unwrap();
+    source.put_response(
+        &document.token,
+        1,
+        &waiting_signature(&conn, id).recipient_token,
+        waiting_signature(&conn, id),
+    );
+
+    let line = check_responses(&conn, id, "Initech", Some(&source), Some(&publisher)).unwrap();
+    assert_eq!(line.recorded.len(), 1);
+    assert_eq!(
+        get_document(&conn, id).unwrap().status,
+        DocumentStatus::Accepted
+    );
+    let mailer = FakeMailer::default();
+    let err = send_reminder(&conn, id, &ctx(), &mailer).unwrap_err();
+    assert_eq!(code(err), "document_accepted");
+    assert!(mailer.sent.borrow().is_empty());
+}
+
+#[test]
+fn a_response_check_that_cannot_reach_the_store_refuses_the_reminder() {
+    let (dir, conn) = test_conn();
+    let (id, publisher, _) = sent_document_with_fakes(&conn, dir.path());
+    let failing = FakeResponseSource {
+        fail_fetch: true,
+        ..FakeResponseSource::default()
+    };
+    let err = check_responses(&conn, id, "Initech", Some(&failing), Some(&publisher)).unwrap_err();
+    let message = err.to_string();
+    assert_eq!(code(err), "document_responses_unchecked");
+    assert!(message.starts_with(&format!(
+        "No reminder was sent: document #{id}'s online responses could not be checked (r2 500: fake fetch refused)"
+    )), "{message}");
+
+    let err = check_responses::<FakeResponseSource, FakeDocumentPublisher>(
+        &conn,
+        id,
+        "Initech",
+        None,
+        Some(&publisher),
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("(the response store is not configured)"),
+        "{err}"
+    );
+    assert_eq!(code(err), "document_responses_unchecked");
 }
 
 #[test]

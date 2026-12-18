@@ -132,6 +132,7 @@ const DOCUMENT_CC: &[&str] = &["documentTitle", "version", "signerName", "ccLine
 const CC_CLOSING: &[&str] = &["documentTitle", "version", "ccLink"];
 const DOCUMENT_REMINDER: &[&str] = &[
     "documentTitle",
+    "documentName",
     "version",
     "sentDate",
     "waitingFor",
@@ -285,7 +286,7 @@ impl EmailKind {
             EmailKind::CcDeclined => "${greeting}\n\nThis document was declined, so it will not be signed. Nothing further is needed from you.\n\n${documentTitle} (version ${version})\n${ccLink}\n\n${signOff}",
             EmailKind::CcWithdrawn => "${greeting}\n\n${companyName} has withdrawn this document, so it will not be signed. Nothing further is needed from you.\n\n${documentTitle} (version ${version})\n${ccLink}\n\n${signOff}",
             EmailKind::Signed => "${greeting}\n\nThis document is now fully signed; ${attached}.\n\n${documentTitle} (version ${version})\n${signedBy}\n${documentLink}\n\n${signOff}",
-            EmailKind::DocumentReminder => "${greeting}\n\nThis is a quick reminder that ${documentTitle} (version ${version}), sent on ${sentDate}, is still waiting for ${waitingFor}. You can review it and respond using your link below.\n\n${documentLink}\n\nIf you've already responded, thank you, and please ignore this.\n\n${signOff}",
+            EmailKind::DocumentReminder => "${greeting}\n\nThis is a quick reminder that ${documentName}, sent on ${sentDate}, is still waiting for ${waitingFor}. You can review it and respond using your link below.\n\n${documentLink}\n\nIf you've already responded, thank you, and please ignore this.\n\n${signOff}",
         }
     }
 
@@ -378,7 +379,10 @@ impl EmailKind {
                 "What is attached: \u{201c}the signed copy is attached\u{201d} or similar."
             }
             (_, "signedBy") => "One line per signature: who signed and when.",
-            (_, "sentDate") => "The date the document was sent.",
+            (_, "documentName") => {
+                "The document's title, with \u{201c}(version 2)\u{201d} after it from the second version on."
+            }
+            (_, "sentDate") => "The date the document was sent, written out: \u{201c}December 11, 2026\u{201d}.",
             (_, "waitingFor") => {
                 "\u{201c}your signature\u{201d} for the signer, \u{201c}your review\u{201d} for a collaborator."
             }

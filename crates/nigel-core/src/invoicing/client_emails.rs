@@ -306,10 +306,16 @@ pub fn document_reminder_email(
         Some(text) => fill_placeholders(text, &names),
         None => hello(e.name),
     };
+    let name = if e.version > 1 {
+        format!("{} (version {})", e.title, e.version)
+    } else {
+        e.title.to_string()
+    };
     let values = TemplateValues::from_greeting(&names, Some(&opening), e.sign_off)
         .with("documentTitle", e.title)
+        .with("documentName", name)
         .with("version", e.version.to_string())
-        .with("sentDate", e.sent_on)
+        .with("sentDate", crate::fmt::long_date(e.sent_on))
         .with("waitingFor", waiting_for(e.role))
         .with("documentLink", e.url);
     let (subject, fell_back) =

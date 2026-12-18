@@ -24,6 +24,14 @@ pub fn money(val: f64) -> String {
 }
 
 /// Format an integer with thousands separators: 1,224
+/// A `YYYY-MM-DD` date as a person writes it, `December 11, 2026`; any other
+/// text comes back as it is.
+pub fn long_date(date: &str) -> String {
+    chrono::NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d")
+        .map(|d| d.format("%B %-d, %Y").to_string())
+        .unwrap_or_else(|_| date.to_string())
+}
+
 pub fn number(val: i64) -> String {
     let negative = val < 0;
     let abs = val.unsigned_abs().to_string();
@@ -101,6 +109,14 @@ fn is_bidi_control(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_date_writes_the_month_out_and_passes_anything_else_through() {
+        assert_eq!(long_date("2026-12-11"), "December 11, 2026");
+        assert_eq!(long_date("2026-03-05"), "March 5, 2026");
+        assert_eq!(long_date(""), "");
+        assert_eq!(long_date("someday"), "someday");
+    }
 
     #[test]
     fn test_slugify() {
