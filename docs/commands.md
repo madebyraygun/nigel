@@ -161,6 +161,8 @@ nigel document send 3 --message "Here is the SOW."   # Open each email with this
 nigel document send 3 --no-message                # Send with no greeting
 nigel document send 3 --yes                       # Skip the confirmation (required when stdin is not a terminal); the emails are still printed
 nigel document replace 3 --file ~/proposal-fixed.pdf  # Swap a draft's PDF, keeping its client, kind and title; refused once sent
+nigel document remind 3                           # Email the signer and collaborators the link they were sent again; only while sent, nothing is republished
+nigel document remind 3 --message "Just checking in." --yes  # Takes --message, --no-message and --yes as send does
 nigel document revise 3 --file ~/proposal-v2.pdf  # New draft version; live pages read "being revised" until it is sent, then "superseded"
 nigel document withdraw 3                         # Replace its pages with a withdrawn notice (--yes skips the prompt); terminal
 nigel document accept 3 --name "Pat Example"      # Record an acceptance received outside the response page (--date)

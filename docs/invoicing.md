@@ -935,6 +935,7 @@ an email with nothing saved goes out in the built-in wording.
 | Declined, to someone copied | `cc-declined` | The signer declines |
 | Withdrawn, to someone copied | `cc-withdrawn` | You withdraw a sent document |
 | Signed copy | `signed` | The document is fully signed |
+| Document reminder | `document-reminder` | You run `nigel document remind` on a sent document |
 
 A payment reminder is one email for every stage. `${dueStatus}` reads "due in
 3 days", "due today" or "2 days overdue", and `${dueSummary}` is the built-in
@@ -2598,6 +2599,35 @@ are removed, the manifest is written back as `closed`, and the version stays an
 unsent draft that can be sent again. Anything the rollback could not undo is
 printed. If emails had already gone out, the addresses are listed and their
 links no longer take responses — tell those people to disregard the email.
+
+### Reminding
+
+```bash
+nigel document remind 3                    # Confirm, then email the reminders
+nigel document remind 3 --message "Just checking in on this."
+nigel document remind 3 --no-message --yes
+```
+
+`remind` emails the signer and each collaborator of the latest sent version
+the link they were already sent, from the same address as the send. It makes
+no new version and publishes nothing, so the live pages and the manifest stay
+exactly as they are. The people copied are not reminded. Each email uses the
+`document-reminder` template, which says when the document was sent and asks
+the signer for their signature and a collaborator for their review; there is
+no attachment. It prints the emails and asks first, as `send` does, and takes
+the same `--message`, `--no-message` and `--yes`.
+
+It works only from `sent`, when the document is waiting on the client. A
+draft, a document with changes requested, an accepted, executed, declined or
+withdrawn one, and one being revised (a newer draft after the sent version)
+are refused before anything is emailed. It first fetches this document's
+online responses and records any new one, so a signature that has just come in
+is recorded rather than reminded about; when the responses cannot be fetched,
+it refuses instead of reminding someone who may already have signed. The email
+gives the send date written out ("December 11, 2026") and names the version
+only from version 2 on. Each reminder is recorded with its date and recipient, and
+`nigel document show` lists them under their version. A failure stops at that
+recipient: the ones already emailed are recorded and named.
 
 ### Revising, recording by hand and withdrawing
 

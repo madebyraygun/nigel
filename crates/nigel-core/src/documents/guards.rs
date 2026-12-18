@@ -16,10 +16,11 @@ pub enum Action {
     Decline,
     Countersign,
     Withdraw,
+    Remind,
 }
 
 impl Action {
-    pub const ALL: [Action; 9] = [
+    pub const ALL: [Action; 10] = [
         Action::Edit,
         Action::Replace,
         Action::Send,
@@ -29,6 +30,7 @@ impl Action {
         Action::Decline,
         Action::Countersign,
         Action::Withdraw,
+        Action::Remind,
     ];
 
     pub fn allowed_from(self) -> &'static [DocumentStatus] {
@@ -36,7 +38,7 @@ impl Action {
         match self {
             Action::Edit | Action::Replace | Action::Send => &[Draft],
             Action::Revise | Action::Accept | Action::Decline => &[Sent, ChangesRequested],
-            Action::RequestChanges => &[Sent],
+            Action::RequestChanges | Action::Remind => &[Sent],
             Action::Countersign => &[Accepted],
             Action::Withdraw => &[Draft, Sent, ChangesRequested],
         }
@@ -53,6 +55,7 @@ impl Action {
             Action::Decline => "declined",
             Action::Countersign => "countersigned",
             Action::Withdraw => "withdrawn",
+            Action::Remind => "sent a reminder",
         }
     }
 }
@@ -106,7 +109,7 @@ mod tests {
     fn the_guard_table_matches_the_spec() {
         use Action::*;
         use DocumentStatus::*;
-        let expected: [(Action, &[DocumentStatus]); 9] = [
+        let expected: [(Action, &[DocumentStatus]); 10] = [
             (Edit, &[Draft]),
             (Replace, &[Draft]),
             (Send, &[Draft]),
@@ -116,6 +119,7 @@ mod tests {
             (Decline, &[Sent, ChangesRequested]),
             (Countersign, &[Accepted]),
             (Withdraw, &[Draft, Sent, ChangesRequested]),
+            (Remind, &[Sent]),
         ];
         for (action, allowed) in expected {
             for status in DocumentStatus::ALL {

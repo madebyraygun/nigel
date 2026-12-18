@@ -355,6 +355,17 @@ fn dispatch(command: Commands) -> error::Result<()> {
                 cli::greeting_arg(message.as_deref(), no_message),
                 &cli::today(),
             ),
+            DocumentCommands::Remind {
+                id,
+                yes,
+                message,
+                no_message,
+            } => cli::document::remind(
+                id,
+                yes,
+                cli::greeting_arg(message.as_deref(), no_message),
+                &cli::today(),
+            ),
             DocumentCommands::Sync => cli::document::sync(),
             DocumentCommands::Replace { id, file } => {
                 cli::document::replace(id, &file, &cli::today())

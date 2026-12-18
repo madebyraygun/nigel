@@ -747,6 +747,28 @@ const MIGRATIONS: &[Migration] = &[
             Ok(())
         },
     },
+    Migration {
+        version: 29,
+        description:
+            "documents: each reminder emailed to a signer or collaborator of a sent version",
+        // The name and address are kept as they were emailed, so the history
+        // reads the same whatever later happens to the recipient rows.
+        up: |conn| {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS document_reminders (
+                     id INTEGER PRIMARY KEY,
+                     version_id INTEGER NOT NULL REFERENCES document_versions(id),
+                     role TEXT NOT NULL CHECK (role IN ('signer', 'collaborator')),
+                     name TEXT NOT NULL,
+                     email TEXT NOT NULL,
+                     sent_at TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_document_reminders_version
+                     ON document_reminders(version_id);",
+            )?;
+            Ok(())
+        },
+    },
 ];
 
 pub const LATEST_VERSION: u32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -2323,7 +2345,7 @@ mod tests {
         run_migrations(&conn).unwrap();
         set_metadata(&conn, "schema_version", "27").unwrap();
         run_migrations(&conn).unwrap();
-        assert_eq!(get_schema_version(&conn).unwrap(), 28);
+        assert_eq!(get_schema_version(&conn).unwrap(), LATEST_VERSION);
         conn.execute_batch(
             "INSERT INTO clients (name) VALUES ('Cedar Systems');
              INSERT INTO document_kinds (name) VALUES ('Memo');
@@ -2350,11 +2372,11 @@ mod tests {
     #[test]
     fn books_at_v28_still_open_with_the_migrations_a_v27_binary_ships() {
         let (_dir, conn) = test_db();
-        assert_eq!(get_schema_version(&conn).unwrap(), 28);
+        assert_eq!(get_schema_version(&conn).unwrap(), LATEST_VERSION);
         let v27 = &MIGRATIONS[..27];
         assert_eq!(v27.last().unwrap().version, 27);
         apply_migrations(&conn, v27).unwrap();
-        assert_eq!(get_schema_version(&conn).unwrap(), 28);
+        assert_eq!(get_schema_version(&conn).unwrap(), LATEST_VERSION);
         let recipient_columns: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('document_recipients')",
@@ -2371,6 +2393,26 @@ mod tests {
             )
             .unwrap();
         assert!(role_check.contains("role IN ('signer', 'collaborator')"));
+    }
+
+    #[test]
+    fn v29_adds_the_document_reminders_table_and_is_replayable() {
+        let (_dir, conn) = test_db();
+        assert_eq!(get_schema_version(&conn).unwrap(), 29);
+        conn.execute_batch("DROP TABLE document_reminders;")
+            .unwrap();
+        set_metadata(&conn, "schema_version", "28").unwrap();
+        run_migrations(&conn).unwrap();
+        set_metadata(&conn, "schema_version", "28").unwrap();
+        run_migrations(&conn).unwrap();
+        assert_eq!(get_schema_version(&conn).unwrap(), 29);
+        assert!(table_exists(&conn, "document_reminders"));
+        let cc_role = conn.execute(
+            "INSERT INTO document_reminders (version_id, role, name, email, sent_at)
+             VALUES (1, 'cc', 'Sam Example', 'sam@cedar.test', '2026-12-01')",
+            [],
+        );
+        assert!(cc_role.is_err(), "a CC is never reminded");
     }
 
     #[test]

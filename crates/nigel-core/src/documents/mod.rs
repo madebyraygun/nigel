@@ -13,6 +13,7 @@ pub mod model;
 #[cfg(test)]
 mod race_tests;
 pub mod record;
+pub mod remind;
 pub mod render;
 pub mod replace;
 pub mod send;

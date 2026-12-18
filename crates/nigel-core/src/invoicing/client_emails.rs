@@ -14,7 +14,7 @@ use crate::documents::render::{
 use crate::error::{NigelError, Result};
 use crate::invoicing::document::{money, MoneySummary};
 use crate::invoicing::email_templates::{
-    subject_fallback_note, EmailKind, SavedTemplate, TemplateValues,
+    fill_body, fill_subject, subject_fallback_note, EmailKind, SavedTemplate, TemplateValues,
 };
 use crate::invoicing::gateway::{Mailer, OutgoingMail};
 use crate::invoicing::greeting::{
@@ -263,6 +263,73 @@ pub fn document_email(
     }
 }
 
+/// What a document reminder is made from.
+pub struct DocumentReminderEmail<'a> {
+    pub company: &'a str,
+    pub client_name: &'a str,
+    pub title: &'a str,
+    pub version: i64,
+    /// The day the version was sent, `YYYY-MM-DD`.
+    pub sent_on: &'a str,
+    pub role: RecipientRole,
+    pub name: &'a str,
+    pub url: &'a str,
+    /// The reminder's greeting, its placeholders unfilled; `None` greets the
+    /// recipient by name.
+    pub greeting: Option<&'a str>,
+    pub sign_off: Option<&'a str>,
+}
+
+/// What a reminder asks of `role`.
+fn waiting_for(role: RecipientRole) -> &'static str {
+    match role {
+        RecipientRole::Signer => "your signature",
+        RecipientRole::Collaborator | RecipientRole::Cc => "your review",
+    }
+}
+
+/// A reminder to one signer or collaborator. Its built-in wording is the
+/// default template filled, so the two cannot drift apart.
+pub fn document_reminder_email(
+    template: &SavedTemplate,
+    e: &DocumentReminderEmail<'_>,
+) -> Composed {
+    let kind = EmailKind::DocumentReminder;
+    let names = GreetingValues {
+        full_name: e.name.to_string(),
+        client_name: e.client_name.to_string(),
+        company_name: e.company.to_string(),
+        document_title: e.title.to_string(),
+        ..GreetingValues::default()
+    };
+    let opening = match e.greeting {
+        Some(text) => fill_placeholders(text, &names),
+        None => hello(e.name),
+    };
+    let name = if e.version > 1 {
+        format!("{} (version {})", e.title, e.version)
+    } else {
+        e.title.to_string()
+    };
+    let values = TemplateValues::from_greeting(&names, Some(&opening), e.sign_off)
+        .with("documentTitle", e.title)
+        .with("documentName", name)
+        .with("version", e.version.to_string())
+        .with("sentDate", crate::fmt::long_date(e.sent_on))
+        .with("waitingFor", waiting_for(e.role))
+        .with("documentLink", e.url);
+    let (subject, fell_back) =
+        template.subject(&values, || fill_subject(kind.default_subject(), &values));
+    let body = template.body(kind, &values, || {
+        fill_body(kind, kind.default_body(), &values)
+    });
+    Composed {
+        subject,
+        body,
+        note: fell_back.then(|| subject_fallback_note(kind)),
+    }
+}
+
 /// What a CC's closing note is made from.
 pub struct CcClosingEmail<'a> {
     pub closing: CcClosing,
@@ -397,6 +464,7 @@ fn sample_invoice() -> (Invoice, Vec<InvoiceLineItem>) {
 }
 
 const SAMPLE_DOCUMENT: &str = "Website rebuild proposal";
+const SAMPLE_SENT_ON: &str = "2026-11-12";
 
 /// Days from the due date the sample reminders are written for: one this
 /// many days before it, a heads-up, and one this many days after, a chase.
@@ -556,6 +624,30 @@ pub fn sample(
                 },
             );
             (PreviewRole::Cc, composed, Vec::new())
+        }
+        EmailKind::DocumentReminder => {
+            let greeting = GreetingKind::Document.saved_default(conn)?;
+            let greeting = crate::invoicing::greeting::resolve_greeting(
+                None,
+                &greeting,
+                GreetingKind::Document,
+            )?;
+            let composed = document_reminder_email(
+                template,
+                &DocumentReminderEmail {
+                    company,
+                    client_name: SAMPLE_CLIENT,
+                    title: SAMPLE_DOCUMENT,
+                    version: 1,
+                    sent_on: SAMPLE_SENT_ON,
+                    role: RecipientRole::Signer,
+                    name: SAMPLE_CONTACT,
+                    url: link,
+                    greeting: greeting.as_deref(),
+                    sign_off,
+                },
+            );
+            (PreviewRole::Signer, composed, Vec::new())
         }
         EmailKind::Signed => {
             let signed_by = [crate::documents::render::signed_by_line(
