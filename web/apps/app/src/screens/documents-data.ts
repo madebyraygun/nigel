@@ -100,7 +100,21 @@ function eventsOf(version: DocumentVersionDetail): TimelineEvent[] {
     userAgent: c.userAgent,
     note: c.note,
   }));
-  return [...signatures, ...requests].sort((a, b) => a.at.localeCompare(b.at));
+  const reminders: TimelineEvent[] = (version.reminders ?? []).map((r) => ({
+    kind: 'reminder',
+    role: null,
+    recipientRole: r.role,
+    name: r.name,
+    email: r.email,
+    method: 'manual',
+    at: r.sentAt,
+    typedName: null,
+    title: null,
+    ip: null,
+    userAgent: null,
+    note: null,
+  }));
+  return [...signatures, ...requests, ...reminders].sort((a, b) => a.at.localeCompare(b.at));
 }
 
 /** Every version, newest first, with its responses in the order they happened. */

@@ -59,6 +59,21 @@ const COUNTERSIGN: TimelineEvent = {
   note: null,
 };
 
+const REMINDER: TimelineEvent = {
+  kind: "reminder",
+  role: null,
+  recipientRole: "signer",
+  name: "Pat Example",
+  email: "pat@cedar.test",
+  method: "manual",
+  at: "2026-10-12",
+  typedName: null,
+  title: null,
+  ip: null,
+  userAgent: null,
+  note: null,
+};
+
 const REVISED: TimelineVersion = {
   ...SENT,
   number: 2,
@@ -100,6 +115,26 @@ const preview: Preview = {
       render: () =>
         html`<wc-document-timeline
           .versions=${[{ ...SENT, events: [CHANGE] }]}
+        ></wc-document-timeline>`,
+    },
+    {
+      name: "sent-and-reminded",
+      render: () =>
+        html`<wc-document-timeline
+          .versions=${[
+            {
+              ...SENT,
+              events: [
+                REMINDER,
+                {
+                  ...REMINDER,
+                  recipientRole: "collaborator",
+                  name: "Sam Example",
+                  email: "sam@cedar.test",
+                },
+              ],
+            },
+          ]}
         ></wc-document-timeline>`,
     },
     {

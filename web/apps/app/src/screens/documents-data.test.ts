@@ -135,6 +135,34 @@ describe('documentTableRows', () => {
 describe('timelineVersions', () => {
   const signer = { id: 1, versionId: 2, role: 'signer' as const, name: 'Pat Example', email: 'pat@cedar.test', position: 0, pageUrl: null };
 
+  it('puts each reminder in the history with who it went to', () => {
+    const v1 = version({
+      id: 1,
+      number: 1,
+      sentAt: '2026-10-05',
+      recipients: [signer],
+      reminders: [
+        { id: 1, versionId: 1, role: 'signer', name: 'Pat Example', email: 'pat@cedar.test', sentAt: '2026-10-12' },
+      ],
+    });
+    const [timeline] = timelineVersions(detail([v1]));
+    expect(timeline.events).toEqual([
+      expect.objectContaining({
+        kind: 'reminder',
+        recipientRole: 'signer',
+        name: 'Pat Example',
+        at: '2026-10-12',
+      }),
+    ]);
+  });
+
+  it('reads a version with no reminders field, from an older server, as none', () => {
+    const v1 = version({ id: 1, number: 1, recipients: [signer] });
+    delete (v1 as { reminders?: unknown }).reminders;
+    const [timeline] = timelineVersions(detail([v1]));
+    expect(timeline.events).toEqual([]);
+  });
+
   it('lists versions newest first with events in time order', () => {
     const v2 = version({
       id: 2,
