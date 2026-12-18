@@ -8,7 +8,7 @@ export interface TimelineRecipient {
 }
 
 export interface TimelineEvent {
-  kind: "signature" | "change_request";
+  kind: "signature" | "change_request" | "reminder";
   role: "client" | "countersign" | null;
   name: string;
   email: string | null;
@@ -20,6 +20,8 @@ export interface TimelineEvent {
   ip: string | null;
   userAgent: string | null;
   note: string | null;
+  /** Who a reminder was emailed to, for a `reminder` event. */
+  recipientRole?: "signer" | "collaborator";
 }
 
 export interface TimelineVersion {
@@ -122,7 +124,17 @@ export class WcDocumentTimeline extends LitElement {
   @property({ attribute: false })
   versions: TimelineVersion[] = [];
 
+  private renderReminder(event: TimelineEvent) {
+    const who = event.recipientRole ? ` (${event.recipientRole})` : "";
+    return html`
+      <li class="event" data-event data-reminder>
+        <div>Reminder emailed to ${event.name}${who} — ${event.at}</div>
+      </li>
+    `;
+  }
+
   private renderEvent(event: TimelineEvent) {
+    if (event.kind === "reminder") return this.renderReminder(event);
     const evidence =
       event.method === "online"
         ? [
@@ -134,8 +146,9 @@ export class WcDocumentTimeline extends LitElement {
     return html`
       <li class="event" data-event>
         <div>
-          ${eventVerb(event)} by ${event.name}${event.title ? `, ${event.title}` : ""}
-          — ${event.method}, ${event.at}
+          ${eventVerb(event)} by
+          ${event.name}${event.title ? `, ${event.title}` : ""} —
+          ${event.method}, ${event.at}
         </div>
         ${
           evidence.length > 0
