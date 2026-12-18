@@ -143,6 +143,7 @@ describe('timelineVersions', () => {
       recipients: [signer],
       reminders: [
         { id: 1, versionId: 1, role: 'signer', name: 'Pat Example', email: 'pat@cedar.test', sentAt: '2026-10-12' },
+        { id: 2, versionId: 1, role: 'cc', name: 'Lee Example', email: 'lee@cedar.test', sentAt: '2026-10-12' },
       ],
     });
     const [timeline] = timelineVersions(detail([v1]));
@@ -151,6 +152,12 @@ describe('timelineVersions', () => {
         kind: 'reminder',
         recipientRole: 'signer',
         name: 'Pat Example',
+        at: '2026-10-12',
+      }),
+      expect.objectContaining({
+        kind: 'reminder',
+        recipientRole: 'cc',
+        name: 'Lee Example',
         at: '2026-10-12',
       }),
     ]);

@@ -132,6 +132,12 @@ const preview: Preview = {
                   name: "Sam Example",
                   email: "sam@cedar.test",
                 },
+                {
+                  ...REMINDER,
+                  recipientRole: "cc",
+                  name: "Lee Example",
+                  email: "lee@cedar.test",
+                },
               ],
             },
           ]}

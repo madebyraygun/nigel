@@ -21,7 +21,7 @@ export interface TimelineEvent {
   userAgent: string | null;
   note: string | null;
   /** Who a reminder was emailed to, for a `reminder` event. */
-  recipientRole?: "signer" | "collaborator";
+  recipientRole?: "signer" | "collaborator" | "cc";
 }
 
 export interface TimelineVersion {

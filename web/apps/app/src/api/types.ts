@@ -1738,7 +1738,7 @@ export interface DocumentSignature {
 export interface DocumentReminder {
   id: number;
   versionId: number;
-  role: 'signer' | 'collaborator';
+  role: 'signer' | 'collaborator' | 'cc';
   name: string;
   email: string;
   sentAt: string;

@@ -14,7 +14,7 @@ use super::model::{Document, DocumentStatus, DocumentVersion, Recipient, Recipie
 use super::send::RecipientLink;
 use super::store::{
     cc_recipients, change_requests, get_document, latest_sent_version, latest_version, recipients,
-    signatures,
+    reminders, signatures,
 };
 use super::sync::{sync_document, DocumentSyncLine};
 use crate::error::{NigelError, Result};
@@ -235,15 +235,56 @@ fn compose(
     )
 }
 
-/// The reminders [`send_reminder`] would email, each link as
+/// [`reminder_target`] without anyone already reminded about the version on
+/// `today`, and a note for each one left out, so running the command again
+/// after a partial failure emails only the people it missed. Refused when that
+/// leaves nobody.
+pub fn due_today(
+    conn: &Connection,
+    document_id: i64,
+    today: &str,
+) -> Result<(ReminderTarget, Vec<String>)> {
+    let mut target = reminder_target(conn, document_id)?;
+    let reminded: Vec<String> = reminders(conn, target.version.id)?
+        .into_iter()
+        .filter(|r| r.sent_at == today)
+        .map(|r| r.email.trim().to_lowercase())
+        .collect();
+    let (skipped, due): (Vec<Recipient>, Vec<Recipient>) = target
+        .recipients
+        .into_iter()
+        .partition(|r| reminded.contains(&r.email.trim().to_lowercase()));
+    if due.is_empty() {
+        return Err(NigelError::Conflict {
+            code: "document_already_reminded",
+            message: format!(
+                "Everyone waiting on document #{document_id} was already reminded today; nothing was sent."
+            ),
+        });
+    }
+    target.recipients = due;
+    let notes = skipped
+        .iter()
+        .map(|r| {
+            format!(
+                "{} was already reminded today, so is not emailed again.",
+                format_address(Some(&r.name), &r.email)
+            )
+        })
+        .collect();
+    Ok((target, notes))
+}
+
+/// The reminders [`send_reminder`] would email on `today`, each link as
 /// [`PREVIEW_LINK_PLACEHOLDER`]. Reads the database and nothing else.
 pub fn preview_reminder(
     conn: &Connection,
     document_id: i64,
     company: &str,
     greeting: Option<&str>,
+    today: &str,
 ) -> Result<EmailPreview> {
-    let target = reminder_target(conn, document_id)?;
+    let (target, _) = due_today(conn, document_id, today)?;
     let templates = ReminderTemplates::load(conn)?;
     let sign_off = saved_sign_off(conn)?;
     let emails = target
@@ -280,9 +321,9 @@ pub fn preview_reminder(
     })
 }
 
-/// Emails each person [`reminder_target`] names their existing link, and
-/// records a reminder for each one emailed. A failure to reach the signer or
-/// a collaborator stops there, and the ones already emailed stay recorded and
+/// Emails each person [`due_today`] names their existing link, and records a
+/// reminder for each one emailed. A failure to reach the signer or a
+/// collaborator stops there, and the ones already emailed stay recorded and
 /// are named in the error. A CC who cannot be emailed is a warning, as on the
 /// send: the people asked to respond have their reminders by then.
 pub fn send_reminder<M: Mailer>(
@@ -291,11 +332,10 @@ pub fn send_reminder<M: Mailer>(
     ctx: &ReminderContext<'_>,
     mailer: &M,
 ) -> Result<ReminderOutcome> {
-    let target = reminder_target(conn, document_id)?;
+    let (target, mut notes) = due_today(conn, document_id, ctx.today)?;
     let templates = ReminderTemplates::load(conn)?;
     let sign_off = saved_sign_off(conn)?;
     let mut reminded = Vec::with_capacity(target.recipients.len());
-    let mut notes = Vec::new();
     let mut warnings = Vec::new();
     for r in &target.recipients {
         let url = document_page_url(ctx.documents_base, &target.document.token, &r.token);
@@ -335,7 +375,7 @@ pub fn send_reminder<M: Mailer>(
                 format!("The reminder to {to} could not be sent: {e}")
             } else {
                 format!(
-                    "The reminder to {to} could not be sent: {e}. Already reminded, and recorded: {}.",
+                    "The reminder to {to} could not be sent: {e}. Already reminded, and recorded: {}. Running it again today emails only the rest.",
                     already.join(", ")
                 )
             };

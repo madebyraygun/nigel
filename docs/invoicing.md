@@ -2638,10 +2638,13 @@ is recorded rather than reminded about; when the responses cannot be fetched,
 it refuses instead of reminding someone who may already have signed. The email
 gives the send date written out ("December 11, 2026") and names the version
 only from version 2 on. Each reminder is recorded with its date and recipient, and
-`nigel document show` lists them under their version. A failure to email the
-signer or a collaborator stops there: the ones already emailed are recorded
-and named. A CC who cannot be emailed is a warning with their link, and the
-rest stand.
+`nigel document show` and the document's history list them under their
+version. Nobody is reminded twice on one day: a run leaves out anyone already
+reminded about the version that day, CCs included, and says so, and is refused
+when that leaves nobody. A failure to email the signer or a collaborator stops
+there: the ones already emailed are recorded and named, so running it again
+the same day emails only the rest. A CC who cannot be emailed is a warning
+with their link, and the rest stand.
 
 ### Revising, recording by hand and withdrawing
 
