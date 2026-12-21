@@ -1288,6 +1288,10 @@ client's name, every version, and what may be done to it next:
       ],
       "signatures": [],
       "changeRequests": [],
+      "reminders": [
+        { "id": 1, "versionId": 5, "role": "signer", "name": "Pat Example",
+          "email": "pat@acme.test", "sentAt": "2026-10-09" }
+      ],
       "fileMissing": false }
   ],
   "canEdit": false, "canReplace": false, "canSend": false, "canRevise": true, "canAccept": true,
@@ -1295,6 +1299,10 @@ client's name, every version, and what may be done to it next:
   "canWithdraw": true, "canRepublishSigningRecord": false
 }
 ```
+
+`reminders` lists each reminder `nigel document remind` emailed about the
+version, oldest first: who it went to (`role` is `signer` or `collaborator`)
+and the day it was sent.
 
 A signature carries `role` (`client` or `countersign`), `method` (`online` or
 `manual`), `name`, `title` (the role they signed in, or `null`), `signedAt`, the

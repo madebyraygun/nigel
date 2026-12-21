@@ -215,13 +215,71 @@ fn a_response_check_that_cannot_reach_the_store_refuses_the_reminder() {
 }
 
 #[test]
-fn a_second_reminder_is_recorded_beside_the_first() {
+fn a_reminder_on_a_later_day_is_recorded_beside_the_first() {
     let (dir, conn) = test_conn();
     let (id, _, _) = sent_document_with_fakes(&conn, dir.path());
     send_reminder(&conn, id, &ctx(), &FakeMailer::default()).unwrap();
-    send_reminder(&conn, id, &ctx(), &FakeMailer::default()).unwrap();
+    let later = ReminderContext {
+        today: "2026-10-19",
+        ..ctx()
+    };
+    let mailer = FakeMailer::default();
+    send_reminder(&conn, id, &later, &mailer).unwrap();
+    assert_eq!(mailer.sent.borrow().len(), 2);
     let record = document_record(&conn, id).unwrap();
     assert_eq!(record.versions[0].reminders.len(), 4);
+}
+
+#[test]
+fn a_retry_the_same_day_emails_only_the_people_missed() {
+    let (dir, conn) = test_conn();
+    let (id, _, _) = sent_document_with_fakes(&conn, dir.path());
+    let failing = FakeMailer {
+        fail_on_call: Some(1),
+        ..FakeMailer::default()
+    };
+    send_reminder(&conn, id, &ctx(), &failing).unwrap_err();
+
+    let preview = preview_reminder(&conn, id, "Initech", None, "2026-10-12").unwrap();
+    assert_eq!(preview.emails.len(), 1);
+    assert_eq!(preview.emails[0].to, "Sam Example <sam@cedar.test>");
+
+    let mailer = FakeMailer::default();
+    let outcome = send_reminder(&conn, id, &ctx(), &mailer).unwrap();
+    let sent = mailer.sent.borrow();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].to, "Sam Example <sam@cedar.test>");
+    assert_eq!(
+        outcome.warnings,
+        ["Pat Example <pat@cedar.test> was already reminded today, so is not emailed again."]
+    );
+    assert_eq!(
+        document_record(&conn, id).unwrap().versions[0]
+            .reminders
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn a_second_run_the_same_day_sends_nothing_and_says_so() {
+    let (dir, conn) = test_conn();
+    let (id, _, _) = sent_document_with_fakes(&conn, dir.path());
+    send_reminder(&conn, id, &ctx(), &FakeMailer::default()).unwrap();
+    let mailer = FakeMailer::default();
+    let err = send_reminder(&conn, id, &ctx(), &mailer).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!("Everyone waiting on document #{id} was already reminded today; nothing was sent.")
+    );
+    assert_eq!(code(err), "document_already_reminded");
+    assert!(mailer.sent.borrow().is_empty());
+    assert_eq!(
+        document_record(&conn, id).unwrap().versions[0]
+            .reminders
+            .len(),
+        2
+    );
 }
 
 fn lee() -> NewRecipient {
@@ -278,7 +336,7 @@ fn the_people_copied_are_reminded_last_with_their_own_read_only_link() {
         document_page_url(FakeDocumentPublisher::BASE, &document.token, &r.token)
     };
 
-    let preview = preview_reminder(&conn, id, "Initech", None).unwrap();
+    let preview = preview_reminder(&conn, id, "Initech", None, "2026-10-12").unwrap();
     let mailer = FakeMailer::default();
     let outcome = send_reminder(&conn, id, &ctx(), &mailer).unwrap();
     let sent = mailer.sent.borrow();
@@ -363,6 +421,79 @@ fn the_cc_reminder_is_its_own_template_and_can_be_edited() {
         sent[1].text.starts_with("Hello Lee Example, Copy: "),
         "{}",
         sent[1].text
+    );
+}
+
+#[test]
+fn the_same_day_skip_covers_the_people_copied() {
+    let (dir, conn) = test_conn();
+    let id = sent_to(&conn, dir.path(), &[pat(), lee()], None);
+    let failing = FakeMailer {
+        fail_on_call: Some(1),
+        ..FakeMailer::default()
+    };
+    send_reminder(&conn, id, &ctx(), &failing).unwrap();
+
+    let preview = preview_reminder(&conn, id, "Initech", None, "2026-10-12").unwrap();
+    assert_eq!(
+        preview
+            .emails
+            .iter()
+            .map(|e| e.to.as_str())
+            .collect::<Vec<_>>(),
+        ["Lee Example <lee@cedar.test>"],
+        "only the CC the first run missed"
+    );
+    let mailer = FakeMailer::default();
+    let outcome = send_reminder(&conn, id, &ctx(), &mailer).unwrap();
+    assert_eq!(
+        mailer
+            .sent
+            .borrow()
+            .iter()
+            .map(|m| m.to.as_str())
+            .collect::<Vec<_>>(),
+        ["Lee Example <lee@cedar.test>"]
+    );
+    assert_eq!(
+        outcome.warnings,
+        ["Pat Example <pat@cedar.test> was already reminded today, so is not emailed again."]
+    );
+
+    let again = FakeMailer::default();
+    let err = send_reminder(&conn, id, &ctx(), &again).unwrap_err();
+    assert_eq!(code(err), "document_already_reminded");
+    assert!(
+        again.sent.borrow().is_empty(),
+        "the CC is not emailed twice"
+    );
+    assert_eq!(
+        document_record(&conn, id).unwrap().versions[0]
+            .reminders
+            .iter()
+            .map(|r| (r.role, r.email.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (RecipientRole::Signer, "pat@cedar.test"),
+            (RecipientRole::Cc, "lee@cedar.test"),
+        ]
+    );
+
+    let tomorrow = FakeMailer::default();
+    send_reminder(
+        &conn,
+        id,
+        &ReminderContext {
+            today: "2026-10-13",
+            ..ctx()
+        },
+        &tomorrow,
+    )
+    .unwrap();
+    assert_eq!(
+        tomorrow.sent.borrow().len(),
+        2,
+        "a later day reminds them all"
     );
 }
 
@@ -526,7 +657,7 @@ fn a_document_not_waiting_on_the_client_is_refused_and_nobody_is_emailed() {
     for (id, expected) in cases {
         let err = send_reminder(&conn, id, &ctx(), &mailer).unwrap_err();
         assert_eq!(code(err), expected, "document {id}");
-        let err = preview_reminder(&conn, id, "Initech", None).unwrap_err();
+        let err = preview_reminder(&conn, id, "Initech", None, "2026-10-12").unwrap_err();
         assert_eq!(code(err), expected, "preview of document {id}");
     }
     assert!(mailer.sent.borrow().is_empty());
@@ -565,7 +696,7 @@ fn the_preview_reads_as_the_reminder_sent() {
     )
     .unwrap();
     let greeting = Some("Hi ${firstName},");
-    let preview = preview_reminder(&conn, id, "Initech", greeting).unwrap();
+    let preview = preview_reminder(&conn, id, "Initech", greeting, "2026-10-12").unwrap();
     let mailer = FakeMailer::default();
     let outcome =
         send_reminder(&conn, id, &ReminderContext { greeting, ..ctx() }, &mailer).unwrap();
