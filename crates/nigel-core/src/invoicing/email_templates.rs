@@ -62,6 +62,11 @@ pub enum EmailKind {
     /// To someone copied, when a reminder goes out: the document still
     /// waits on its signer, who has been reminded, with their read-only link.
     DocumentReminderCc,
+    /// To a signer or collaborator, when the operator withdrew a document
+    /// they were sent.
+    DocumentWithdrawn,
+    /// To whoever an invoice was emailed to, when it is voided.
+    InvoiceVoided,
 }
 
 /// Which half of a template.
@@ -103,6 +108,7 @@ const MULTI_LINE: &[&str] = &[
     "paymentInstructions",
     "ccLine",
     "signedBy",
+    "note",
 ];
 
 const INVOICE: &[&str] = &[
@@ -132,7 +138,22 @@ const REMINDER: &[&str] = &[
 const DOCUMENT_SIGNER: &[&str] = &["documentTitle", "version", "ccLine", "signingLink"];
 const DOCUMENT_COLLABORATOR: &[&str] = &["documentTitle", "version", "ccLine", "reviewLink"];
 const DOCUMENT_CC: &[&str] = &["documentTitle", "version", "signerName", "ccLine", "ccLink"];
-const CC_CLOSING: &[&str] = &["documentTitle", "version", "ccLink"];
+const CC_DECLINED: &[&str] = &["documentTitle", "version", "ccLink"];
+const CC_WITHDRAWN: &[&str] = &["documentTitle", "version", "ccLink", "note"];
+const DOCUMENT_WITHDRAWN: &[&str] = &[
+    "documentTitle",
+    "documentName",
+    "version",
+    "sentDate",
+    "note",
+];
+const INVOICE_VOIDED: &[&str] = &[
+    "invoiceNumber",
+    "invoiceTotal",
+    "sentDate",
+    "payLinkStatus",
+    "note",
+];
 const DOCUMENT_REMINDER: &[&str] = &[
     "documentTitle",
     "documentName",
@@ -158,7 +179,7 @@ const SIGNED: &[&str] = &[
 ];
 
 impl EmailKind {
-    pub const ALL: [EmailKind; 10] = [
+    pub const ALL: [EmailKind; 12] = [
         EmailKind::Invoice,
         EmailKind::Reminder,
         EmailKind::DocumentSigner,
@@ -169,6 +190,8 @@ impl EmailKind {
         EmailKind::Signed,
         EmailKind::DocumentReminder,
         EmailKind::DocumentReminderCc,
+        EmailKind::DocumentWithdrawn,
+        EmailKind::InvoiceVoided,
     ];
 
     /// The name the CLI and the API know the email by.
@@ -184,6 +207,8 @@ impl EmailKind {
             EmailKind::Signed => "signed",
             EmailKind::DocumentReminder => "document-reminder",
             EmailKind::DocumentReminderCc => "document-reminder-cc",
+            EmailKind::DocumentWithdrawn => "document-withdrawn",
+            EmailKind::InvoiceVoided => "invoice-voided",
         }
     }
 
@@ -204,6 +229,8 @@ impl EmailKind {
             EmailKind::Signed => "Signed copy",
             EmailKind::DocumentReminder => "Document reminder",
             EmailKind::DocumentReminderCc => "Document reminder, to someone copied",
+            EmailKind::DocumentWithdrawn => "Withdrawn, to the signer and collaborators",
+            EmailKind::InvoiceVoided => "Invoice voided",
         }
     }
 
@@ -236,6 +263,12 @@ impl EmailKind {
             EmailKind::DocumentReminderCc => {
                 "Tells the people copied that a sent document is still waiting for signature and the signer has been reminded, with their read-only link."
             }
+            EmailKind::DocumentWithdrawn => {
+                "Tells the signer and collaborators of a sent document that you withdrew it."
+            }
+            EmailKind::InvoiceVoided => {
+                "Tells the people an invoice was emailed to that it is cancelled and nothing is owed on it."
+            }
         }
     }
 
@@ -246,7 +279,10 @@ impl EmailKind {
             EmailKind::DocumentSigner => DOCUMENT_SIGNER,
             EmailKind::DocumentCollaborator => DOCUMENT_COLLABORATOR,
             EmailKind::DocumentCc => DOCUMENT_CC,
-            EmailKind::CcDeclined | EmailKind::CcWithdrawn => CC_CLOSING,
+            EmailKind::CcDeclined => CC_DECLINED,
+            EmailKind::CcWithdrawn => CC_WITHDRAWN,
+            EmailKind::DocumentWithdrawn => DOCUMENT_WITHDRAWN,
+            EmailKind::InvoiceVoided => INVOICE_VOIDED,
             EmailKind::Signed => SIGNED,
             EmailKind::DocumentReminder => DOCUMENT_REMINDER,
             EmailKind::DocumentReminderCc => DOCUMENT_REMINDER_CC,
@@ -272,7 +308,11 @@ impl EmailKind {
             EmailKind::DocumentCollaborator => &["reviewLink"],
             EmailKind::DocumentCc | EmailKind::DocumentReminderCc => &["ccLink"],
             EmailKind::DocumentReminder => &["documentLink"],
-            EmailKind::CcDeclined | EmailKind::CcWithdrawn | EmailKind::Signed => &[],
+            EmailKind::CcDeclined
+            | EmailKind::CcWithdrawn
+            | EmailKind::Signed
+            | EmailKind::DocumentWithdrawn
+            | EmailKind::InvoiceVoided => &[],
         }
     }
 
@@ -293,6 +333,8 @@ impl EmailKind {
             EmailKind::DocumentReminderCc => {
                 "Awaiting signature: ${documentTitle} for ${companyName}"
             }
+            EmailKind::DocumentWithdrawn => "Withdrawn: ${documentTitle} for ${companyName}",
+            EmailKind::InvoiceVoided => "Cancelled: invoice #${invoiceNumber} from ${companyName}",
         }
     }
 
@@ -305,10 +347,12 @@ impl EmailKind {
             EmailKind::DocumentCollaborator => "${greeting}\n\nThe attached document is shared for your review. You can request changes using the link below.\n\n${documentTitle} (version ${version})\n${ccLine}\n${reviewLink}\n\n${signOff}",
             EmailKind::DocumentCc => "${greeting}\n\nThe attached document has been sent to ${signerName} for signature, and you are copied for your records. There is nothing for you to sign; the link below shows where signing stands, and you will be emailed when it is complete.\n\n${documentTitle} (version ${version})\n${ccLine}\n${ccLink}\n\n${signOff}",
             EmailKind::CcDeclined => "${greeting}\n\nThis document was declined, so it will not be signed. Nothing further is needed from you.\n\n${documentTitle} (version ${version})\n${ccLink}\n\n${signOff}",
-            EmailKind::CcWithdrawn => "${greeting}\n\n${companyName} has withdrawn this document, so it will not be signed. Nothing further is needed from you.\n\n${documentTitle} (version ${version})\n${ccLink}\n\n${signOff}",
+            EmailKind::CcWithdrawn => "${greeting}\n\n${companyName} has withdrawn this document, so it will not be signed. Nothing further is needed from you.\n\n${note}\n\n${documentTitle} (version ${version})\n${ccLink}\n\n${signOff}",
             EmailKind::Signed => "${greeting}\n\nThis document is now fully signed; ${attached}.\n\n${documentTitle} (version ${version})\n${signedBy}\n${documentLink}\n\n${signOff}",
             EmailKind::DocumentReminder => "${greeting}\n\nThis is a quick reminder that ${documentName}, sent on ${sentDate}, is still waiting for ${waitingFor}. You can review it and respond using your link below.\n\n${documentLink}\n\nIf you've already responded, thank you, and please ignore this.\n\n${signOff}",
             EmailKind::DocumentReminderCc => "${greeting}\n\n${documentName}, sent on ${sentDate}, is still waiting for ${signerName}'s signature, and we've sent them a reminder. You are copied for your records, so there is nothing for you to do. Your read-only copy is at the link below.\n\n${ccLink}\n\n${signOff}",
+            EmailKind::DocumentWithdrawn => "${greeting}\n\n${companyName} has withdrawn ${documentName}, which was sent to you on ${sentDate}, so it will not be signed. There is nothing more for you to do.\n\n${note}\n\n${signOff}",
+            EmailKind::InvoiceVoided => "${greeting}\n\nInvoice #${invoiceNumber} for ${invoiceTotal}, sent on ${sentDate}, has been cancelled. Nothing is owed on it.\n\n${payLinkStatus}\n\n${note}\n\n${signOff}",
         }
     }
 
@@ -326,6 +370,9 @@ impl EmailKind {
             EmailKind::DocumentReminder | EmailKind::DocumentReminderCc => {
                 "Until it is fixed or reset, document reminders cannot be sent."
             }
+            EmailKind::DocumentWithdrawn | EmailKind::InvoiceVoided => {
+                "Until it is fixed or reset, this email goes out in the built-in wording."
+            }
         }
     }
 
@@ -340,7 +387,10 @@ impl EmailKind {
     /// Whether the body ends in a line break, as every document email's
     /// built-in body does.
     fn trailing_newline(self) -> bool {
-        !matches!(self, EmailKind::Invoice | EmailKind::Reminder)
+        !matches!(
+            self,
+            EmailKind::Invoice | EmailKind::Reminder | EmailKind::InvoiceVoided
+        )
     }
 
     /// The `metadata` key a changed `part` is saved under.
@@ -361,6 +411,12 @@ impl EmailKind {
                 "greeting",
             ) => {
                 "Your document greeting from Letterhead, or \u{201c}Hello\u{201d} and the recipient's name when it is empty."
+            }
+            (EmailKind::InvoiceVoided, "greeting") => {
+                "The greeting the invoice was sent with, or your greeting from Letterhead, or nothing when both are empty."
+            }
+            (EmailKind::DocumentWithdrawn, "greeting") => {
+                "The greeting the document was sent with, or your document greeting from Letterhead, or \u{201c}Hello\u{201d} and the recipient's name when both are empty."
             }
             (_, "greeting") => "\u{201c}Hello\u{201d} and the recipient's name.",
             (_, "signOff") => "Your email sign-off from Letterhead, or nothing when it is empty.",
@@ -407,6 +463,9 @@ impl EmailKind {
             (_, "documentName") => {
                 "The document's title, with \u{201c}(version 2)\u{201d} after it from the second version on."
             }
+            (EmailKind::InvoiceVoided, "sentDate") => {
+                "The date the invoice was sent, written out: \u{201c}December 11, 2026\u{201d}."
+            }
             (_, "sentDate") => "The date the document was sent, written out: \u{201c}December 11, 2026\u{201d}.",
             (_, "waitingFor") => {
                 "\u{201c}your signature\u{201d} for the signer, \u{201c}your review\u{201d} for a collaborator."
@@ -415,6 +474,11 @@ impl EmailKind {
                 "Their link to the document, the same one they were sent."
             }
             (_, "documentLink") => "Their link to the signed document, when it is published.",
+            (_, "invoiceTotal") => "The invoice's total, as it was sent.",
+            (_, "payLinkStatus") => {
+                "\u{201c}The payment link has been turned off.\u{201d} once it is, \u{201c}Please don't pay through the link in the earlier email.\u{201d} when it could not be, or nothing when there was no link."
+            }
+            (_, "note") => "The line you add when cancelling, or nothing when you add none.",
             _ => "",
         }
     }

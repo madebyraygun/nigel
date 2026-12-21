@@ -170,7 +170,14 @@ fn the_default_closing_and_signed_templates_read_exactly_as_the_built_in_emails(
     ];
     for url in [Some("https://docs.example/d/doc/r/index.html"), None] {
         for sign_off in [None, Some("Thanks,\nInitech")] {
-            for closing in [CcClosing::Declined, CcClosing::Withdrawn] {
+            for (closing, note) in [
+                (CcClosing::Declined, None),
+                (CcClosing::Withdrawn, None),
+                (
+                    CcClosing::Withdrawn,
+                    Some("A corrected version will follow."),
+                ),
+            ] {
                 let email = CcClosingEmail {
                     closing,
                     name: "Sam Example",
@@ -180,11 +187,12 @@ fn the_default_closing_and_signed_templates_read_exactly_as_the_built_in_emails(
                     version: 2,
                     url,
                     sign_off,
+                    note,
                 };
                 assert_eq!(
                     cc_closing_email(&defaults(closing_kind(closing)), &email),
                     cc_closing_email(&SavedTemplate::default(), &email),
-                    "{closing:?} {url:?} {sign_off:?}"
+                    "{closing:?} {url:?} {sign_off:?} {note:?}"
                 );
             }
             for attached in [
@@ -490,5 +498,77 @@ fn a_send_notes_when_the_saved_subject_filled_to_nothing() {
     assert_eq!(
         composed.note.as_deref(),
         Some(subject_fallback_note(EmailKind::Invoice).as_str())
+    );
+}
+
+fn withdrawn(greeting: Option<&'static str>, note: Option<&'static str>) -> Composed {
+    document_withdrawn_email(
+        &SavedTemplate::default(),
+        &DocumentWithdrawnEmail {
+            company: "Initech",
+            client_name: "Cedar Systems",
+            title: "Website rebuild",
+            version: 2,
+            sent_on: "2026-11-12",
+            name: "Pat Example",
+            greeting,
+            sign_off: Some("Thanks,\nInitech"),
+            note,
+        },
+    )
+}
+
+#[test]
+fn the_withdrawn_email_names_the_document_and_carries_the_note_only_when_there_is_one() {
+    let email = withdrawn(None, Some("A corrected version will follow."));
+    assert_eq!(email.subject, "Withdrawn: Website rebuild for Initech");
+    assert_eq!(
+        email.body,
+        "Hello Pat Example,\n\nInitech has withdrawn Website rebuild (version 2), which was sent to you on November 12, 2026, so it will not be signed. There is nothing more for you to do.\n\nA corrected version will follow.\n\nThanks,\nInitech\n"
+    );
+    assert_eq!(
+        withdrawn(Some("Hi ${firstName},"), None).body,
+        "Hi Pat,\n\nInitech has withdrawn Website rebuild (version 2), which was sent to you on November 12, 2026, so it will not be signed. There is nothing more for you to do.\n\nThanks,\nInitech\n"
+    );
+}
+
+fn voided(pay_link: PayLinkState, note: Option<&'static str>) -> Composed {
+    let invoice = invoice_fixture(None, None, Some("2026-12-02"));
+    invoice_voided_email(
+        &SavedTemplate::default(),
+        &InvoiceVoidedEmail {
+            invoice: &invoice,
+            company: "Initech",
+            client_name: "Cedar Systems",
+            recipient_name: Some("Pat Example"),
+            sent_on: "2026-11-02",
+            pay_link,
+            greeting: Some("Hi ${firstName},"),
+            sign_off: Some("Thanks,\nInitech"),
+            note,
+        },
+    )
+}
+
+#[test]
+fn the_voided_email_says_nothing_is_owed_and_only_claims_the_link_is_off_when_it_is() {
+    let off = voided(PayLinkState::Off, Some("A corrected invoice will follow."));
+    assert_eq!(off.subject, "Cancelled: invoice #1001 from Initech");
+    assert_eq!(
+        off.body,
+        "Hi Pat,\n\nInvoice #1001 for $1,350.00, sent on November 2, 2026, has been cancelled. Nothing is owed on it.\n\nThe payment link has been turned off.\n\nA corrected invoice will follow.\n\nThanks,\nInitech"
+    );
+    let live = voided(PayLinkState::StillLive, None);
+    assert!(
+        live.body.contains("Nothing is owed on it.\n\nPlease don't pay through the link in the earlier email.\n\nThanks,"),
+        "{}",
+        live.body
+    );
+    assert!(!live.body.contains("turned off"), "{}", live.body);
+    let none = voided(PayLinkState::None, None);
+    assert!(
+        none.body.contains("Nothing is owed on it.\n\nThanks,"),
+        "{}",
+        none.body
     );
 }

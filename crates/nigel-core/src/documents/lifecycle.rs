@@ -456,6 +456,7 @@ pub fn notify_ccs_of_closing<P: DocumentPublisher, M: Mailer>(
                 version: version.number,
                 url: url.as_deref(),
                 sign_off: sign_off.as_deref(),
+                note: None,
             },
         );
         subject_note = subject_note.or(note);
