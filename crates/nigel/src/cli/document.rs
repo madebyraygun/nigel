@@ -425,10 +425,11 @@ pub fn format_remind_summary(title: &str, version: i64, sent_on: &str, people: u
 }
 
 /// `message` is the greeting asked for on the command line: `None` uses the
-/// greeting the version was sent with, an empty string none.
+/// greeting the version was sent with, or the saved document greeting when
+/// it was sent with none; an empty string is none.
 pub fn remind(id: i64, yes: bool, message: Option<String>, today: &str) -> Result<()> {
     let conn = get_connection(&get_data_dir().join("nigel.db"))?;
-    let greeting = reminder_greeting(&reminder_target(&conn, id)?, message.as_deref())?;
+    let greeting = reminder_greeting(&conn, &reminder_target(&conn, id)?, message.as_deref())?;
     let config = documents_config();
     let company = company_name(&conn);
     let publisher = document_publisher_setup(&config).map_err(|u| {

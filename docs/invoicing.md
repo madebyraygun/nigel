@@ -768,7 +768,7 @@ for its own recipient:
 
 | Placeholder | Invoice | Document | Filled with |
 |---|---|---|---|
-| `${firstName}` | yes | yes | the first word of the recipient's name after a title such as `Dr.` or `Ms` (`Dr. Pat Example` is `Pat`; a title and one word, `Dr. Example`, stays whole); the client's name when the contact has none |
+| `${firstName}` | yes | yes | the first word of the recipient's name after one title such as `Dr.` or `Ms` (`Dr. Pat Example` is `Pat`); the whole name when the title is followed by a surname alone (`Dr. Example`), a second title, or `and`/`&` (`Mr and Mrs Example`); the client's name when the contact has none |
 | `${fullName}` | yes | yes | the recipient's name; the client's name when the contact has none |
 | `${clientName}` | yes | yes | the client's name |
 | `${companyName}` | yes | yes | your company name |
@@ -2623,7 +2623,9 @@ asks first, as `send` does, and takes the same `--message`, `--no-message` and
 
 The reminder opens with the greeting the version was sent with, as
 `nigel document show` lists it under "email greeting", filled for each person
-as the send filled it; a version sent with none opens "Hello" and the name.
+as the send filled it. A version sent with none uses the saved document
+greeting instead, and with no saved greeting either it opens "Hello" and the
+name.
 `--message` replaces it and `--no-message` drops it. A CC is greeted by name
 whatever it says, as on the send.
 

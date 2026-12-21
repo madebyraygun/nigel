@@ -276,18 +276,21 @@ pub struct GreetingValues {
 }
 
 impl GreetingValues {
-    /// The first word of the recipient's name after any title such as `Dr.`
-    /// or `Ms`: `Dr. Pat Example` is `Pat`. A title before one word alone,
-    /// which is most likely a surname, keeps the title: `Dr. Example`. A name
-    /// that is only titles, or no name, gives the client's — so
-    /// `Hi ${firstName},` never reads `Hi Dr.,` or `Hi ,`.
+    /// The first word of the recipient's name, after one leading title such
+    /// as `Dr.` or `Ms`: `Dr. Pat Example` is `Pat`. The whole name stands
+    /// when the title is not simply followed by a first name: before a
+    /// surname alone (`Dr. Example`), before another title
+    /// (`Prof. Dr. Sam Example`), or before `and` or `&`
+    /// (`Mr and Mrs Example`). A title alone, or no name, gives the client's,
+    /// so `Hi ${firstName},` never reads `Hi Dr.,`, `Hi and,` or `Hi ,`.
     fn first_name(&self) -> String {
         let words: Vec<&str> = self.full_name.split_whitespace().collect();
-        let titles = words.iter().take_while(|w| is_title(w)).count();
-        match &words[titles..] {
+        match words.as_slice() {
             [] => self.client_name.clone(),
-            [only] if titles > 0 => format!("{} {only}", words[..titles].join(" ")),
-            [first, ..] => first.to_string(),
+            [first, ..] if !is_title(first) => first.to_string(),
+            [_] => self.client_name.clone(),
+            [_, next, _, ..] if !is_title(next) && !is_joiner(next) => next.to_string(),
+            _ => words.join(" "),
         }
     }
 
@@ -328,6 +331,11 @@ const NAME_TITLES: &[&str] = &[
 fn is_title(word: &str) -> bool {
     let bare = word.strip_suffix('.').unwrap_or(word).to_lowercase();
     NAME_TITLES.contains(&bare.as_str())
+}
+
+/// A word joining two people in one name: `Mr and Mrs Example`.
+fn is_joiner(word: &str) -> bool {
+    word == "&" || word.eq_ignore_ascii_case("and")
 }
 
 /// `greeting` with each placeholder replaced by its value. A known name with
@@ -577,7 +585,19 @@ mod tests {
         };
         assert_eq!(first("Dr. Pat Example"), "Hi Pat,");
         assert_eq!(first("dr pat example"), "Hi pat,");
-        assert_eq!(first("Prof. Dr. Sam Example"), "Hi Sam,");
+        assert_eq!(
+            first("Prof. Dr. Sam Example"),
+            "Hi Prof. Dr. Sam Example,",
+            "a second title"
+        );
+        assert_eq!(first("Mr and Mrs Example"), "Hi Mr and Mrs Example,");
+        assert_eq!(first("Mr & Mrs Example"), "Hi Mr & Mrs Example,");
+        assert_eq!(first("Mr AND Mrs Example"), "Hi Mr AND Mrs Example,");
+        assert_eq!(
+            first("Sam and Pat Example"),
+            "Hi Sam,",
+            "no title, the first word"
+        );
         assert_eq!(first("Ms Sam Example"), "Hi Sam,");
         assert_eq!(first("Pat Example"), "Hi Pat,");
         assert_eq!(

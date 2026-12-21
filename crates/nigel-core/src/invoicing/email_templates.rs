@@ -308,7 +308,7 @@ impl EmailKind {
             EmailKind::CcWithdrawn => "${greeting}\n\n${companyName} has withdrawn this document, so it will not be signed. Nothing further is needed from you.\n\n${documentTitle} (version ${version})\n${ccLink}\n\n${signOff}",
             EmailKind::Signed => "${greeting}\n\nThis document is now fully signed; ${attached}.\n\n${documentTitle} (version ${version})\n${signedBy}\n${documentLink}\n\n${signOff}",
             EmailKind::DocumentReminder => "${greeting}\n\nThis is a quick reminder that ${documentName}, sent on ${sentDate}, is still waiting for ${waitingFor}. You can review it and respond using your link below.\n\n${documentLink}\n\nIf you've already responded, thank you, and please ignore this.\n\n${signOff}",
-            EmailKind::DocumentReminderCc => "${greeting}\n\n${documentName}, sent on ${sentDate}, is still waiting for ${signerName}'s signature, and a reminder has gone to them. You are copied for your records, so there is nothing for you to do. Your read-only copy is at the link below.\n\n${ccLink}\n\n${signOff}",
+            EmailKind::DocumentReminderCc => "${greeting}\n\n${documentName}, sent on ${sentDate}, is still waiting for ${signerName}'s signature, and we've sent them a reminder. You are copied for your records, so there is nothing for you to do. Your read-only copy is at the link below.\n\n${ccLink}\n\n${signOff}",
         }
     }
 

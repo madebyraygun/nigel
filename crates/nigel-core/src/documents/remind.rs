@@ -24,8 +24,8 @@ use crate::invoicing::client_emails::{
 use crate::invoicing::email_templates::{EmailKind, SavedTemplate};
 use crate::invoicing::gateway::{DocumentPublisher, Mailer, OutgoingMail, ResponseSource};
 use crate::invoicing::greeting::{
-    resolve_greeting, saved_sign_off, EmailPreview, GreetingKind, PreviewEmail, PreviewRole,
-    PREVIEW_LINK_PLACEHOLDER,
+    document_default, resolve_greeting, saved_sign_off, EmailPreview, GreetingKind, PreviewEmail,
+    PreviewRole, PREVIEW_LINK_PLACEHOLDER,
 };
 use crate::invoicing::mailgun::format_address;
 use crate::invoicing::r2::document_page_url;
@@ -135,17 +135,20 @@ pub fn reminder_target(conn: &Connection, document_id: i64) -> Result<ReminderTa
 }
 
 /// The greeting a reminder opens with, its placeholders unfilled: the one
-/// asked for (an empty string for none), or else the one the version was
-/// sent with, so the reminder greets each person as the send did.
+/// asked for (an empty string for none); else the one the version was sent
+/// with, so the reminder greets each person as the send did; else the saved
+/// document greeting. With none of those, each person is greeted
+/// `Hello <name>,`.
 pub fn reminder_greeting(
+    conn: &Connection,
     target: &ReminderTarget,
     requested: Option<&str>,
 ) -> Result<Option<String>> {
-    resolve_greeting(
-        requested,
-        target.version.email_greeting.as_deref().unwrap_or_default(),
-        GreetingKind::Document,
-    )
+    let default = match &target.version.email_greeting {
+        Some(sent) => sent.clone(),
+        None => document_default(conn)?,
+    };
+    resolve_greeting(requested, &default, GreetingKind::Document)
 }
 
 /// The saved templates a reminder uses, one per kind.

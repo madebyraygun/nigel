@@ -299,7 +299,7 @@ fn the_people_copied_are_reminded_last_with_their_own_read_only_link() {
     assert!(cc.text.starts_with("Hello Lee Example,\n\n"), "{}", cc.text);
     assert!(
         cc.text.contains(
-            "Website rebuild, sent on October 5, 2026, is still waiting for Pat Example's signature, and a reminder has gone to them."
+            "Website rebuild, sent on October 5, 2026, is still waiting for Pat Example's signature, and we've sent them a reminder."
         ),
         "{}",
         cc.text
@@ -411,7 +411,7 @@ fn a_reminder_opens_with_the_greeting_the_version_was_sent_with() {
     let id = sent_to(&conn, dir.path(), &[dr, lee()], Some("Hello Dr. Example,"));
     let target = reminder_target(&conn, id).unwrap();
 
-    let saved = reminder_greeting(&target, None).unwrap();
+    let saved = reminder_greeting(&conn, &target, None).unwrap();
     assert_eq!(
         saved.as_deref(),
         Some("Hello Dr. Example,"),
@@ -436,41 +436,54 @@ fn a_reminder_opens_with_the_greeting_the_version_was_sent_with() {
     );
 
     assert_eq!(
-        reminder_greeting(&target, Some("Hi there,"))
+        reminder_greeting(&conn, &target, Some("Hi there,"))
             .unwrap()
             .as_deref(),
         Some("Hi there,"),
         "--message overrides"
     );
     assert_eq!(
-        reminder_greeting(&target, Some("")).unwrap(),
+        reminder_greeting(&conn, &target, Some("")).unwrap(),
         None,
         "--no-message"
     );
 }
 
 #[test]
-fn a_version_sent_with_no_greeting_is_reminded_with_none_and_a_placeholder_fills() {
+fn a_version_sent_with_no_greeting_is_reminded_with_the_saved_default_filled_per_person() {
     let (dir, conn) = test_conn();
+    let plain = sent_to(&conn, dir.path(), &[pat()], None);
+    let target = reminder_target(&conn, plain).unwrap();
+    assert_eq!(
+        reminder_greeting(&conn, &target, None).unwrap(),
+        None,
+        "no greeting on the version and none saved: Hello and the name"
+    );
+    let mailer = FakeMailer::default();
+    send_reminder(&conn, plain, &ctx(), &mailer).unwrap();
+    assert!(mailer.sent.borrow()[0]
+        .text
+        .starts_with("Hello Pat Example,\n\n"));
+
     crate::db::set_metadata(
         &conn,
         crate::invoicing::greeting::DOCUMENT_GREETING_KEY,
         "Hi ${firstName},",
     )
     .unwrap();
-    let plain = sent_to(&conn, dir.path(), &[pat()], None);
     assert_eq!(
-        reminder_greeting(&reminder_target(&conn, plain).unwrap(), None).unwrap(),
-        None,
-        "the send opened with Hello and the name, so the reminder does too"
+        reminder_greeting(&conn, &target, None).unwrap().as_deref(),
+        Some("Hi ${firstName},"),
+        "the saved document greeting, as before a version carried one"
     );
 
     let dr = NewRecipient {
         name: "Dr. Pat Example".into(),
         ..pat()
     };
-    let filled = sent_to(&conn, dir.path(), &[dr], Some("Hi ${firstName},"));
-    let greeting = reminder_greeting(&reminder_target(&conn, filled).unwrap(), None).unwrap();
+    let filled = sent_to(&conn, dir.path(), &[dr], None);
+    let greeting =
+        reminder_greeting(&conn, &reminder_target(&conn, filled).unwrap(), None).unwrap();
     let mailer = FakeMailer::default();
     let reminder = ReminderContext {
         greeting: greeting.as_deref(),
