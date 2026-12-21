@@ -769,6 +769,41 @@ const MIGRATIONS: &[Migration] = &[
             Ok(())
         },
     },
+    Migration {
+        version: 30,
+        description: "documents: a reminder may also go to someone copied",
+        up: |conn| {
+            // SQLite cannot change a CHECK in place, so the table is rebuilt.
+            // Nothing references it, so the rebuild holds with
+            // `foreign_keys=ON`; every existing row keeps its id and values.
+            let table_sql: String = conn.query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'document_reminders'",
+                [],
+                |r| r.get(0),
+            )?;
+            if !table_sql.contains("'cc'") {
+                conn.execute_batch(
+                    "CREATE TABLE document_reminders_v30 (
+                         id INTEGER PRIMARY KEY,
+                         version_id INTEGER NOT NULL REFERENCES document_versions(id),
+                         role TEXT NOT NULL CHECK (role IN ('signer', 'collaborator', 'cc')),
+                         name TEXT NOT NULL,
+                         email TEXT NOT NULL,
+                         sent_at TEXT NOT NULL
+                     );
+                     INSERT INTO document_reminders_v30 (id, version_id, role, name, email, sent_at)
+                     SELECT id, version_id, role, name, email, sent_at FROM document_reminders;
+                     DROP TABLE document_reminders;
+                     ALTER TABLE document_reminders_v30 RENAME TO document_reminders;",
+                )?;
+            }
+            conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_document_reminders_version
+                     ON document_reminders(version_id);",
+            )?;
+            Ok(())
+        },
+    },
 ];
 
 pub const LATEST_VERSION: u32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -2398,21 +2433,117 @@ mod tests {
     #[test]
     fn v29_adds_the_document_reminders_table_and_is_replayable() {
         let (_dir, conn) = test_db();
-        assert_eq!(get_schema_version(&conn).unwrap(), 29);
         conn.execute_batch("DROP TABLE document_reminders;")
             .unwrap();
         set_metadata(&conn, "schema_version", "28").unwrap();
         run_migrations(&conn).unwrap();
         set_metadata(&conn, "schema_version", "28").unwrap();
         run_migrations(&conn).unwrap();
-        assert_eq!(get_schema_version(&conn).unwrap(), 29);
+        assert_eq!(get_schema_version(&conn).unwrap(), LATEST_VERSION);
         assert!(table_exists(&conn, "document_reminders"));
-        let cc_role = conn.execute(
+    }
+
+    /// The books as a v29 binary left them: `document_reminders` refusing a
+    /// CC, with one signer reminder in it against version 3.
+    fn reminders_db_at_v29() -> (tempfile::TempDir, Connection) {
+        use crate::documents::testing::{seed_client, seed_document};
+        let (dir, conn) = test_db();
+        let client = seed_client(&conn, "Cedar Systems");
+        for title in ["One", "Two", "Three"] {
+            seed_document(&conn, dir.path(), client, title);
+        }
+        conn.execute_batch(
+            "DROP TABLE document_reminders;
+             CREATE TABLE document_reminders (
+                 id INTEGER PRIMARY KEY,
+                 version_id INTEGER NOT NULL REFERENCES document_versions(id),
+                 role TEXT NOT NULL CHECK (role IN ('signer', 'collaborator')),
+                 name TEXT NOT NULL,
+                 email TEXT NOT NULL,
+                 sent_at TEXT NOT NULL
+             );
+             CREATE INDEX idx_document_reminders_version ON document_reminders(version_id);
+             INSERT INTO document_reminders (id, version_id, role, name, email, sent_at)
+             VALUES (7, 3, 'signer', 'Pat Example', 'pat@cedar.test', '2026-12-01');",
+        )
+        .unwrap();
+        set_metadata(&conn, "schema_version", "29").unwrap();
+        (dir, conn)
+    }
+
+    #[test]
+    fn v30_lets_a_reminder_go_to_a_cc_and_keeps_every_reminder() {
+        let (_dir, conn) = reminders_db_at_v29();
+        let refused = conn.execute(
             "INSERT INTO document_reminders (version_id, role, name, email, sent_at)
-             VALUES (1, 'cc', 'Sam Example', 'sam@cedar.test', '2026-12-01')",
+             VALUES (3, 'cc', 'Sam Example', 'sam@cedar.test', '2026-12-02')",
             [],
         );
-        assert!(cc_role.is_err(), "a CC is never reminded");
+        assert!(refused.is_err(), "the v29 table refuses a CC");
+
+        run_migrations(&conn).unwrap();
+        assert_eq!(get_schema_version(&conn).unwrap(), LATEST_VERSION);
+        let kept: (i64, i64, String, String, String, String) = conn
+            .query_row(
+                "SELECT id, version_id, role, name, email, sent_at FROM document_reminders",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            kept,
+            (
+                7,
+                3,
+                "signer".into(),
+                "Pat Example".into(),
+                "pat@cedar.test".into(),
+                "2026-12-01".into()
+            )
+        );
+        conn.execute(
+            "INSERT INTO document_reminders (version_id, role, name, email, sent_at)
+             VALUES (3, 'cc', 'Sam Example', 'sam@cedar.test', '2026-12-02')",
+            [],
+        )
+        .unwrap();
+        let other = conn.execute(
+            "INSERT INTO document_reminders (version_id, role, name, email, sent_at)
+             VALUES (3, 'client', 'Sam Example', 'sam@cedar.test', '2026-12-02')",
+            [],
+        );
+        assert!(other.is_err(), "the CHECK still holds for anything else");
+        let index: bool = conn
+            .query_row(
+                "SELECT COUNT(*) = 1 FROM sqlite_master
+                  WHERE type = 'index' AND name = 'idx_document_reminders_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(index);
+    }
+
+    #[test]
+    fn v30_is_replayable() {
+        let (_dir, conn) = reminders_db_at_v29();
+        run_migrations(&conn).unwrap();
+        set_metadata(&conn, "schema_version", "29").unwrap();
+        run_migrations(&conn).unwrap();
+        assert_eq!(get_schema_version(&conn).unwrap(), LATEST_VERSION);
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM document_reminders", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
     }
 
     #[test]

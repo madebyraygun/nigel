@@ -274,10 +274,20 @@ pub struct DocumentReminderEmail<'a> {
     pub role: RecipientRole,
     pub name: &'a str,
     pub url: &'a str,
+    /// The signer's name, which a CC's reminder says the document waits on.
+    pub signer: &'a str,
     /// The reminder's greeting, its placeholders unfilled; `None` greets the
-    /// recipient by name.
+    /// recipient by name. A CC is greeted by name whatever it says.
     pub greeting: Option<&'a str>,
     pub sign_off: Option<&'a str>,
+}
+
+/// The template a document reminder to `role` uses.
+pub fn reminder_kind(role: RecipientRole) -> EmailKind {
+    match role {
+        RecipientRole::Cc => EmailKind::DocumentReminderCc,
+        RecipientRole::Signer | RecipientRole::Collaborator => EmailKind::DocumentReminder,
+    }
 }
 
 /// What a reminder asks of `role`.
@@ -288,13 +298,14 @@ fn waiting_for(role: RecipientRole) -> &'static str {
     }
 }
 
-/// A reminder to one signer or collaborator. Its built-in wording is the
-/// default template filled, so the two cannot drift apart.
+/// A reminder to one recipient, in the template [`reminder_kind`] names for
+/// their role, which the caller loads. Its built-in wording is the default
+/// template filled, so the two cannot drift apart.
 pub fn document_reminder_email(
     template: &SavedTemplate,
     e: &DocumentReminderEmail<'_>,
 ) -> Composed {
-    let kind = EmailKind::DocumentReminder;
+    let kind = reminder_kind(e.role);
     let names = GreetingValues {
         full_name: e.name.to_string(),
         client_name: e.client_name.to_string(),
@@ -302,7 +313,7 @@ pub fn document_reminder_email(
         document_title: e.title.to_string(),
         ..GreetingValues::default()
     };
-    let opening = match e.greeting {
+    let opening = match e.greeting.filter(|_| e.role != RecipientRole::Cc) {
         Some(text) => fill_placeholders(text, &names),
         None => hello(e.name),
     };
@@ -317,7 +328,15 @@ pub fn document_reminder_email(
         .with("version", e.version.to_string())
         .with("sentDate", crate::fmt::long_date(e.sent_on))
         .with("waitingFor", waiting_for(e.role))
-        .with("documentLink", e.url);
+        .with("signerName", signer_or_default(e.signer))
+        .with(
+            if e.role == RecipientRole::Cc {
+                "ccLink"
+            } else {
+                "documentLink"
+            },
+            e.url,
+        );
     let (subject, fell_back) =
         template.subject(&values, || fill_subject(kind.default_subject(), &values));
     let body = template.body(kind, &values, || {
@@ -643,11 +662,31 @@ pub fn sample(
                     role: RecipientRole::Signer,
                     name: SAMPLE_CONTACT,
                     url: link,
+                    signer: SAMPLE_SIGNER,
                     greeting: greeting.as_deref(),
                     sign_off,
                 },
             );
             (PreviewRole::Signer, composed, Vec::new())
+        }
+        EmailKind::DocumentReminderCc => {
+            let composed = document_reminder_email(
+                template,
+                &DocumentReminderEmail {
+                    company,
+                    client_name: SAMPLE_CLIENT,
+                    title: SAMPLE_DOCUMENT,
+                    version: 1,
+                    sent_on: SAMPLE_SENT_ON,
+                    role: RecipientRole::Cc,
+                    name: SAMPLE_CC,
+                    url: link,
+                    signer: SAMPLE_SIGNER,
+                    greeting: None,
+                    sign_off,
+                },
+            );
+            (PreviewRole::Cc, composed, Vec::new())
         }
         EmailKind::Signed => {
             let signed_by = [crate::documents::render::signed_by_line(

@@ -2752,10 +2752,10 @@ Every email Nigel sends a client has a subject and body template; see
 [email templates](invoicing.md#email-templates) for the emails, their
 placeholders and how a template fills. `{key}` is one of `invoice`,
 `reminder`, `document-signer`, `document-collaborator`, `document-cc`,
-`cc-declined`, `cc-withdrawn`, `signed` and `document-reminder`; any other is
-a `404`.
+`cc-declined`, `cc-withdrawn`, `signed`, `document-reminder` and
+`document-reminder-cc`; any other is a `404`.
 
-`GET /api/settings/emails` lists all nine in that order:
+`GET /api/settings/emails` lists all ten in that order:
 
 ```json
 {

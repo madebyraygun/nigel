@@ -276,14 +276,22 @@ pub struct GreetingValues {
 }
 
 impl GreetingValues {
-    /// The first word of the recipient's name, or the client's name when the
-    /// recipient has none — so `Hi ${firstName},` never reads `Hi ,`.
+    /// The first word of the recipient's name, after one leading title such
+    /// as `Dr.` or `Ms`: `Dr. Pat Example` is `Pat`. The whole name stands
+    /// when the title is not simply followed by a first name: before a
+    /// surname alone (`Dr. Example`), before another title
+    /// (`Prof. Dr. Sam Example`), or before `and` or `&`
+    /// (`Mr and Mrs Example`). A title alone, or no name, gives the client's,
+    /// so `Hi ${firstName},` never reads `Hi Dr.,`, `Hi and,` or `Hi ,`.
     fn first_name(&self) -> String {
-        self.full_name
-            .split_whitespace()
-            .next()
-            .map(str::to_string)
-            .unwrap_or_else(|| self.client_name.clone())
+        let words: Vec<&str> = self.full_name.split_whitespace().collect();
+        match words.as_slice() {
+            [] => self.client_name.clone(),
+            [first, ..] if !is_title(first) => first.to_string(),
+            [_] => self.client_name.clone(),
+            [_, next, _, ..] if !is_title(next) && !is_joiner(next) => next.to_string(),
+            _ => words.join(" "),
+        }
     }
 
     pub(crate) fn value(&self, name: &str) -> Option<String> {
@@ -302,6 +310,32 @@ impl GreetingValues {
             _ => return None,
         })
     }
+}
+
+/// The titles written before a name, compared without case or a closing
+/// full stop.
+const NAME_TITLES: &[&str] = &[
+    "dr",
+    "mr",
+    "mrs",
+    "ms",
+    "miss",
+    "mx",
+    "prof",
+    "professor",
+    "rev",
+    "sir",
+    "dame",
+];
+
+fn is_title(word: &str) -> bool {
+    let bare = word.strip_suffix('.').unwrap_or(word).to_lowercase();
+    NAME_TITLES.contains(&bare.as_str())
+}
+
+/// A word joining two people in one name: `Mr and Mrs Example`.
+fn is_joiner(word: &str) -> bool {
+    word == "&" || word.eq_ignore_ascii_case("and")
 }
 
 /// `greeting` with each placeholder replaced by its value. A known name with
@@ -535,6 +569,49 @@ mod tests {
             fill_placeholders("Costs ${ and $5 {x} ${unclosed", &values),
             "Costs ${ and $5 {x} ${unclosed"
         );
+    }
+
+    #[test]
+    fn the_first_name_skips_a_title_and_never_reads_as_one() {
+        let first = |name: &str| {
+            fill_placeholders(
+                "Hi ${firstName},",
+                &GreetingValues {
+                    full_name: name.into(),
+                    client_name: "Cedar Systems".into(),
+                    ..GreetingValues::default()
+                },
+            )
+        };
+        assert_eq!(first("Dr. Pat Example"), "Hi Pat,");
+        assert_eq!(first("dr pat example"), "Hi pat,");
+        assert_eq!(
+            first("Prof. Dr. Sam Example"),
+            "Hi Prof. Dr. Sam Example,",
+            "a second title"
+        );
+        assert_eq!(first("Mr and Mrs Example"), "Hi Mr and Mrs Example,");
+        assert_eq!(first("Mr & Mrs Example"), "Hi Mr & Mrs Example,");
+        assert_eq!(first("Mr AND Mrs Example"), "Hi Mr AND Mrs Example,");
+        assert_eq!(
+            first("Sam and Pat Example"),
+            "Hi Sam,",
+            "no title, the first word"
+        );
+        assert_eq!(first("Ms Sam Example"), "Hi Sam,");
+        assert_eq!(first("Pat Example"), "Hi Pat,");
+        assert_eq!(
+            first("Drew Example"),
+            "Hi Drew,",
+            "a name that starts like a title"
+        );
+        assert_eq!(
+            first("Dr. Example"),
+            "Hi Dr. Example,",
+            "a title and a surname"
+        );
+        assert_eq!(first("Dr."), "Hi Cedar Systems,", "a title is not a name");
+        assert_eq!(first("  "), "Hi Cedar Systems,");
     }
 
     #[test]

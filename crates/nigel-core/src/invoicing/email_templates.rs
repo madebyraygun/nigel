@@ -59,6 +59,9 @@ pub enum EmailKind {
     /// A reminder to a signer or collaborator that a sent document still
     /// waits on them, with the link they were sent.
     DocumentReminder,
+    /// To someone copied, when a reminder goes out: the document still
+    /// waits on its signer, who has been reminded, with their read-only link.
+    DocumentReminderCc,
 }
 
 /// Which half of a template.
@@ -138,6 +141,14 @@ const DOCUMENT_REMINDER: &[&str] = &[
     "waitingFor",
     "documentLink",
 ];
+const DOCUMENT_REMINDER_CC: &[&str] = &[
+    "documentTitle",
+    "documentName",
+    "version",
+    "sentDate",
+    "signerName",
+    "ccLink",
+];
 const SIGNED: &[&str] = &[
     "documentTitle",
     "version",
@@ -147,7 +158,7 @@ const SIGNED: &[&str] = &[
 ];
 
 impl EmailKind {
-    pub const ALL: [EmailKind; 9] = [
+    pub const ALL: [EmailKind; 10] = [
         EmailKind::Invoice,
         EmailKind::Reminder,
         EmailKind::DocumentSigner,
@@ -157,6 +168,7 @@ impl EmailKind {
         EmailKind::CcWithdrawn,
         EmailKind::Signed,
         EmailKind::DocumentReminder,
+        EmailKind::DocumentReminderCc,
     ];
 
     /// The name the CLI and the API know the email by.
@@ -171,6 +183,7 @@ impl EmailKind {
             EmailKind::CcWithdrawn => "cc-withdrawn",
             EmailKind::Signed => "signed",
             EmailKind::DocumentReminder => "document-reminder",
+            EmailKind::DocumentReminderCc => "document-reminder-cc",
         }
     }
 
@@ -190,6 +203,7 @@ impl EmailKind {
             EmailKind::CcWithdrawn => "Withdrawn, to someone copied",
             EmailKind::Signed => "Signed copy",
             EmailKind::DocumentReminder => "Document reminder",
+            EmailKind::DocumentReminderCc => "Document reminder, to someone copied",
         }
     }
 
@@ -219,6 +233,9 @@ impl EmailKind {
             EmailKind::DocumentReminder => {
                 "Reminds the signer and collaborators that a sent document is still waiting on them, with the link they were sent."
             }
+            EmailKind::DocumentReminderCc => {
+                "Tells the people copied that a sent document is still waiting for signature and the signer has been reminded, with their read-only link."
+            }
         }
     }
 
@@ -232,6 +249,7 @@ impl EmailKind {
             EmailKind::CcDeclined | EmailKind::CcWithdrawn => CC_CLOSING,
             EmailKind::Signed => SIGNED,
             EmailKind::DocumentReminder => DOCUMENT_REMINDER,
+            EmailKind::DocumentReminderCc => DOCUMENT_REMINDER_CC,
         }
     }
 
@@ -252,7 +270,7 @@ impl EmailKind {
             EmailKind::Invoice | EmailKind::Reminder => &["payLink"],
             EmailKind::DocumentSigner => &["signingLink"],
             EmailKind::DocumentCollaborator => &["reviewLink"],
-            EmailKind::DocumentCc => &["ccLink"],
+            EmailKind::DocumentCc | EmailKind::DocumentReminderCc => &["ccLink"],
             EmailKind::DocumentReminder => &["documentLink"],
             EmailKind::CcDeclined | EmailKind::CcWithdrawn | EmailKind::Signed => &[],
         }
@@ -272,6 +290,9 @@ impl EmailKind {
             EmailKind::CcWithdrawn => "Withdrawn: ${documentTitle} for ${companyName}",
             EmailKind::Signed => "Signed: ${documentTitle} for ${companyName}",
             EmailKind::DocumentReminder => "Reminder: ${documentTitle} for ${companyName}",
+            EmailKind::DocumentReminderCc => {
+                "Awaiting signature: ${documentTitle} for ${companyName}"
+            }
         }
     }
 
@@ -287,6 +308,7 @@ impl EmailKind {
             EmailKind::CcWithdrawn => "${greeting}\n\n${companyName} has withdrawn this document, so it will not be signed. Nothing further is needed from you.\n\n${documentTitle} (version ${version})\n${ccLink}\n\n${signOff}",
             EmailKind::Signed => "${greeting}\n\nThis document is now fully signed; ${attached}.\n\n${documentTitle} (version ${version})\n${signedBy}\n${documentLink}\n\n${signOff}",
             EmailKind::DocumentReminder => "${greeting}\n\nThis is a quick reminder that ${documentName}, sent on ${sentDate}, is still waiting for ${waitingFor}. You can review it and respond using your link below.\n\n${documentLink}\n\nIf you've already responded, thank you, and please ignore this.\n\n${signOff}",
+            EmailKind::DocumentReminderCc => "${greeting}\n\n${documentName}, sent on ${sentDate}, is still waiting for ${signerName}'s signature, and we've sent them a reminder. You are copied for your records, so there is nothing for you to do. Your read-only copy is at the link below.\n\n${ccLink}\n\n${signOff}",
         }
     }
 
@@ -301,7 +323,7 @@ impl EmailKind {
             EmailKind::CcDeclined | EmailKind::CcWithdrawn | EmailKind::Signed => {
                 "Until it is fixed or reset, this email goes out in the built-in wording."
             }
-            EmailKind::DocumentReminder => {
+            EmailKind::DocumentReminder | EmailKind::DocumentReminderCc => {
                 "Until it is fixed or reset, document reminders cannot be sent."
             }
         }
@@ -343,7 +365,7 @@ impl EmailKind {
             (_, "greeting") => "\u{201c}Hello\u{201d} and the recipient's name.",
             (_, "signOff") => "Your email sign-off from Letterhead, or nothing when it is empty.",
             (_, "firstName") => {
-                "The recipient's first name, or the client's name when there is none."
+                "The recipient's first name, after any title such as Dr., or the client's name when there is none."
             }
             (_, "fullName") => "The recipient's full name, or the client's name when there is none.",
             (_, "clientName") => "The client's name.",
@@ -373,6 +395,9 @@ impl EmailKind {
             (_, "reviewLink") => "The collaborator's link, where they review and request changes.",
             (EmailKind::DocumentCc, "ccLink") => {
                 "Their link, which shows where signing stands."
+            }
+            (EmailKind::DocumentReminderCc, "ccLink") => {
+                "Their read-only link to the document, the same one they were sent."
             }
             (_, "ccLink") => "Their link to the document, when it is published.",
             (_, "attached") => {
