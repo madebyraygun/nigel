@@ -373,9 +373,23 @@ fn dispatch(command: Commands) -> error::Result<()> {
             DocumentCommands::Revise { id, file } => {
                 cli::document::revise(id, &file, &cli::today())
             }
-            DocumentCommands::Withdraw { id, yes } => {
-                cli::document::withdraw(id, yes, &cli::today())
-            }
+            DocumentCommands::Withdraw {
+                id,
+                yes,
+                message,
+                no_message,
+                note,
+                no_email,
+            } => cli::document::withdraw(
+                id,
+                yes,
+                &cli::CancelArgs {
+                    message: cli::greeting_arg(message.as_deref(), no_message),
+                    note,
+                    no_email,
+                },
+                &cli::today(),
+            ),
             DocumentCommands::Accept {
                 id,
                 name,
@@ -450,7 +464,23 @@ fn dispatch(command: Commands) -> error::Result<()> {
                 &items,
                 &cli::today(),
             ),
-            InvoiceCommands::Void { number, yes } => cli::invoice::void(number, yes, &cli::today()),
+            InvoiceCommands::Void {
+                number,
+                yes,
+                message,
+                no_message,
+                note,
+                no_email,
+            } => cli::invoice::void(
+                number,
+                yes,
+                &cli::CancelArgs {
+                    message: cli::greeting_arg(message.as_deref(), no_message),
+                    note,
+                    no_email,
+                },
+                &cli::today(),
+            ),
             InvoiceCommands::Delete { number, yes } => cli::invoice::delete(number, yes),
             InvoiceCommands::List { format } => {
                 cli::invoice::list(format.as_deref(), &cli::today())

@@ -16,8 +16,9 @@ use crate::tui::{FOOTER_STYLE, GREEN, HEADER_STYLE};
 use nigel_core::error::{NigelError, Result};
 use nigel_core::fmt::money;
 use nigel_core::invoicing::cadence::Cadence;
+use nigel_core::invoicing::cancellation::CancellationEmails;
 use nigel_core::invoicing::clients::{get_client, list_clients, ClientScope};
-use nigel_core::invoicing::gateway::{AssetPublisher, Mailer, PaymentGateway};
+use nigel_core::invoicing::gateway::{AssetPublisher, Mailer, PaymentGateway, Unavailable};
 use nigel_core::invoicing::invoices::{
     create_invoice, delete_blocker, delete_invoice, duplicate_invoice, ensure_not_void,
     ensure_voidable, get_invoice, is_void, line_items, list_invoices, paid_amount, payment_amount,
@@ -30,7 +31,11 @@ use nigel_core::invoicing::reminders::{
 };
 use nigel_core::invoicing::render_html::{load_template, Branding};
 use nigel_core::invoicing::send::{send_invoice, SendOutcome};
-use nigel_core::invoicing::void::{has_teardown_work, void_invoice_with_teardown};
+use nigel_core::invoicing::void::{
+    has_teardown_work, notify_void, void_audience, void_greeting, void_invoice_with_teardown,
+    VoidAudience, VoidWords, GUESSED_AUDIENCE_NOTICE,
+};
+use nigel_core::invoicing::wiring::mailer_setup;
 use nigel_core::models::{Client, Invoice, InvoiceLineItem, InvoicePayment};
 use nigel_core::settings::{try_data_dir, try_invoicing_config, InvoicingConfig};
 
@@ -449,6 +454,10 @@ pub struct InvoiceManager {
     /// The global reminders switch and the cadence, as the dashboard resolved
     /// them from settings.
     reminder_policy: ReminderPolicy,
+    /// Who the open void confirmation would email.
+    void_audience: Option<VoidAudience>,
+    /// Whether the void being run emails its audience.
+    void_email: bool,
 }
 
 impl InvoiceManager {
@@ -468,6 +477,8 @@ impl InvoiceManager {
             status_ttl: 0,
             greeting: greeting.to_string(),
             reminder_policy: ReminderPolicy::with_cadence(false, Cadence::default()),
+            void_audience: None,
+            void_email: true,
         }
     }
 
@@ -960,6 +971,12 @@ impl InvoiceManager {
                     Style::default().fg(Color::Yellow),
                 )));
             }
+            for line in audience_lines(self.void_audience.as_ref(), content_area.width) {
+                lines.push(Line::from(Span::styled(
+                    line,
+                    Style::default().fg(Color::Yellow),
+                )));
+            }
         }
 
         if let Screen::ConfirmDelete = &self.screen {
@@ -1010,10 +1027,15 @@ impl InvoiceManager {
                 hints_area,
             );
         } else if let Screen::ConfirmVoid = &self.screen {
-            frame.render_widget(
-                Paragraph::new(" y=void  n=cancel").style(FOOTER_STYLE),
-                hints_area,
-            );
+            let hints = match self
+                .void_audience
+                .as_ref()
+                .is_some_and(|a| !a.people.is_empty())
+            {
+                true => " y=void and email  e=void, no email  n=cancel",
+                false => " y=void  n=cancel",
+            };
+            frame.render_widget(Paragraph::new(hints).style(FOOTER_STYLE), hints_area);
         } else if let Screen::ConfirmDelete = &self.screen {
             frame.render_widget(
                 Paragraph::new(" y=delete  n=cancel").style(FOOTER_STYLE),
@@ -1285,11 +1307,13 @@ impl InvoiceManager {
     /// whichever clients this installation has and reports what it could not
     /// reach.
     fn perform_pending_void(&mut self, conn: &Connection, today: &str, cfg: InvoicingConfig) {
+        let mailer = mailer_setup(&cfg, &nigel_core::invoicing::wiring::company_name(conn));
         self.perform_void(
             conn,
             today,
             optional_gateway(&cfg).as_ref(),
             optional_publisher(&cfg).as_ref(),
+            Some(mailer.as_ref().map(|(mail, _)| mail)),
         );
     }
 
@@ -1403,8 +1427,13 @@ impl InvoiceManager {
         let Some(detail) = &self.detail else {
             return;
         };
-        match ensure_voidable(conn, &detail.invoice) {
-            Ok(()) => self.open_confirmation(Screen::ConfirmVoid),
+        let audience = ensure_voidable(conn, &detail.invoice)
+            .and_then(|()| void_audience(conn, &detail.invoice));
+        match audience {
+            Ok(audience) => {
+                self.void_audience = Some(audience);
+                self.open_confirmation(Screen::ConfirmVoid);
+            }
             Err(e) => self.set_status(e.to_string()),
         }
     }
@@ -1534,7 +1563,19 @@ impl InvoiceManager {
 
     fn handle_void_key(&mut self, code: KeyCode, conn: &Connection) -> InvoiceAction {
         match code {
-            KeyCode::Char('y') => self.begin_void(conn),
+            KeyCode::Char('y') => {
+                self.void_email = true;
+                self.begin_void(conn)
+            }
+            KeyCode::Char('e')
+                if self
+                    .void_audience
+                    .as_ref()
+                    .is_some_and(|a| !a.people.is_empty()) =>
+            {
+                self.void_email = false;
+                self.begin_void(conn)
+            }
             KeyCode::Char('n') | KeyCode::Esc => {
                 self.screen = Screen::Detail;
                 InvoiceAction::Continue
@@ -1560,6 +1601,12 @@ impl InvoiceManager {
                 &crate::cli::today(),
                 None::<&nigel_core::invoicing::stripe::StripeClient>,
                 None::<&nigel_core::invoicing::r2::R2Publisher>,
+                None::<
+                    std::result::Result<
+                        &nigel_core::invoicing::mailgun::MailgunClient,
+                        &Unavailable,
+                    >,
+                >,
             );
             return InvoiceAction::Continue;
         }
@@ -1570,23 +1617,54 @@ impl InvoiceManager {
     /// The testable half of void: the same orchestration against injected
     /// clients, either of which may be absent on an installation that has not
     /// configured it.
-    pub(crate) fn perform_void<G: PaymentGateway, P: AssetPublisher>(
+    pub(crate) fn perform_void<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
         &mut self,
         conn: &Connection,
         today: &str,
         gateway: Option<&G>,
         publisher: Option<&P>,
+        mailer: Option<std::result::Result<&M, &Unavailable>>,
     ) {
         let Some(detail) = &self.detail else {
             return;
         };
-        let (invoice_id, number) = (detail.invoice.id, detail.invoice.number);
+        let before = detail.invoice.clone();
+        let (invoice_id, number) = (before.id, before.number);
+        let audience = self.void_audience.take().unwrap_or(VoidAudience {
+            people: Vec::new(),
+            recorded: true,
+        });
         // The date is the fact refresh_status derives `void` from, so it is
         // today's, never an empty string.
         match void_invoice_with_teardown(conn, invoice_id, today, gateway, publisher) {
             Ok(outcome) => {
                 self.after_mutation(conn, invoice_id);
-                let warnings = outcome.warnings();
+                let mut warnings = outcome.warnings();
+                let emails = match (self.void_email, mailer) {
+                    _ if audience.people.is_empty() => CancellationEmails::default(),
+                    (false, _) => CancellationEmails::skipped(),
+                    (true, None) => CancellationEmails::default(),
+                    // The TUI has no greeting or note fields, so the email
+                    // opens with the greeting the invoice was sent with.
+                    (true, Some(mailer)) => match void_greeting(conn, invoice_id, None) {
+                        Ok(greeting) => notify_void(
+                            conn,
+                            &before,
+                            &outcome,
+                            &audience,
+                            &VoidWords {
+                                company: &nigel_core::invoicing::wiring::company_name(conn),
+                                greeting: greeting.as_deref(),
+                                note: None,
+                            },
+                            mailer,
+                        ),
+                        Err(e) => {
+                            CancellationEmails::none_sent(audience.addressees(), &e.to_string())
+                        }
+                    },
+                };
+                warnings.extend(emails.lines());
                 if warnings.is_empty() {
                     self.set_status(format!("Voided invoice #{number}."));
                     return;
@@ -1985,6 +2063,35 @@ fn warning_lines(invoice: &Invoice, width: u16) -> Vec<String> {
     }
     let (wrapped, _) = crate::tui::wrap_text(PUBLISHED_VOID_NOTICE, (width as usize).max(20) - 6);
     wrapped.lines().map(|line| format!("   {line}")).collect()
+}
+
+/// Who voiding will email, wrapped to the screen, with the caution over a
+/// guessed list.
+fn audience_lines(audience: Option<&VoidAudience>, width: u16) -> Vec<String> {
+    let Some(audience) = audience.filter(|a| !a.people.is_empty()) else {
+        return Vec::new();
+    };
+    let width = (width as usize).max(20) - 6;
+    let mut text = String::new();
+    if audience.guessed() {
+        text.push_str(GUESSED_AUDIENCE_NOTICE);
+        text.push('\n');
+    }
+    text.push_str(&crate::cli::format_cancel_recipients(
+        &audience.addressees(),
+        false,
+        "",
+        None,
+    ));
+    text.lines()
+        .flat_map(|line| {
+            let (wrapped, _) = crate::tui::wrap_text(line, width);
+            wrapped
+                .lines()
+                .map(|l| format!("   {l}"))
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// The lines S6 puts under the invoice, worded for a first send or a re-send,
@@ -3468,6 +3575,79 @@ mod tests {
         assert!(screen.contains("y=void  n=cancel"), "{screen}");
     }
 
+    /// A sent invoice whose send was recorded going to Pat, with Lee copied.
+    fn seed_sent_to_pat(conn: &Connection) {
+        let id = seed_invoice(conn, "Acme Co", 1_250.0);
+        nigel_core::invoicing::invoices::mark_published(conn, id, "2026-07-16").unwrap();
+        nigel_core::invoicing::sent_to::record_sent_to(
+            conn,
+            id,
+            "2026-07-16",
+            &[
+                nigel_core::invoicing::sent_to::SentTo {
+                    role: nigel_core::invoicing::sent_to::SentRole::To,
+                    name: Some("Pat Example".into()),
+                    email: "pat@acme.test".into(),
+                },
+                nigel_core::invoicing::sent_to::SentTo {
+                    role: nigel_core::invoicing::sent_to::SentRole::Cc,
+                    name: None,
+                    email: "lee@acme.test".into(),
+                },
+            ],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_void_confirmation_names_who_will_be_emailed_and_e_voids_without_email() {
+        let (_d, conn) = test_conn();
+        seed_sent_to_pat(&conn);
+        let mut mgr = manager(&conn);
+        open_void(&mut mgr, &conn);
+        let screen = rendered(&mut mgr);
+        assert!(screen.contains("It will email:"), "{screen}");
+        assert!(
+            screen.contains("Pat Example <pat@acme.test> (to)"),
+            "{screen}"
+        );
+        assert!(screen.contains("lee@acme.test (cc)"), "{screen}");
+        assert!(
+            screen.contains("y=void and email  e=void, no email  n=cancel"),
+            "{screen}"
+        );
+
+        assert!(matches!(
+            mgr.handle_key(KeyCode::Char('e'), &conn),
+            InvoiceAction::Perform
+        ));
+        mgr.perform_pending_with(
+            &conn,
+            &crate::cli::today(),
+            no_config(),
+            std::path::Path::new("/nonexistent"),
+        );
+        assert!(voided_at(&conn).is_some());
+        let screen = rendered(&mut mgr);
+        assert!(screen.contains("No email was sent, as asked."), "{screen}");
+        assert!(!screen.contains("was not emailed"), "{screen}");
+    }
+
+    #[test]
+    fn y_on_a_sent_invoice_voids_and_reports_who_could_not_be_emailed() {
+        let (_d, conn) = test_conn();
+        seed_sent_to_pat(&conn);
+        let mut mgr = manager(&conn);
+        open_void(&mut mgr, &conn);
+        confirm_void(&mut mgr, &conn);
+        assert!(voided_at(&conn).is_some());
+        let screen = rendered(&mut mgr);
+        assert!(
+            screen.contains("Pat Example <pat@acme.test> was not emailed"),
+            "{screen}"
+        );
+    }
+
     #[test]
     fn n_and_esc_cancel_without_writing() {
         for key in [KeyCode::Char('n'), KeyCode::Esc] {
@@ -3987,7 +4167,18 @@ mod tests {
 
             let gateway = FakeGw::default();
             let publisher = FakePub::default();
-            mgr.perform_void(&conn, "2026-08-07", Some(&gateway), Some(&publisher));
+            mgr.perform_void(
+                &conn,
+                "2026-08-07",
+                Some(&gateway),
+                Some(&publisher),
+                None::<
+                    std::result::Result<
+                        &nigel_core::invoicing::mailgun::MailgunClient,
+                        &Unavailable,
+                    >,
+                >,
+            );
 
             assert_eq!(*gateway.deactivated.borrow(), vec!["plink_1".to_string()]);
             assert_eq!(*publisher.pages.borrow(), 1);
@@ -4007,7 +4198,18 @@ mod tests {
             open_and_confirm(&mut mgr, &conn);
 
             let publisher = FakePub::default();
-            mgr.perform_void(&conn, "2026-08-07", Some(&FailGw), Some(&publisher));
+            mgr.perform_void(
+                &conn,
+                "2026-08-07",
+                Some(&FailGw),
+                Some(&publisher),
+                None::<
+                    std::result::Result<
+                        &nigel_core::invoicing::mailgun::MailgunClient,
+                        &Unavailable,
+                    >,
+                >,
+            );
 
             assert_eq!(voided_at(&conn), Some("2026-08-07".to_string()));
             let screen = rendered(&mut mgr);

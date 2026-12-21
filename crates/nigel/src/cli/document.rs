@@ -33,7 +33,11 @@ use nigel_core::documents::store::{
     version_file_missing, DocumentFilter, NewDocument,
 };
 use nigel_core::documents::sync::{sync_documents, DocumentSyncReport};
+use nigel_core::documents::withdraw_notice::{
+    notify_withdrawal, withdrawal_audience, withdrawal_greeting, WithdrawalWords,
+};
 use nigel_core::error::{NigelError, Result};
+use nigel_core::invoicing::cancellation::{clean_cancel_note, CancellationEmails};
 use nigel_core::invoicing::clients::{ensure_client_exists, get_client};
 use nigel_core::invoicing::gateway::{DocumentPublisher, Mailer, ResponseSource, Unavailable};
 use nigel_core::invoicing::greeting::{
@@ -519,26 +523,25 @@ pub(crate) fn revise_with<P: DocumentPublisher, R: ResponseSource>(
     ))
 }
 
-/// Withdraw, tear the pages down, and tell the people copied on it.
+/// Withdraw, tear the pages down, and email everyone on the latest sent
+/// version, unless `words` is `None`, which emails nobody.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn withdraw_with<P: DocumentPublisher, R: ResponseSource, M: Mailer>(
     conn: &Connection,
     id: i64,
     today: &str,
     company: &str,
+    words: Option<&WithdrawalWords<'_>>,
     publisher: Option<&P>,
     source: Option<&R>,
     mailer: std::result::Result<&M, &Unavailable>,
-) -> Result<(String, Vec<String>)> {
-    let mut warnings = withdraw_with_teardown(conn, id, today, company, publisher, source)?;
-    warnings.extend(notify_ccs_of_closing(
-        conn,
-        id,
-        company,
-        CcClosing::Withdrawn,
-        publisher,
-        mailer,
-    ));
-    Ok((format!("Withdrew document #{id}."), warnings))
+) -> Result<(String, Vec<String>, CancellationEmails)> {
+    let warnings = withdraw_with_teardown(conn, id, today, company, publisher, source)?;
+    let emails = match words {
+        Some(words) => notify_withdrawal(conn, id, words, publisher, mailer),
+        None => CancellationEmails::skipped(),
+    };
+    Ok((format!("Withdrew document #{id}."), warnings, emails))
 }
 
 /// Record a decline, republish the pages, and tell the people copied on it.
@@ -615,16 +618,32 @@ pub fn revise(id: i64, file: &Path, today: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn withdraw(id: i64, yes: bool, today: &str) -> Result<()> {
+pub fn withdraw(id: i64, yes: bool, args: &crate::cli::CancelArgs, today: &str) -> Result<()> {
     let conn = get_connection(&get_data_dir().join("nigel.db"))?;
     let document = get_document(&conn, id)?;
     ensure_allowed(id, document.status, Action::Withdraw)?;
-    let question = format!(
-        "Withdraw document #{id} ({})? Its pages are replaced with a withdrawn notice and this cannot be undone. [y/N]",
+    // Everything the email needs is checked before anything is committed.
+    let note = clean_cancel_note(args.note.as_deref())?;
+    let greeting = withdrawal_greeting(&conn, id, args.message.as_deref())?;
+    let audience = match args.no_email {
+        true => Vec::new(),
+        false => withdrawal_audience(&conn, id)?,
+    };
+    println!(
+        "Withdraw document #{id} ({})? Its pages are replaced with a withdrawn notice and this cannot be undone.",
         document.title
     );
+    println!(
+        "{}",
+        crate::cli::format_cancel_recipients(
+            &audience,
+            args.no_email,
+            "it was never sent",
+            note.as_deref()
+        )
+    );
     let refusal = format!("Refusing to withdraw document #{id} without confirmation. Pass --yes.");
-    if !confirm_or_refuse(&question, &refusal, yes)? {
+    if !confirm_or_refuse("Withdraw it? [y/N]", &refusal, yes)? {
         println!("Aborted.");
         return Ok(());
     }
@@ -633,11 +652,22 @@ pub fn withdraw(id: i64, yes: bool, today: &str) -> Result<()> {
     let source = optional_response_source(&config);
     let company = company_name(&conn);
     let mailer = document_mailer_setup(&config, &company);
-    let (message, warnings) = withdraw_with(
+    if let (false, Ok((_, cautions))) = (audience.is_empty(), &mailer) {
+        for caution in cautions {
+            eprintln!("notice: {caution}");
+        }
+    }
+    let words = WithdrawalWords {
+        company: &company,
+        greeting: greeting.as_deref(),
+        note: note.as_deref(),
+    };
+    let (message, warnings, emails) = withdraw_with(
         &conn,
         id,
         today,
         &company,
+        (!args.no_email).then_some(&words),
         publisher.as_ref(),
         source.as_ref(),
         mailer.as_ref().map(|(mail, _)| mail),
@@ -646,6 +676,7 @@ pub fn withdraw(id: i64, yes: bool, today: &str) -> Result<()> {
     for warning in warnings {
         eprintln!("{warning}");
     }
+    crate::cli::print_cancel_emails(&emails);
     Ok(())
 }
 
@@ -1294,7 +1325,7 @@ mod tests {
             format!("Revised document #{id}: version 2 is a draft.")
         );
         assert!(warnings.is_empty());
-        let (msg, warnings) =
+        let (msg, warnings, emails) =
             withdraw_with::<FakeDocumentPublisher, FakeResponseSource, FakeMailer>(
                 &conn,
                 id,
@@ -1302,11 +1333,13 @@ mod tests {
                 "Initech",
                 None,
                 None,
+                None,
                 Ok(&FakeMailer::default()),
             )
             .unwrap();
         assert_eq!(msg, format!("Withdrew document #{id}."));
         assert_eq!(warnings.len(), 2);
+        assert_eq!(emails.lines(), ["No email was sent, as asked."]);
     }
 
     #[test]
@@ -1464,20 +1497,29 @@ mod tests {
         let (dir, conn) = test_conn();
         let id = sent_with_a_cc(&conn, dir.path());
         let mailer = FakeMailer::default();
-        withdraw_with::<FakeDocumentPublisher, FakeResponseSource, _>(
+        let (_, _, emails) = withdraw_with::<FakeDocumentPublisher, FakeResponseSource, _>(
             &conn,
             id,
             "2026-10-07",
             "Initech",
+            Some(&WithdrawalWords {
+                company: "Initech",
+                greeting: None,
+                note: None,
+            }),
             None,
             None,
             Ok(&mailer),
         )
         .unwrap();
         let sent = mailer.sent.borrow();
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].to, "Alex Example <alex@cedar.test>");
-        assert!(sent[0].subject.contains("Withdrawn"), "{}", sent[0].subject);
+        let to: Vec<&str> = sent.iter().map(|m| m.to.as_str()).collect();
+        assert_eq!(to.last(), Some(&"Alex Example <alex@cedar.test>"), "{to:?}");
+        assert!(to.len() > 1, "the signer is emailed too: {to:?}");
+        assert_eq!(emails.emailed.len(), to.len());
+        for mail in sent.iter() {
+            assert!(mail.subject.contains("Withdrawn"), "{}", mail.subject);
+        }
     }
 
     #[test]

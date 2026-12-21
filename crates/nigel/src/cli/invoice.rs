@@ -7,6 +7,7 @@ use rusqlite::Connection;
 use nigel_core::db::get_connection;
 use nigel_core::error::{NigelError, Result};
 use nigel_core::fmt::money;
+use nigel_core::invoicing::cancellation::{clean_cancel_note, CancellationEmails};
 use nigel_core::invoicing::clients::get_client;
 use nigel_core::invoicing::greeting::{
     format_email_preview, invoice_default, resolve_greeting, GreetingKind,
@@ -22,7 +23,11 @@ use nigel_core::invoicing::render::{render_invoice, RenderedInvoice};
 use nigel_core::invoicing::render_html::{load_template, template_path, DEFAULT_TEMPLATE};
 use nigel_core::invoicing::send::{preview_invoice_email, send_invoice};
 use nigel_core::invoicing::sync::sync_all_report;
-use nigel_core::invoicing::void::void_invoice_with_teardown;
+use nigel_core::invoicing::void::{
+    notify_void, void_audience, void_greeting, void_invoice_with_teardown, VoidAudience, VoidWords,
+    GUESSED_AUDIENCE_NOTICE,
+};
+use nigel_core::invoicing::wiring::mailer_setup;
 use nigel_core::models::{Client, Invoice, InvoiceLineItem};
 use nigel_core::settings::{get_data_dir, invoicing_config, InvoicingConfig};
 
@@ -164,16 +169,42 @@ pub fn edit(
     Ok(())
 }
 
-pub fn void(number: i64, yes: bool, today: &str) -> Result<()> {
+pub fn void(number: i64, yes: bool, args: &crate::cli::CancelArgs, today: &str) -> Result<()> {
     let conn = get_connection(&get_data_dir().join("nigel.db"))?;
     let invoice = find_invoice(&conn, number)?;
     ensure_voidable(&conn, &invoice)?;
     let client = get_client(&conn, invoice.client_id)?;
+    // Everything the email needs is checked before anything is committed.
+    let note = clean_cancel_note(args.note.as_deref())?;
+    let greeting = void_greeting(&conn, invoice.id, args.message.as_deref())?;
+    let audience = match args.no_email {
+        true => VoidAudience {
+            people: Vec::new(),
+            recorded: true,
+        },
+        false => void_audience(&conn, &invoice)?,
+    };
 
     println!("{}", void_summary(&invoice, &client.name));
     if invoice.published_at.is_some() {
         println!("{PUBLISHED_VOID_NOTICE}");
     }
+    if audience.guessed() {
+        println!("{GUESSED_AUDIENCE_NOTICE}");
+    }
+    let never_sent = match invoice.published_at {
+        None => "it was never sent",
+        Some(_) => "the client has no email address",
+    };
+    println!(
+        "{}",
+        crate::cli::format_cancel_recipients(
+            &audience.addressees(),
+            args.no_email,
+            never_sent,
+            note.as_deref()
+        )
+    );
     if !confirm_void(&invoice, yes)? {
         println!("Aborted.");
         return Ok(());
@@ -195,6 +226,36 @@ pub fn void(number: i64, yes: bool, today: &str) -> Result<()> {
     for warning in outcome.warnings() {
         println!("{warning}");
     }
+    let emails = if args.no_email {
+        CancellationEmails::skipped()
+    } else {
+        let company = nigel_core::invoicing::wiring::company_name(&conn);
+        let mailer = match audience.people.is_empty() {
+            true => None,
+            false => Some(mailer_setup(&cfg, &company)),
+        };
+        if let Some(Ok((_, cautions))) = &mailer {
+            for caution in cautions {
+                eprintln!("notice: {caution}");
+            }
+        }
+        match &mailer {
+            None => CancellationEmails::default(),
+            Some(mailer) => notify_void(
+                &conn,
+                &invoice,
+                &outcome,
+                &audience,
+                &VoidWords {
+                    company: &company,
+                    greeting: greeting.as_deref(),
+                    note: note.as_deref(),
+                },
+                mailer.as_ref().map(|(mail, _)| mail),
+            ),
+        }
+    };
+    crate::cli::print_cancel_emails(&emails);
     Ok(())
 }
 

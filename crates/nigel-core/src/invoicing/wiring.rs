@@ -647,7 +647,16 @@ pub fn document_mailer_setup(
     cfg: &DocumentsConfig,
     company: &str,
 ) -> std::result::Result<(MailgunClient, Vec<String>), Unavailable> {
-    let inv = &cfg.invoicing;
+    mailer_setup(&cfg.invoicing, company)
+}
+
+/// The mail client and the cautions its configuration earns, or why there is
+/// none, from the Mailgun keys alone: what an email that publishes nothing,
+/// such as a voided invoice's, needs.
+pub fn mailer_setup(
+    inv: &InvoicingConfig,
+    company: &str,
+) -> std::result::Result<(MailgunClient, Vec<String>), Unavailable> {
     presence(
         "Mailgun",
         DOCUMENT_MAILER_KEYS,
