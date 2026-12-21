@@ -804,6 +804,28 @@ const MIGRATIONS: &[Migration] = &[
             Ok(())
         },
     },
+    Migration {
+        version: 31,
+        description: "invoicing: who the last send of each invoice was emailed to",
+        // Kept as they were emailed, so a void writes to the people who were
+        // sent the invoice whatever later happens to the client's contacts.
+        up: |conn| {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS invoice_send_recipients (
+                     id INTEGER PRIMARY KEY,
+                     invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+                     role TEXT NOT NULL CHECK (role IN ('to', 'cc')),
+                     name TEXT,
+                     email TEXT NOT NULL,
+                     position INTEGER NOT NULL,
+                     sent_at TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_invoice_send_recipients_invoice
+                     ON invoice_send_recipients(invoice_id);",
+            )?;
+            Ok(())
+        },
+    },
 ];
 
 pub const LATEST_VERSION: u32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -2542,6 +2564,96 @@ mod tests {
         assert_eq!(get_schema_version(&conn).unwrap(), LATEST_VERSION);
         let rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM document_reminders", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    /// Books at v30 with one invoice sent and one sent then voided.
+    fn invoices_db_at_v30() -> (tempfile::TempDir, Connection, [i64; 2]) {
+        use crate::invoicing::clients::add_client;
+        use crate::invoicing::invoices::{
+            create_invoice, mark_published, set_payment_link, void_invoice, NewLineItem,
+        };
+        let (dir, conn) = test_db();
+        let client = add_client(&conn, "Cedar Systems", Some("ap@cedar.test"), None, None).unwrap();
+        let items = vec![NewLineItem {
+            description: "Work".into(),
+            quantity: 1.0,
+            unit_amount: 100.0,
+        }];
+        let ids = [0, 1].map(|_| {
+            let id = create_invoice(&conn, client, "2026-11-02", None, "USD", &items, None, None)
+                .unwrap();
+            set_payment_link(&conn, id, "plink", "https://buy.example/x").unwrap();
+            mark_published(&conn, id, "2026-11-02").unwrap();
+            id
+        });
+        void_invoice(&conn, ids[1], "2026-11-09").unwrap();
+        conn.execute_batch("DROP TABLE invoice_send_recipients;")
+            .unwrap();
+        set_metadata(&conn, "schema_version", "30").unwrap();
+        (dir, conn, ids)
+    }
+
+    fn invoice_state(conn: &Connection, id: i64) -> (String, Option<String>, Option<String>) {
+        conn.query_row(
+            "SELECT status, published_at, voided_at FROM invoices WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn v31_adds_the_send_recipients_table_and_leaves_sent_and_voided_invoices_alone() {
+        let (_dir, conn, [sent, voided]) = invoices_db_at_v30();
+        let before = [invoice_state(&conn, sent), invoice_state(&conn, voided)];
+        run_migrations(&conn).unwrap();
+        assert_eq!(get_schema_version(&conn).unwrap(), LATEST_VERSION);
+        assert_eq!(
+            [invoice_state(&conn, sent), invoice_state(&conn, voided)],
+            before
+        );
+        assert_eq!(before[0].0, "sent");
+        assert_eq!(before[1].0, "void");
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM invoice_send_recipients", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 0, "nothing is guessed for invoices sent before");
+        conn.execute(
+            "INSERT INTO invoice_send_recipients (invoice_id, role, name, email, position, sent_at)
+             VALUES (?1, 'to', NULL, 'ap@cedar.test', 0, '2026-12-01')",
+            [sent],
+        )
+        .unwrap();
+        assert!(conn
+            .execute(
+                "INSERT INTO invoice_send_recipients (invoice_id, role, name, email, position, sent_at)
+                 VALUES (?1, 'bcc', NULL, 'x@cedar.test', 1, '2026-12-01')",
+                [sent],
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn v31_is_replayable() {
+        let (_dir, conn, [sent, _]) = invoices_db_at_v30();
+        run_migrations(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO invoice_send_recipients (invoice_id, role, name, email, position, sent_at)
+             VALUES (?1, 'to', 'Pat Example', 'ap@cedar.test', 0, '2026-12-01')",
+            [sent],
+        )
+        .unwrap();
+        set_metadata(&conn, "schema_version", "30").unwrap();
+        run_migrations(&conn).unwrap();
+        assert_eq!(get_schema_version(&conn).unwrap(), LATEST_VERSION);
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM invoice_send_recipients", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(rows, 1);
     }

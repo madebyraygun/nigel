@@ -33,10 +33,21 @@
 
 use rusqlite::Connection;
 
-use crate::error::Result;
-use crate::invoicing::gateway::{AssetPublisher, PaymentGateway};
-use crate::invoicing::invoices::{get_invoice, void_invoice};
+use crate::error::{NigelError, Result};
+use crate::invoicing::cancellation::{Addressee, CancellationEmails};
+use crate::invoicing::client_emails::{
+    invoice_voided_email, Composed, InvoiceVoidedEmail, PayLinkState,
+};
+use crate::invoicing::clients::get_client;
+use crate::invoicing::email_templates::{load_or_built_in, EmailKind};
+use crate::invoicing::gateway::{
+    AssetPublisher, Mailer, OutgoingMail, PaymentGateway, Unavailable,
+};
+use crate::invoicing::greeting::{invoice_default, resolve_greeting, GreetingKind};
+use crate::invoicing::invoices::{email_greeting, get_invoice, void_invoice};
 use crate::invoicing::render_html::voided_page_html;
+use crate::invoicing::send::require_recipients;
+use crate::invoicing::sent_to::{last_sent_to, SentRole, SentTo};
 use crate::models::Invoice;
 
 /// What voiding a published invoice will do, said before it is done — the
@@ -196,6 +207,190 @@ fn teardown<G: PaymentGateway, P: AssetPublisher>(
         },
         link,
         page,
+    }
+}
+
+/// Who a void would email: the people the last send was recorded going to,
+/// or, for an invoice sent before sends were recorded, the client's contacts
+/// today, which are a guess.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoidAudience {
+    pub people: Vec<SentTo>,
+    /// `false` when `people` is the client's contacts today rather than a
+    /// record of the send.
+    pub recorded: bool,
+}
+
+impl VoidAudience {
+    /// Whether `people` is a guess the operator should check.
+    pub fn guessed(&self) -> bool {
+        !self.recorded && !self.people.is_empty()
+    }
+
+    pub fn addressees(&self) -> Vec<Addressee> {
+        self.people.iter().map(addressee).collect()
+    }
+}
+
+/// What the confirmation says over a guessed audience.
+pub const GUESSED_AUDIENCE_NOTICE: &str =
+    "Nigel has no record of who this invoice was emailed to, because it was sent before Nigel \
+     kept one. These are the client's contacts today: check them before you confirm, or skip \
+     the email.";
+
+fn addressee(person: &SentTo) -> Addressee {
+    Addressee {
+        role: match person.role {
+            SentRole::To => "to",
+            SentRole::Cc => "cc",
+        },
+        name: person.name.clone(),
+        email: person.email.clone(),
+    }
+}
+
+/// Who voiding `invoice` would email. An invoice that was never sent emails
+/// nobody, and so does one whose client has no address left to guess from.
+pub fn void_audience(conn: &Connection, invoice: &Invoice) -> Result<VoidAudience> {
+    if invoice.published_at.is_none() {
+        return Ok(VoidAudience {
+            people: Vec::new(),
+            recorded: true,
+        });
+    }
+    let recorded = last_sent_to(conn, invoice.id)?;
+    if !recorded.is_empty() {
+        return Ok(VoidAudience {
+            people: recorded,
+            recorded: true,
+        });
+    }
+    let client = get_client(conn, invoice.client_id)?;
+    let people = match require_recipients(conn, &client) {
+        Ok(recipients) => recipients.people,
+        Err(NigelError::Conflict { .. }) => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    Ok(VoidAudience {
+        people,
+        recorded: false,
+    })
+}
+
+/// The greeting the voided email opens with: the one the invoice was sent
+/// with, else the saved invoice default, unless `requested` replaces it (an
+/// empty string is none). Placeholders are left unfilled.
+pub fn void_greeting(
+    conn: &Connection,
+    invoice_id: i64,
+    requested: Option<&str>,
+) -> Result<Option<String>> {
+    let default = match email_greeting(conn, invoice_id)? {
+        Some(sent) => sent,
+        None => invoice_default(conn)?,
+    };
+    resolve_greeting(requested, &default, GreetingKind::Invoice)
+}
+
+/// What the voided email may say about the payment link, from what the
+/// teardown managed.
+pub fn pay_link_state(outcome: &VoidOutcome) -> PayLinkState {
+    if outcome.link == TeardownStep::Done {
+        PayLinkState::Off
+    } else if outcome.link.needs_a_human() || outcome.page.needs_a_human() {
+        PayLinkState::StillLive
+    } else {
+        PayLinkState::None
+    }
+}
+
+/// What the voided email says beyond the template.
+pub struct VoidWords<'a> {
+    pub company: &'a str,
+    /// From [`void_greeting`].
+    pub greeting: Option<&'a str>,
+    pub note: Option<&'a str>,
+}
+
+/// Email `audience` that `invoice`, voided with `outcome`, is cancelled: one
+/// message, the To first and everyone else copied, as the send went. `invoice`
+/// is the row as it was before the void.
+pub fn notify_void<M: Mailer>(
+    conn: &Connection,
+    invoice: &Invoice,
+    outcome: &VoidOutcome,
+    audience: &VoidAudience,
+    words: &VoidWords<'_>,
+    mailer: std::result::Result<&M, &Unavailable>,
+) -> CancellationEmails {
+    let who = audience.addressees();
+    if who.is_empty() {
+        return CancellationEmails::default();
+    }
+    let mailer = match mailer {
+        Ok(mailer) => mailer,
+        Err(unavailable) => return CancellationEmails::unavailable(who, unavailable),
+    };
+    let client_name = match get_client(conn, invoice.client_id) {
+        Ok(client) => client.name,
+        Err(e) => {
+            return CancellationEmails::none_sent(
+                who,
+                &format!("the client could not be loaded: {e}"),
+            )
+        }
+    };
+    let (sign_off, sign_off_error) = match crate::invoicing::greeting::saved_sign_off(conn) {
+        Ok(sign_off) => (sign_off, None),
+        Err(e) => (None, Some(e)),
+    };
+    let (template, template_error) = load_or_built_in(conn, EmailKind::InvoiceVoided);
+    let to = &audience.people[0];
+    let Composed {
+        subject,
+        body,
+        note,
+    } = invoice_voided_email(
+        &template,
+        &InvoiceVoidedEmail {
+            invoice,
+            company: words.company,
+            client_name: &client_name,
+            recipient_name: to.name.as_deref(),
+            sent_on: invoice.published_at.as_deref().unwrap_or_default(),
+            pay_link: pay_link_state(outcome),
+            greeting: words.greeting,
+            sign_off: sign_off.as_deref(),
+            note: words.note,
+        },
+    );
+    let cc: Vec<String> = audience.people[1..].iter().map(SentTo::address).collect();
+    match mailer.send(&OutgoingMail {
+        to: &to.address(),
+        cc: &cc,
+        subject: &subject,
+        text: &body,
+        attachments: &[],
+    }) {
+        Ok(()) => {
+            let mut notes: Vec<String> = note.into_iter().collect();
+            if let Some(e) = sign_off_error {
+                notes.push(format!(
+                    "Warning: the voided email went without the email sign-off ({e})."
+                ));
+            }
+            if let Some(e) = template_error {
+                notes.push(format!(
+                    "Warning: the voided email went in the built-in wording ({e})."
+                ));
+            }
+            CancellationEmails {
+                emailed: who,
+                notes,
+                ..CancellationEmails::default()
+            }
+        }
+        Err(e) => CancellationEmails::none_sent(who, &e.to_string()),
     }
 }
 
@@ -703,5 +898,198 @@ mod tests {
                 .as_deref(),
             Some("plink_1")
         );
+    }
+
+    /// Records each message; refuses every one when `fail` is set.
+    #[derive(Default)]
+    struct FakeMail {
+        sent: RefCell<Vec<(String, Vec<String>, String, String)>>,
+        fail: bool,
+    }
+    impl Mailer for FakeMail {
+        fn send(&self, mail: &OutgoingMail<'_>) -> Result<()> {
+            if self.fail {
+                return Err(NigelError::Other("mailgun 500: boom".into()));
+            }
+            self.sent.borrow_mut().push((
+                mail.to.to_string(),
+                mail.cc.to_vec(),
+                mail.subject.to_string(),
+                mail.text.to_string(),
+            ));
+            Ok(())
+        }
+    }
+
+    fn sent_to_pat_and_ops(conn: &Connection, id: i64) {
+        crate::invoicing::sent_to::record_sent_to(
+            conn,
+            id,
+            "2026-08-04",
+            &[
+                SentTo {
+                    role: SentRole::To,
+                    name: Some("Pat Example".into()),
+                    email: "pat@acme.test".into(),
+                },
+                SentTo {
+                    role: SentRole::Cc,
+                    name: None,
+                    email: "ops@acme.test".into(),
+                },
+            ],
+        )
+        .unwrap();
+    }
+
+    fn words(note: Option<&str>) -> VoidWords<'_> {
+        VoidWords {
+            company: "Initech",
+            greeting: Some("Hi ${firstName},"),
+            note,
+        }
+    }
+
+    /// Void `id` with `gateway`, then email whoever it was sent to.
+    fn void_and_notify<G: PaymentGateway>(
+        conn: &Connection,
+        id: i64,
+        gateway: &G,
+        mail: &FakeMail,
+    ) -> CancellationEmails {
+        let before = get_invoice(conn, id).unwrap();
+        let audience = void_audience(conn, &before).unwrap();
+        let outcome = void_invoice_with_teardown(
+            conn,
+            id,
+            "2026-08-06",
+            Some(gateway),
+            Some(&FakePub::default()),
+        )
+        .unwrap();
+        notify_void(
+            conn,
+            &before,
+            &outcome,
+            &audience,
+            &words(Some("A corrected invoice will follow.")),
+            Ok(mail),
+        )
+    }
+
+    #[test]
+    fn a_void_emails_whoever_the_send_went_to_and_says_the_link_is_off() {
+        let (_d, conn) = test_conn();
+        let id = seed_sent(&conn);
+        sent_to_pat_and_ops(&conn, id);
+        let mail = FakeMail::default();
+        let report = void_and_notify(&conn, id, &FakeGw::default(), &mail);
+
+        assert_eq!(
+            report
+                .emailed
+                .iter()
+                .map(Addressee::address)
+                .collect::<Vec<_>>(),
+            ["Pat Example <pat@acme.test>", "ops@acme.test"]
+        );
+        let sent = mail.sent.borrow();
+        assert_eq!(sent.len(), 1, "one message, as the send went");
+        let (to, cc, subject, text) = &sent[0];
+        assert_eq!(to, "Pat Example <pat@acme.test>");
+        assert_eq!(cc, &["ops@acme.test".to_string()]);
+        assert_eq!(subject, "Cancelled: invoice #1248 from Initech");
+        assert!(text.starts_with("Hi Pat,\n\nInvoice #1248 for $100.00, sent on August 4, 2026, has been cancelled. Nothing is owed on it.\n\nThe payment link has been turned off.\n\nA corrected invoice will follow."), "{text}");
+        assert_eq!(get_invoice(&conn, id).unwrap().status, "void");
+    }
+
+    #[test]
+    fn a_link_that_could_not_be_turned_off_is_never_claimed_off() {
+        let (_d, conn) = test_conn();
+        let id = seed_sent(&conn);
+        sent_to_pat_and_ops(&conn, id);
+        let mail = FakeMail::default();
+        void_and_notify(&conn, id, &FailGw, &mail);
+        let text = &mail.sent.borrow()[0].3;
+        assert!(!text.contains("turned off"), "{text}");
+        assert!(
+            text.contains("Please don't pay through the link in the earlier email."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_draft_that_never_went_out_emails_nobody() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        let mail = FakeMail::default();
+        let audience = void_audience(&conn, &get_invoice(&conn, id).unwrap()).unwrap();
+        assert!(audience.people.is_empty());
+        assert!(!audience.guessed());
+        let report = void_and_notify(&conn, id, &FakeGw::default(), &mail);
+        assert_eq!(report, CancellationEmails::default());
+        assert!(mail.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_invoice_sent_before_sends_were_recorded_falls_back_to_the_contacts_today() {
+        let (_d, conn) = test_conn();
+        let id = seed_sent(&conn);
+        let audience = void_audience(&conn, &get_invoice(&conn, id).unwrap()).unwrap();
+        assert!(audience.guessed());
+        assert_eq!(
+            audience
+                .addressees()
+                .iter()
+                .map(|a| (a.role, a.email.as_str()))
+                .collect::<Vec<_>>(),
+            [("to", "a@b.test")]
+        );
+        let mail = FakeMail::default();
+        let report = void_and_notify(&conn, id, &FakeGw::default(), &mail);
+        assert_eq!(report.emailed.len(), 1);
+        assert_eq!(mail.sent.borrow()[0].0, "a@b.test");
+    }
+
+    #[test]
+    fn a_failed_email_is_reported_and_the_invoice_stays_void() {
+        let (_d, conn) = test_conn();
+        let id = seed_sent(&conn);
+        sent_to_pat_and_ops(&conn, id);
+        let mail = FakeMail {
+            fail: true,
+            ..FakeMail::default()
+        };
+        let report = void_and_notify(&conn, id, &FakeGw::default(), &mail);
+        assert!(report.emailed.is_empty());
+        assert_eq!(
+            report
+                .not_emailed
+                .iter()
+                .map(|n| (n.addressee.email.as_str(), n.reason.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("pat@acme.test", "mailgun 500: boom"),
+                ("ops@acme.test", "mailgun 500: boom")
+            ]
+        );
+        assert_eq!(get_invoice(&conn, id).unwrap().status, "void");
+    }
+
+    #[test]
+    fn the_greeting_is_the_one_the_invoice_was_sent_with_unless_replaced() {
+        let (_d, conn) = test_conn();
+        let id = seed_sent(&conn);
+        crate::invoicing::invoices::set_email_greeting(&conn, id, Some("Dear ${fullName},"))
+            .unwrap();
+        assert_eq!(
+            void_greeting(&conn, id, None).unwrap().as_deref(),
+            Some("Dear ${fullName},")
+        );
+        assert_eq!(
+            void_greeting(&conn, id, Some("Hello,")).unwrap().as_deref(),
+            Some("Hello,")
+        );
+        assert_eq!(void_greeting(&conn, id, Some("")).unwrap(), None);
     }
 }

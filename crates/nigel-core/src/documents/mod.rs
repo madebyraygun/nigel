@@ -24,3 +24,4 @@ pub mod sync;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testing;
 pub mod wire;
+pub mod withdraw_notice;

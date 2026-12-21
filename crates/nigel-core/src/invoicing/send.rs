@@ -1,3 +1,4 @@
+use crate::invoicing::sent_to::{record_sent_to, SentRole, SentTo};
 use rusqlite::Connection;
 use serde::{Serialize, Serializer};
 
@@ -142,6 +143,8 @@ pub struct Recipients {
     /// The billing contact's name, when the contact has one.
     pub to_name: Option<String>,
     pub cc: Vec<String>,
+    /// The same people, unformatted, To first: what a send records.
+    pub people: Vec<SentTo>,
 }
 
 /// Every address a send reaches, or the refusal a client with none gets.
@@ -155,18 +158,38 @@ pub fn require_recipients(conn: &Connection, client: &Client) -> Result<Recipien
 
     let mut to = billing.clone();
     let mut to_name = None;
+    let mut to_email = billing;
     let mut cc = Vec::new();
+    let mut copied = Vec::new();
     for contact in &contacts {
         let formatted =
             crate::invoicing::mailgun::format_address(contact.name.as_deref(), &contact.email);
         if contact.is_billing {
             to = formatted;
             to_name = contact.name.clone();
+            to_email = contact.email.clone();
         } else {
             cc.push(formatted);
+            copied.push(SentTo {
+                role: SentRole::Cc,
+                name: contact.name.clone(),
+                email: contact.email.clone(),
+            });
         }
     }
-    Ok(Recipients { to, to_name, cc })
+    let people = std::iter::once(SentTo {
+        role: SentRole::To,
+        name: to_name.clone(),
+        email: to_email,
+    })
+    .chain(copied)
+    .collect();
+    Ok(Recipients {
+        to,
+        to_name,
+        cc,
+        people,
+    })
 }
 
 /// An invoice worth sending has something to charge for.
@@ -428,6 +451,7 @@ fn run<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
     trace.done(Email, StepOutcome::Ok);
 
     set_email_greeting(conn, invoice_id, greeting).map_err(|e| (Record, e))?;
+    record_sent_to(conn, invoice_id, today, &recipients.people).map_err(|e| (Record, e))?;
     mark_published(conn, invoice_id, today).map_err(|e| (Record, e))?;
     let status = get_invoice(conn, invoice_id)
         .map_err(|e| (Record, e))?
@@ -903,6 +927,20 @@ mod tests {
                 "sam@acme.test".to_string()
             ],
             "in position order, the billing contact excluded"
+        );
+        let recorded: Vec<String> = crate::invoicing::sent_to::last_sent_to(&conn, id)
+            .unwrap()
+            .iter()
+            .map(|p| format!("{:?} {}", p.role, p.address()))
+            .collect();
+        assert_eq!(
+            recorded,
+            [
+                "To Ada Payne <ap@acme.test>",
+                "Cc Dana Chen <dana@acme.test>",
+                "Cc sam@acme.test"
+            ],
+            "the send records who it went to, for a void to write to"
         );
     }
 
