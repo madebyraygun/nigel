@@ -19,7 +19,8 @@ use nigel_core::documents::record::{
     record_countersign, record_decline, record_manual_accept, record_manual_change_request,
 };
 use nigel_core::documents::remind::{
-    check_responses, preview_reminder, reminder_target, send_reminder, ReminderContext,
+    check_responses, preview_reminder, reminder_greeting, reminder_target, send_reminder,
+    ReminderContext,
 };
 use nigel_core::documents::render::CcClosing;
 use nigel_core::documents::replace::replace_draft_pdf;
@@ -424,15 +425,10 @@ pub fn format_remind_summary(title: &str, version: i64, sent_on: &str, people: u
 }
 
 /// `message` is the greeting asked for on the command line: `None` uses the
-/// saved document greeting, an empty string none.
+/// greeting the version was sent with, an empty string none.
 pub fn remind(id: i64, yes: bool, message: Option<String>, today: &str) -> Result<()> {
     let conn = get_connection(&get_data_dir().join("nigel.db"))?;
-    reminder_target(&conn, id)?;
-    let greeting = resolve_greeting(
-        message.as_deref(),
-        &document_default(&conn)?,
-        GreetingKind::Document,
-    )?;
+    let greeting = reminder_greeting(&reminder_target(&conn, id)?, message.as_deref())?;
     let config = documents_config();
     let company = company_name(&conn);
     let publisher = document_publisher_setup(&config).map_err(|u| {

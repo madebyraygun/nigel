@@ -66,7 +66,7 @@ File a PDF for a client (a proposal, an estimate, an agreement) and send it to a
 and any collaborators, each with a link of their own, and copy anyone who should follow
 along on a read-only page. The signer can accept it or ask for changes on that page.
 Before it goes out you can swap the draft's PDF for a corrected one; after, you can
-remind the signer with the link they already have, revise it, record a response that
+remind everyone on it with the link they already have, revise it, record a response that
 arrived by email, and countersign it, which publishes a signing record beside the signed PDF. An acceptance is
 a simple electronic signature with an audit trail, bound to a checksum of the exact PDF;
 Nigel does not verify identity. No Stripe needed. See

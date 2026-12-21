@@ -276,14 +276,19 @@ pub struct GreetingValues {
 }
 
 impl GreetingValues {
-    /// The first word of the recipient's name, or the client's name when the
-    /// recipient has none — so `Hi ${firstName},` never reads `Hi ,`.
+    /// The first word of the recipient's name after any title such as `Dr.`
+    /// or `Ms`: `Dr. Pat Example` is `Pat`. A title before one word alone,
+    /// which is most likely a surname, keeps the title: `Dr. Example`. A name
+    /// that is only titles, or no name, gives the client's — so
+    /// `Hi ${firstName},` never reads `Hi Dr.,` or `Hi ,`.
     fn first_name(&self) -> String {
-        self.full_name
-            .split_whitespace()
-            .next()
-            .map(str::to_string)
-            .unwrap_or_else(|| self.client_name.clone())
+        let words: Vec<&str> = self.full_name.split_whitespace().collect();
+        let titles = words.iter().take_while(|w| is_title(w)).count();
+        match &words[titles..] {
+            [] => self.client_name.clone(),
+            [only] if titles > 0 => format!("{} {only}", words[..titles].join(" ")),
+            [first, ..] => first.to_string(),
+        }
     }
 
     pub(crate) fn value(&self, name: &str) -> Option<String> {
@@ -302,6 +307,27 @@ impl GreetingValues {
             _ => return None,
         })
     }
+}
+
+/// The titles written before a name, compared without case or a closing
+/// full stop.
+const NAME_TITLES: &[&str] = &[
+    "dr",
+    "mr",
+    "mrs",
+    "ms",
+    "miss",
+    "mx",
+    "prof",
+    "professor",
+    "rev",
+    "sir",
+    "dame",
+];
+
+fn is_title(word: &str) -> bool {
+    let bare = word.strip_suffix('.').unwrap_or(word).to_lowercase();
+    NAME_TITLES.contains(&bare.as_str())
 }
 
 /// `greeting` with each placeholder replaced by its value. A known name with
@@ -535,6 +561,37 @@ mod tests {
             fill_placeholders("Costs ${ and $5 {x} ${unclosed", &values),
             "Costs ${ and $5 {x} ${unclosed"
         );
+    }
+
+    #[test]
+    fn the_first_name_skips_a_title_and_never_reads_as_one() {
+        let first = |name: &str| {
+            fill_placeholders(
+                "Hi ${firstName},",
+                &GreetingValues {
+                    full_name: name.into(),
+                    client_name: "Cedar Systems".into(),
+                    ..GreetingValues::default()
+                },
+            )
+        };
+        assert_eq!(first("Dr. Pat Example"), "Hi Pat,");
+        assert_eq!(first("dr pat example"), "Hi pat,");
+        assert_eq!(first("Prof. Dr. Sam Example"), "Hi Sam,");
+        assert_eq!(first("Ms Sam Example"), "Hi Sam,");
+        assert_eq!(first("Pat Example"), "Hi Pat,");
+        assert_eq!(
+            first("Drew Example"),
+            "Hi Drew,",
+            "a name that starts like a title"
+        );
+        assert_eq!(
+            first("Dr. Example"),
+            "Hi Dr. Example,",
+            "a title and a surname"
+        );
+        assert_eq!(first("Dr."), "Hi Cedar Systems,", "a title is not a name");
+        assert_eq!(first("  "), "Hi Cedar Systems,");
     }
 
     #[test]

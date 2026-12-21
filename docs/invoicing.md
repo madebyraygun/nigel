@@ -768,7 +768,7 @@ for its own recipient:
 
 | Placeholder | Invoice | Document | Filled with |
 |---|---|---|---|
-| `${firstName}` | yes | yes | the first word of the recipient's name; the client's name when the contact has none |
+| `${firstName}` | yes | yes | the first word of the recipient's name after a title such as `Dr.` or `Ms` (`Dr. Pat Example` is `Pat`; a title and one word, `Dr. Example`, stays whole); the client's name when the contact has none |
 | `${fullName}` | yes | yes | the recipient's name; the client's name when the contact has none |
 | `${clientName}` | yes | yes | the client's name |
 | `${companyName}` | yes | yes | your company name |
@@ -935,7 +935,8 @@ an email with nothing saved goes out in the built-in wording.
 | Declined, to someone copied | `cc-declined` | The signer declines |
 | Withdrawn, to someone copied | `cc-withdrawn` | You withdraw a sent document |
 | Signed copy | `signed` | The document is fully signed |
-| Document reminder | `document-reminder` | You run `nigel document remind` on a sent document |
+| Document reminder | `document-reminder` | You run `nigel document remind` on a sent document, to the signer and each collaborator |
+| Document reminder, to someone copied | `document-reminder-cc` | The same reminder, to each [CC](#ccs) |
 
 A payment reminder is one email for every stage. `${dueStatus}` reads "due in
 3 days", "due today" or "2 days overdue", and `${dueSummary}` is the built-in
@@ -2608,14 +2609,23 @@ nigel document remind 3 --message "Just checking in on this."
 nigel document remind 3 --no-message --yes
 ```
 
-`remind` emails the signer and each collaborator of the latest sent version
-the link they were already sent, from the same address as the send. It makes
-no new version and publishes nothing, so the live pages and the manifest stay
-exactly as they are. The people copied are not reminded. Each email uses the
+`remind` emails everyone the latest sent version went to, each with the link
+they were already sent, from the same address as the send. It makes no new
+version and publishes nothing, so the live pages and the manifest stay exactly
+as they are. The signer and each collaborator still to respond get the
 `document-reminder` template, which says when the document was sent and asks
-the signer for their signature and a collaborator for their review; there is
-no attachment. It prints the emails and asks first, as `send` does, and takes
-the same `--message`, `--no-message` and `--yes`.
+the signer for their signature and a collaborator for their review. Then each
+person copied gets the `document-reminder-cc` template: the document is still
+waiting for the signer's signature, the signer has been reminded, and here is
+their own read-only link. There is no attachment. It prints the emails and
+asks first, as `send` does, and takes the same `--message`, `--no-message` and
+`--yes`.
+
+The reminder opens with the greeting the version was sent with, as
+`nigel document show` lists it under "email greeting", filled for each person
+as the send filled it; a version sent with none opens "Hello" and the name.
+`--message` replaces it and `--no-message` drops it. A CC is greeted by name
+whatever it says, as on the send.
 
 It works only from `sent`, when the document is waiting on the client. A
 draft, a document with changes requested, an accepted, executed, declined or
@@ -2626,8 +2636,10 @@ is recorded rather than reminded about; when the responses cannot be fetched,
 it refuses instead of reminding someone who may already have signed. The email
 gives the send date written out ("December 11, 2026") and names the version
 only from version 2 on. Each reminder is recorded with its date and recipient, and
-`nigel document show` lists them under their version. A failure stops at that
-recipient: the ones already emailed are recorded and named.
+`nigel document show` lists them under their version. A failure to email the
+signer or a collaborator stops there: the ones already emailed are recorded
+and named. A CC who cannot be emailed is a warning with their link, and the
+rest stand.
 
 ### Revising, recording by hand and withdrawing
 

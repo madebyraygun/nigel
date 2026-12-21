@@ -1,25 +1,31 @@
 //! Reminding the people a sent document still waits on.
 //!
-//! A reminder emails the signer and each collaborator of the latest sent
-//! version the link they were already sent, and records that it did. It takes
-//! a mailer and the documents base address and nothing that writes to R2, so
-//! no version is made, no page is republished and the live pages read exactly
-//! as they did. The people copied are never reminded: nothing waits on them.
+//! A reminder goes to everyone the latest sent version was emailed to: the
+//! signer and each collaborator still to respond, asked again with the link
+//! they were sent, and then each person copied, told the document still waits
+//! on the signer, with their own read-only link. Each one emailed is recorded.
+//! It takes a mailer and the documents base address and nothing that writes
+//! to R2, so no version is made, no page is republished and the live pages
+//! read exactly as they did.
 use rusqlite::{params, Connection};
 
 use super::guards::{ensure_allowed, ensure_client_active_for_documents, Action};
 use super::model::{Document, DocumentStatus, DocumentVersion, Recipient, RecipientRole};
 use super::send::RecipientLink;
 use super::store::{
-    change_requests, get_document, latest_sent_version, latest_version, recipients, signatures,
+    cc_recipients, change_requests, get_document, latest_sent_version, latest_version, recipients,
+    signatures,
 };
 use super::sync::{sync_document, DocumentSyncLine};
 use crate::error::{NigelError, Result};
-use crate::invoicing::client_emails::{document_reminder_email, Composed, DocumentReminderEmail};
+use crate::invoicing::client_emails::{
+    document_reminder_email, reminder_kind, Composed, DocumentReminderEmail,
+};
 use crate::invoicing::email_templates::{EmailKind, SavedTemplate};
 use crate::invoicing::gateway::{DocumentPublisher, Mailer, OutgoingMail, ResponseSource};
 use crate::invoicing::greeting::{
-    saved_sign_off, EmailPreview, PreviewEmail, PreviewRole, PREVIEW_LINK_PLACEHOLDER,
+    resolve_greeting, saved_sign_off, EmailPreview, GreetingKind, PreviewEmail, PreviewRole,
+    PREVIEW_LINK_PLACEHOLDER,
 };
 use crate::invoicing::mailgun::format_address;
 use crate::invoicing::r2::document_page_url;
@@ -31,8 +37,9 @@ pub struct ReminderContext<'a> {
     pub documents_base: &'a str,
     /// The day the reminder is sent, `YYYY-MM-DD`, recorded against it.
     pub today: &'a str,
-    /// The opening of every reminder, its placeholders unfilled; `None`
-    /// greets each recipient by name.
+    /// The opening of every reminder to the signer and collaborators, its
+    /// placeholders unfilled, as [`reminder_greeting`] resolves it; `None`
+    /// greets each recipient by name. A CC is always greeted by name.
     pub greeting: Option<&'a str>,
 }
 
@@ -42,7 +49,10 @@ pub struct ReminderTarget {
     pub version: DocumentVersion,
     /// The client's name as the version was sent.
     pub client_name: String,
-    /// The signer first, then the collaborators, each still to respond.
+    /// The signer's name as the version was sent.
+    pub signer: String,
+    /// The signer first, then the collaborators, each still to respond, then
+    /// everyone copied.
     pub recipients: Vec<Recipient>,
 }
 
@@ -86,7 +96,13 @@ pub fn reminder_target(conn: &Connection, document_id: i64) -> Result<ReminderTa
                 .filter_map(|c| c.recipient_id),
         )
         .collect();
-    let mut waiting: Vec<Recipient> = recipients(conn, version.id)?
+    let everyone = recipients(conn, version.id)?;
+    let signer = everyone
+        .iter()
+        .find(|r| r.role == RecipientRole::Signer)
+        .map(|r| r.name.clone())
+        .unwrap_or_default();
+    let mut waiting: Vec<Recipient> = everyone
         .into_iter()
         .filter(|r| r.role.responds() && !answered.contains(&r.id))
         .collect();
@@ -100,6 +116,11 @@ pub fn reminder_target(conn: &Connection, document_id: i64) -> Result<ReminderTa
             ),
         });
     }
+    // A CC's reminder says the document waits on the signer, so CCs go only
+    // while the signer is among those reminded.
+    if waiting.iter().any(|r| r.role == RecipientRole::Signer) {
+        waiting.extend(cc_recipients(conn, version.id)?);
+    }
     let client_name = match &version.client_name {
         Some(name) => name.clone(),
         None => crate::invoicing::clients::get_client(conn, document.client_id)?.name,
@@ -108,8 +129,45 @@ pub fn reminder_target(conn: &Connection, document_id: i64) -> Result<ReminderTa
         document,
         version,
         client_name,
+        signer,
         recipients: waiting,
     })
+}
+
+/// The greeting a reminder opens with, its placeholders unfilled: the one
+/// asked for (an empty string for none), or else the one the version was
+/// sent with, so the reminder greets each person as the send did.
+pub fn reminder_greeting(
+    target: &ReminderTarget,
+    requested: Option<&str>,
+) -> Result<Option<String>> {
+    resolve_greeting(
+        requested,
+        target.version.email_greeting.as_deref().unwrap_or_default(),
+        GreetingKind::Document,
+    )
+}
+
+/// The saved templates a reminder uses, one per kind.
+struct ReminderTemplates {
+    responding: SavedTemplate,
+    copied: SavedTemplate,
+}
+
+impl ReminderTemplates {
+    fn load(conn: &Connection) -> Result<Self> {
+        Ok(Self {
+            responding: SavedTemplate::load(conn, EmailKind::DocumentReminder)?,
+            copied: SavedTemplate::load(conn, EmailKind::DocumentReminderCc)?,
+        })
+    }
+
+    fn for_role(&self, role: RecipientRole) -> &SavedTemplate {
+        match reminder_kind(role) {
+            EmailKind::DocumentReminderCc => &self.copied,
+            _ => &self.responding,
+        }
+    }
 }
 
 /// Fetches the document's online responses and records any new one, so nobody
@@ -148,7 +206,7 @@ fn sent_on(version: &DocumentVersion) -> &str {
 }
 
 fn compose(
-    template: &SavedTemplate,
+    templates: &ReminderTemplates,
     target: &ReminderTarget,
     recipient: &Recipient,
     url: &str,
@@ -157,7 +215,7 @@ fn compose(
     sign_off: Option<&str>,
 ) -> Composed {
     document_reminder_email(
-        template,
+        templates.for_role(recipient.role),
         &DocumentReminderEmail {
             company,
             client_name: &target.client_name,
@@ -167,6 +225,7 @@ fn compose(
             role: recipient.role,
             name: &recipient.name,
             url,
+            signer: &target.signer,
             greeting,
             sign_off,
         },
@@ -182,14 +241,14 @@ pub fn preview_reminder(
     greeting: Option<&str>,
 ) -> Result<EmailPreview> {
     let target = reminder_target(conn, document_id)?;
-    let template = SavedTemplate::load(conn, EmailKind::DocumentReminder)?;
+    let templates = ReminderTemplates::load(conn)?;
     let sign_off = saved_sign_off(conn)?;
     let emails = target
         .recipients
         .iter()
         .map(|r| {
             let Composed { subject, body, .. } = compose(
-                &template,
+                &templates,
                 &target,
                 r,
                 PREVIEW_LINK_PLACEHOLDER,
@@ -201,7 +260,8 @@ pub fn preview_reminder(
                 label: None,
                 role: match r.role {
                     RecipientRole::Signer => PreviewRole::Signer,
-                    _ => PreviewRole::Collaborator,
+                    RecipientRole::Collaborator => PreviewRole::Collaborator,
+                    RecipientRole::Cc => PreviewRole::Cc,
                 },
                 to: format_address(Some(&r.name), &r.email),
                 cc: Vec::new(),
@@ -218,8 +278,10 @@ pub fn preview_reminder(
 }
 
 /// Emails each person [`reminder_target`] names their existing link, and
-/// records a reminder for each one emailed. A failure stops at that recipient;
-/// the ones already emailed stay recorded and are named in the error.
+/// records a reminder for each one emailed. A failure to reach the signer or
+/// a collaborator stops there, and the ones already emailed stay recorded and
+/// are named in the error. A CC who cannot be emailed is a warning, as on the
+/// send: the people asked to respond have their reminders by then.
 pub fn send_reminder<M: Mailer>(
     conn: &Connection,
     document_id: i64,
@@ -227,10 +289,11 @@ pub fn send_reminder<M: Mailer>(
     mailer: &M,
 ) -> Result<ReminderOutcome> {
     let target = reminder_target(conn, document_id)?;
-    let template = SavedTemplate::load(conn, EmailKind::DocumentReminder)?;
+    let templates = ReminderTemplates::load(conn)?;
     let sign_off = saved_sign_off(conn)?;
     let mut reminded = Vec::with_capacity(target.recipients.len());
     let mut notes = Vec::new();
+    let mut warnings = Vec::new();
     for r in &target.recipients {
         let url = document_page_url(ctx.documents_base, &target.document.token, &r.token);
         let Composed {
@@ -238,7 +301,7 @@ pub fn send_reminder<M: Mailer>(
             body,
             note,
         } = compose(
-            &template,
+            &templates,
             &target,
             r,
             &url,
@@ -255,6 +318,12 @@ pub fn send_reminder<M: Mailer>(
             attachments: &[],
         });
         if let Err(e) = sent {
+            if r.role == RecipientRole::Cc {
+                warnings.push(format!(
+                    "Warning: {to} could not be emailed their reminder ({e}). Their link: {url}"
+                ));
+                continue;
+            }
             let already = reminded
                 .iter()
                 .map(|l: &RecipientLink| format_address(Some(&l.name), &l.email))
@@ -300,10 +369,11 @@ pub fn send_reminder<M: Mailer>(
         });
     }
     notes.dedup();
+    warnings.extend(notes);
     Ok(ReminderOutcome {
         version: target.version.number,
         reminded,
-        warnings: notes,
+        warnings,
     })
 }
 
