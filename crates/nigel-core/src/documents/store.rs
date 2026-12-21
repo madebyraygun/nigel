@@ -8,8 +8,8 @@ use crate::documents::guards::{self, Action};
 use crate::documents::kinds::active_kind_by_name;
 use crate::documents::model::{
     checksum_of, gen_document_token, ChangeRequest, Document, DocumentListRow, DocumentRecord,
-    DocumentStatus, DocumentVersion, Method, NewRecipient, Recipient, RecipientRole, Signature,
-    SignatureRole, VersionRecord,
+    DocumentReminder, DocumentStatus, DocumentVersion, Method, NewRecipient, Recipient,
+    RecipientRole, Signature, SignatureRole, VersionRecord,
 };
 use crate::documents::status;
 use crate::error::{NigelError, Result};
@@ -427,6 +427,27 @@ pub fn change_requests(conn: &Connection, version_id: i64) -> Result<Vec<ChangeR
     Ok(rows)
 }
 
+pub fn reminders(conn: &Connection, version_id: i64) -> Result<Vec<DocumentReminder>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, version_id, role, name, email, sent_at
+           FROM document_reminders WHERE version_id = ?1 ORDER BY id",
+    )?;
+    let rows = stmt
+        .query_map([version_id], |r| {
+            let role: String = r.get(2)?;
+            Ok(DocumentReminder {
+                id: r.get(0)?,
+                version_id: r.get(1)?,
+                role: RecipientRole::parse(&role).ok_or_else(|| corrupt("reminder role", &role))?,
+                name: r.get(3)?,
+                email: r.get(4)?,
+                sent_at: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 pub fn document_record(conn: &Connection, id: i64) -> Result<DocumentRecord> {
     let document = get_document(conn, id)?;
     let client_name: String = conn.query_row(
@@ -442,6 +463,7 @@ pub fn document_record(conn: &Connection, id: i64) -> Result<DocumentRecord> {
                 ccs: cc_recipients(conn, version.id)?,
                 signatures: signatures(conn, version.id)?,
                 change_requests: change_requests(conn, version.id)?,
+                reminders: reminders(conn, version.id)?,
                 version,
             })
         })
