@@ -1795,7 +1795,7 @@ Its body is optional and says what to email; an empty body is the same as `{}`:
 | `email` | `false` emails nobody. `true` emails whoever it reaches, a guessed list included. Absent emails them too, but refuses a guessed list (`409 void_audience_guessed`) and voids nothing |
 | `message` | Replaces "Hello" and the recipient's name; `""` sends no greeting |
 | `note` | A line added to the email, at most 1,000 characters |
-| `expected` | The addresses the confirmation showed. When given, a different list now is `409 cancel_recipients_changed`, naming it, and nothing is voided |
+| `expected` | The addresses the confirmation showed, `[]` when it showed nobody. When given, a different list now is `409 cancel_recipients_changed`, naming it, and nothing is voided |
 
 A note or greeting that would be refused is a `400`, before the invoice is
 voided. Any other field is a `400`. Before voiding, an invoice with a payment
@@ -1845,8 +1845,9 @@ written, such as a saved template that could not be used.
 
 `GET /api/invoices/:number/void-recipients` names who a void would email,
 before it is confirmed: `recipients` (each `role`, `name`, `email`), empty for
-an invoice that was never sent or not sent from Nigel, with `nobody` saying
-which. `guessed` is `true` when Nigel has no record of the invoice's latest
+an invoice that was never sent or not sent from Nigel, with `nobody` the
+sentence to show instead, such as "Nobody will be emailed: it was never
+sent." `guessed` is `true` when Nigel has no record of the invoice's latest
 send, so the list is the client's contacts today; `notice` then carries the
 sentence to show beside it. `opening` is how the email opens unless `message`
 replaces it. `cautions` lists what to know before confirming, such as Stripe
@@ -2354,11 +2355,12 @@ does not parse is `400`, checked before anything is recorded.
 `withdraw` takes the same `email`, `message`, `note` and `expected` as void, and
 answers the same `emails` report beside the document. It emails the signer and
 each collaborator of the latest sent version, and each CC with their own link; a
-document that was never sent emails nobody. A `sent` or `changes_requested`
-document's online responses are synced first. One found accepted is refused as
-`409 document_accepted`. When the responses cannot be checked, the withdrawal is
-`409 document_responses_unchecked` unless `skipResponseCheck` is `true`, and
-then the email says a response already given will not go ahead. `GET
+document that was never sent emails nobody. The online responses of any
+document with a sent version are synced first. One found accepted is refused as
+`409 document_accepted`. When the responses cannot be checked, or one arrived
+that could not be recorded, the withdrawal is `409 document_responses_unchecked`
+unless `skipResponseCheck` is `true`, and then the email says a response already
+given will not go ahead. `GET
 /api/documents/:id/withdraw-recipients` answers `recipients`, in that order,
 with `nobody`, `opening` and `noteCaution` as for void, for the confirmation to
 name. A manual response
@@ -2600,7 +2602,8 @@ its own words instead of parsing ours:
 | `already_void` | — | Voiding an invoice that is already void, including one voided by another request at the same moment |
 | `void_audience_guessed` | — | Voiding, without `email` set, an invoice whose recipients Nigel could only guess |
 | `cancel_recipients_changed` | — | A void or withdrawal whose recipients differ from the `expected` list the confirmation showed |
-| `document_responses_unchecked` | — | Withdrawing a sent document whose online responses could not be checked, without `skipResponseCheck` |
+| `document_responses_unchecked` | — | Withdrawing a sent document whose online responses could not be checked, or include one that could not be recorded, without `skipResponseCheck` |
+| `payment_processing` | — | Voiding an invoice with a Stripe payment still processing, such as a bank transfer |
 | `no_balance` | `total`, `paid` | Paying an invoice with nothing outstanding |
 | `client_missing_email` | `step` | Sending an invoice or a document to a client with no address; for an invoice also `clientId`, `clientName` |
 | `invoice_not_payable` | `step` | Sending an invoice with nothing to charge |

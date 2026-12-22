@@ -612,10 +612,17 @@ nigel invoice void 1248 --yes --email-guessed # email a guessed list without ask
 ```
 
 Before voiding, void asks Stripe for payments against the invoice's link, as
-`sync` does. A payment Stripe has is recorded, and the void is refused. When
-Stripe cannot be asked (no `stripe_secret_key`, or the request fails), the
-confirmation says so and the void goes ahead. The email then asks the client to
-reply if they have already paid, instead of saying that nothing is owed.
+`sync` does, once before the prompt and again after it. A payment Stripe has is
+recorded and the void is refused; as with any other recorded payment, the
+invoice's page is republished without its Pay button and the payment notice is
+queued for you. A payment still processing (a bank transfer can take several
+days) refuses the void too: run `nigel invoice sync` once it settles, and void
+the invoice then if it failed instead. A payment that cannot be recorded, for
+example because the database is busy, refuses the void rather than passing as
+unchecked. When Stripe cannot be asked (no `stripe_secret_key`, or the request
+fails), the confirmation says so and the void goes ahead. The email then asks
+the client to reply if they have already paid, instead of saying that nothing
+is owed.
 
 Every send records who it went to and on what day. A void trusts that record
 only when its day is the invoice's latest send. Otherwise, and for an invoice
@@ -2866,11 +2873,14 @@ asking, it prints who it will email, how the email opens and any caution;
 refuses.
 
 A sent document may have been signed online since the last `sync`, so before
-withdrawing a `sent` or `changes_requested` document, withdraw syncs its
-responses, as `remind` does. One that turns out to be accepted is refused: the
-only step left is to countersign it. When the responses cannot be checked
-(the response store is not configured, or cannot be reached), withdraw refuses
-and names `--skip-response-check`, which goes ahead without the check. Withdrawing
+withdrawing any document with a version that went out, including one revised
+back to a draft, withdraw syncs its responses, as `remind` does. It checks once
+before the prompt and again after it. One that turns out to be accepted is
+refused: the only step left is to countersign it. When the responses cannot be
+checked (the response store is not configured, or cannot be reached), or a
+response arrived that Nigel could not record (an acceptance after a change
+request, say), withdraw refuses, names what it found, and names
+`--skip-response-check`, which goes ahead without the check. Withdrawing
 can be urgent, so the flag is there; the email then adds "If you had already
 signed it or replied, that response will not go ahead."
 
