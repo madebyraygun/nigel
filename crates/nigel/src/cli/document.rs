@@ -638,7 +638,11 @@ pub(crate) fn withdraw_with<P: DocumentPublisher, R: ResponseSource, M: Mailer>(
         let shown: Vec<String> = plan.people().into_iter().map(|a| a.email).collect();
         ensure_shown(&shown, &withdrawal_addressees(conn, id)?)?;
     }
-    let warnings = withdraw_with_teardown(conn, id, today, company, publisher, source)?;
+    let mut warnings = plan.check.recorded();
+    warnings.extend(check.recorded());
+    warnings.extend(withdraw_with_teardown(
+        conn, id, today, company, publisher, source,
+    )?);
     let emails = match plan.email {
         true => notify_withdrawal(
             conn,
@@ -1587,6 +1591,56 @@ mod tests {
         };
         assert!(err.to_string().contains("lee@cedar.test"), "{err}");
         assert!(mailer.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_change_request_the_checks_record_is_said_after_the_withdrawal() {
+        use nigel_core::documents::wire::ResponseAction;
+        for before_the_prompt in [true, false] {
+            let (dir, conn) = test_conn();
+            let (id, publisher, source) = sent_document_with_fakes(&conn, dir.path());
+            let request_changes = || {
+                nigel_core::documents::testing::respond_online(
+                    &conn,
+                    &source,
+                    id,
+                    0,
+                    ResponseAction::RequestChanges,
+                    "2026-10-06T10:00:00Z",
+                )
+            };
+            if before_the_prompt {
+                request_changes();
+            }
+            let plan = plan_withdraw(
+                &conn,
+                id,
+                "Initech",
+                &crate::cli::CancelArgs::default(),
+                Some(&source),
+                Some(&publisher),
+            )
+            .unwrap();
+            if !before_the_prompt {
+                request_changes();
+            }
+            let (_, warnings, _) = withdraw_with(
+                &conn,
+                id,
+                "2026-10-07",
+                "Initech",
+                &plan,
+                Some(&publisher),
+                Some(&source),
+                Ok(&FakeMailer::default()),
+            )
+            .unwrap();
+            let recorded: Vec<_> = warnings
+                .iter()
+                .filter(|w| w.starts_with("Recorded while checking the responses: Pat Example"))
+                .collect();
+            assert_eq!(recorded.len(), 1, "{before_the_prompt}: {warnings:?}");
+        }
     }
 
     #[test]

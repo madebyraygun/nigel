@@ -186,16 +186,20 @@ pub fn void(number: i64, yes: bool, args: &crate::cli::CancelArgs, today: &str) 
     let gateway = optional_gateway(&cfg);
     let publisher = optional_publisher(&cfg);
     let data_dir = get_data_dir();
-    // A payment the check finds is followed as `pay` follows one: the client's
-    // page is corrected and the operator is told.
-    let after_payment = |paid: &Invoice| {
-        let warnings = republish_after_payment(&conn, paid.id, &cfg, &data_dir);
-        crate::cli::notify::deliver(&conn);
-        warnings
+    let follow = PaymentFollowUp {
+        cfg: &cfg,
+        data_dir: &data_dir,
+        deliver_notices: true,
     };
     // Stripe is asked before the prompt, so a payment sync had not recorded
     // refuses here, and again after it, for one that arrived while it waited.
-    let payments = check_payments(&conn, &invoice, today, gateway.as_ref(), after_payment)?;
+    let payments = check_payments(
+        &conn,
+        &invoice,
+        today,
+        gateway.as_ref(),
+        follow.after(&conn, publisher.as_ref()),
+    )?;
     let plan = plan_void(&conn, &invoice, args, payments)?;
 
     println!("{}", void_summary(&invoice, &client.name));
@@ -233,7 +237,7 @@ pub fn void(number: i64, yes: bool, args: &crate::cli::CancelArgs, today: &str) 
         gateway.as_ref(),
         publisher.as_ref(),
         mailer.as_ref().map(|m| m.as_ref().map(|(mail, _)| mail)),
-        after_payment,
+        &follow,
     )?;
 
     println!("Voided invoice #{number}.");
@@ -245,6 +249,33 @@ pub fn void(number: i64, yes: bool, args: &crate::cli::CancelArgs, today: &str) 
     }
     crate::cli::print_cancel_emails(&emails);
     Ok(())
+}
+
+/// What follows a payment a void's Stripe check records, as `pay` and `sync`
+/// follow one: the client's page is republished without its Pay button, and
+/// the operator's payment notice is delivered.
+pub(crate) struct PaymentFollowUp<'a> {
+    pub cfg: &'a InvoicingConfig,
+    pub data_dir: &'a Path,
+    /// The command delivers notices at once; the dashboard leaves them for
+    /// its exit, where it delivers whatever is pending.
+    pub deliver_notices: bool,
+}
+
+impl PaymentFollowUp<'_> {
+    pub fn after<'c, P: AssetPublisher>(
+        &'c self,
+        conn: &'c Connection,
+        publisher: Option<&'c P>,
+    ) -> impl FnOnce(&Invoice) -> Vec<String> + 'c {
+        move |paid| {
+            let warnings = republish_with(conn, paid, self.cfg, self.data_dir, publisher);
+            if self.deliver_notices {
+                crate::cli::notify::deliver(conn);
+            }
+            warnings
+        }
+    }
 }
 
 /// A void worked out before it is confirmed: the email's words, who it goes
@@ -342,9 +373,9 @@ pub(crate) fn carry_out_void<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
     gateway: Option<&G>,
     publisher: Option<&P>,
     mailer: Option<std::result::Result<&M, &Unavailable>>,
-    after_payment: impl FnOnce(&Invoice) -> Vec<String>,
+    follow: &PaymentFollowUp<'_>,
 ) -> Result<(VoidOutcome, CancellationEmails, PaymentCheck)> {
-    let payments = check_payments(conn, invoice, today, gateway, after_payment)?;
+    let payments = check_payments(conn, invoice, today, gateway, follow.after(conn, publisher))?;
     if plan.email {
         let shown: Vec<String> = plan
             .audience
@@ -1924,6 +1955,46 @@ mod tests {
             }
         }
 
+        /// Counts the pages it is asked to publish, with their PDF or alone.
+        #[derive(Default)]
+        struct Pages(std::cell::Cell<u32>);
+        impl AssetPublisher for Pages {
+            fn publish(&self, _t: &str, _h: &[u8], _p: &[u8]) -> Result<String> {
+                self.0.set(self.0.get() + 1);
+                Ok(String::new())
+            }
+            fn publish_page(&self, _t: &str, _h: &[u8]) -> Result<String> {
+                self.0.set(self.0.get() + 1);
+                Ok(String::new())
+            }
+            fn public_base(&self) -> &str {
+                "https://billing.example.test/i"
+            }
+            fn publish_logo(&self, _b: &[u8], _m: &str) -> Result<String> {
+                unreachable!()
+            }
+        }
+
+        /// A follow-up for a test where no payment is found.
+        fn quiet() -> PaymentFollowUp<'static> {
+            static CFG: std::sync::LazyLock<InvoicingConfig> =
+                std::sync::LazyLock::new(InvoicingConfig::default);
+            PaymentFollowUp {
+                cfg: &CFG,
+                data_dir: Path::new("/nonexistent"),
+                deliver_notices: false,
+            }
+        }
+
+        fn pending_notices(conn: &Connection) -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM operator_notices WHERE outcome IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        }
+
         #[derive(Default)]
         struct Mail {
             bodies: RefCell<Vec<String>>,
@@ -1990,7 +2061,7 @@ mod tests {
                 gateway,
                 Some(&Pub),
                 Some(Ok(mail)),
-                |_| Vec::new(),
+                &quiet(),
             )
             .map(|(_, emails, _)| emails)
         }
@@ -2022,7 +2093,9 @@ mod tests {
             let plan =
                 plan_void(&conn, &invoice, &crate::cli::CancelArgs::default(), shown).unwrap();
             let mail = Mail::default();
-            let followed = std::cell::Cell::new(false);
+            let _config = nigel_core::settings::TempConfigDir::new();
+            let cfg = InvoicingConfig::default();
+            let pages = Pages::default();
             let Err(err) = carry_out_void(
                 &conn,
                 &invoice,
@@ -2030,18 +2103,19 @@ mod tests {
                 "2026-08-06",
                 "Initech",
                 Some(&PaidGw),
-                Some(&Pub),
+                Some(&pages),
                 Some(Ok(&mail)),
-                |_| {
-                    followed.set(true);
-                    vec!["Warning: the page still shows the old balance.".into()]
+                &PaymentFollowUp {
+                    cfg: &cfg,
+                    data_dir: _d.path(),
+                    deliver_notices: true,
                 },
             ) else {
                 panic!("a payment that arrived while the prompt waited refuses the void")
             };
             assert!(err.to_string().contains("Stripe has a payment"), "{err}");
-            assert!(err.to_string().contains("old balance"), "{err}");
-            assert!(followed.get());
+            assert_eq!(pages.0.get(), 1, "the page is republished now it is paid");
+            assert_eq!(pending_notices(&conn), 0, "the payment notice is delivered");
             assert!(mail.bodies.borrow().is_empty());
             assert!(!is_void(&get_invoice(&conn, invoice.id).unwrap()));
         }
@@ -2103,7 +2177,7 @@ mod tests {
                 Some(&Gw),
                 Some(&Pub),
                 Some(Ok(&mail)),
-                |_| Vec::new(),
+                &quiet(),
             ) else {
                 panic!("refused")
             };
@@ -2213,7 +2287,7 @@ mod tests {
                 Some(&Gw),
                 Some(&Pub),
                 Some(Ok(&mail)),
-                |_| Vec::new(),
+                &quiet(),
             ) else {
                 panic!("refused")
             };

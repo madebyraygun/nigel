@@ -1319,8 +1319,10 @@ impl InvoiceManager {
             optional_gateway(&cfg).as_ref(),
             optional_publisher(&cfg).as_ref(),
             Some(mailer.as_ref().map(|(mail, _)| mail)),
-            |paid: &Invoice| {
-                crate::cli::invoice::republish_after_payment(conn, paid.id, &cfg, data_dir)
+            &crate::cli::invoice::PaymentFollowUp {
+                cfg: &cfg,
+                data_dir,
+                deliver_notices: false,
             },
         );
     }
@@ -1634,7 +1636,11 @@ impl InvoiceManager {
                         &Unavailable,
                     >,
                 >,
-                |_: &Invoice| Vec::new(),
+                &crate::cli::invoice::PaymentFollowUp {
+                    cfg: &nigel_core::settings::invoicing_config(),
+                    data_dir: &nigel_core::settings::get_data_dir(),
+                    deliver_notices: false,
+                },
             );
             return InvoiceAction::Continue;
         }
@@ -1644,7 +1650,7 @@ impl InvoiceManager {
 
     /// The testable half of void: the same orchestration against injected
     /// clients, either of which may be absent on an installation that has not
-    /// configured it. `after_payment` follows a payment Stripe turns out to
+    /// configured it. `follow` follows a payment Stripe turns out to
     /// have, as a recorded payment is followed anywhere else.
     pub(crate) fn perform_void<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
         &mut self,
@@ -1653,7 +1659,7 @@ impl InvoiceManager {
         gateway: Option<&G>,
         publisher: Option<&P>,
         mailer: Option<std::result::Result<&M, &Unavailable>>,
-        after_payment: impl FnOnce(&Invoice) -> Vec<String>,
+        follow: &crate::cli::invoice::PaymentFollowUp<'_>,
     ) {
         let Some(detail) = &self.detail else {
             return;
@@ -1670,15 +1676,7 @@ impl InvoiceManager {
         // The date is the fact refresh_status derives `void` from, so it is
         // today's, never an empty string.
         match crate::cli::invoice::carry_out_void(
-            conn,
-            &before,
-            &plan,
-            today,
-            &company,
-            gateway,
-            publisher,
-            mailer,
-            after_payment,
+            conn, &before, &plan, today, &company, gateway, publisher, mailer, follow,
         ) {
             Ok((outcome, emails, payments)) => {
                 self.after_mutation(conn, invoice_id);
@@ -4168,6 +4166,17 @@ mod tests {
             }
         }
 
+        /// A follow-up for a void that finds no payment.
+        fn quiet() -> crate::cli::invoice::PaymentFollowUp<'static> {
+            static CFG: std::sync::LazyLock<InvoicingConfig> =
+                std::sync::LazyLock::new(InvoicingConfig::default);
+            crate::cli::invoice::PaymentFollowUp {
+                cfg: &CFG,
+                data_dir: std::path::Path::new("/nonexistent"),
+                deliver_notices: false,
+            }
+        }
+
         /// A sent invoice, as far as the teardown can tell: a link and a page.
         fn seed_sent(conn: &Connection) -> i64 {
             let id = seed_invoice(conn, "Cedar Systems", 100.0);
@@ -4204,7 +4213,7 @@ mod tests {
                         &Unavailable,
                     >,
                 >,
-                |_: &Invoice| Vec::new(),
+                &quiet(),
             );
 
             assert_eq!(*gateway.deactivated.borrow(), vec!["plink_1".to_string()]);
@@ -4238,7 +4247,7 @@ mod tests {
                 None::<&FakeGw>,
                 Some(&FakePub::default()),
                 Some(Ok(&mail)),
-                |_: &Invoice| Vec::new(),
+                &quiet(),
             );
             let bodies = mail.bodies.borrow();
             assert_eq!(bodies.len(), 1, "{:?}", mgr.status_message);
@@ -4269,7 +4278,7 @@ mod tests {
                 Some(&FakeGw::default()),
                 Some(&FakePub::default()),
                 Some(Ok(&mail)),
-                |_: &Invoice| Vec::new(),
+                &quiet(),
             );
             let bodies = mail.bodies.borrow();
             assert_eq!(bodies.len(), 1, "{:?}", mgr.status_message);
@@ -4304,15 +4313,53 @@ mod tests {
             seed_sent(&conn);
             let mut mgr = manager(&conn);
             open_and_confirm(&mut mgr, &conn);
+            /// Counts the republishes a recorded payment asks for.
+            #[derive(Default)]
+            struct Republished(std::cell::Cell<u32>);
+            impl AssetPublisher for Republished {
+                fn publish(&self, _t: &str, _h: &[u8], _p: &[u8]) -> Result<String> {
+                    self.0.set(self.0.get() + 1);
+                    Ok(String::new())
+                }
+                fn publish_page(&self, _t: &str, _h: &[u8]) -> Result<String> {
+                    self.0.set(self.0.get() + 1);
+                    Ok(String::new())
+                }
+                fn public_base(&self) -> &str {
+                    "https://billing.example.test/i"
+                }
+                fn publish_logo(&self, _b: &[u8], _m: &str) -> Result<String> {
+                    unreachable!()
+                }
+            }
             let mail = Mail::default();
+            let publisher = Republished::default();
+            let cfg = InvoicingConfig::default();
             mgr.perform_void(
                 &conn,
                 "2026-08-07",
                 Some(&PaidGw),
-                Some(&FakePub::default()),
+                Some(&publisher),
                 Some(Ok(&mail)),
-                |_: &Invoice| Vec::new(),
+                &crate::cli::invoice::PaymentFollowUp {
+                    cfg: &cfg,
+                    data_dir: _d.path(),
+                    deliver_notices: false,
+                },
             );
+            assert_eq!(
+                publisher.0.get(),
+                1,
+                "the page is republished now it is paid"
+            );
+            let pending: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM operator_notices WHERE outcome IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(pending, 1, "the notice waits for the dashboard's exit");
             assert!(mail.bodies.borrow().is_empty());
             assert!(
                 mgr.status_message
@@ -4346,7 +4393,7 @@ mod tests {
                         &Unavailable,
                     >,
                 >,
-                |_: &Invoice| Vec::new(),
+                &quiet(),
             );
 
             assert_eq!(voided_at(&conn), Some("2026-08-07".to_string()));
