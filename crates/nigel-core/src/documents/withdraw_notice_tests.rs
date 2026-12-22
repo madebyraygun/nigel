@@ -568,6 +568,33 @@ fn a_response_that_cannot_be_recorded_refuses_unless_told_to_go_ahead() {
 }
 
 #[test]
+fn a_change_request_found_by_the_check_is_recorded_and_said() {
+    let (dir, conn) = test_conn();
+    let (id, publisher, source) = sent_document_with_fakes(&conn, dir.path());
+    crate::documents::testing::respond_online(
+        &conn,
+        &source,
+        id,
+        0,
+        ResponseAction::RequestChanges,
+        "2026-10-06T10:00:00Z",
+    );
+    let check =
+        check_before_withdrawal(&conn, id, "Initech", Some(&source), Some(&publisher)).unwrap();
+    assert!(check.checked(), "{check:?}");
+    let said = check.recorded();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("Recorded while checking the responses: Pat Example"),
+        "{said:?}"
+    );
+    assert_eq!(
+        get_document(&conn, id).unwrap().status,
+        DocumentStatus::ChangesRequested
+    );
+}
+
+#[test]
 fn a_signature_on_a_version_since_revised_is_still_checked() {
     let (dir, conn) = test_conn();
     let (id, publisher, source) = sent_document_with_fakes(&conn, dir.path());

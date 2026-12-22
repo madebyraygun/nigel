@@ -74,8 +74,9 @@ fn addressee(r: &Recipient) -> Addressee {
 pub enum ResponseCheck {
     /// The document is not open for responses, so there is nothing to fetch.
     NotNeeded,
-    /// Fetched, and nothing new stops the withdrawal.
-    Checked,
+    /// Fetched, and nothing new stops the withdrawal. Any response recorded
+    /// while fetching, such as a change request, is listed.
+    Checked(Vec<String>),
     /// They could not be fetched, for this reason.
     Unchecked(String),
     /// Fetched, but these could not be recorded, so what they said is not in
@@ -87,7 +88,19 @@ impl ResponseCheck {
     /// Whether the emails may leave out what becomes of a response already
     /// given.
     pub fn checked(&self) -> bool {
-        matches!(self, ResponseCheck::NotNeeded | ResponseCheck::Checked)
+        matches!(self, ResponseCheck::NotNeeded | ResponseCheck::Checked(_))
+    }
+
+    /// One line for each response the check recorded, to say beside the
+    /// withdrawal that went ahead.
+    pub fn recorded(&self) -> Vec<String> {
+        match self {
+            ResponseCheck::Checked(lines) => lines
+                .iter()
+                .map(|line| format!("Recorded while checking the responses: {line}."))
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// What a confirmation says before a withdrawal going ahead without a
@@ -152,7 +165,7 @@ pub fn check_before_withdrawal<R: ResponseSource, P: DocumentPublisher>(
         Ok(line) => {
             ensure_allowed(id, document_status(conn, id)?, Action::Withdraw)?;
             Ok(match line.refused.is_empty() {
-                true => ResponseCheck::Checked,
+                true => ResponseCheck::Checked(line.recorded),
                 false => ResponseCheck::Unrecorded(line.refused),
             })
         }
@@ -181,7 +194,7 @@ pub fn responses_unchecked(id: i64, why: &str, how: &str) -> NigelError {
     NigelError::Conflict {
         code: "document_responses_unchecked",
         message: format!(
-            "Document #{id} was not withdrawn: its online responses could not be checked ({why}), and someone may already have signed. Run `nigel document sync` and try again, or {how}."
+            "Document #{id} was not withdrawn: its online responses could not be checked ({why}), and someone may already have signed. Try again once they can be fetched, or {how}."
         ),
     }
 }

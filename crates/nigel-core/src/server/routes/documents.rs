@@ -82,7 +82,7 @@ use super::invoices::{misconfigured, not_configured};
 use super::{not_found_because, with_conn, with_conn_api, CancelRequest};
 use crate::documents::withdraw_notice::{
     check_before_withdrawal, notify_withdrawal, response_caution, withdrawal_addressees,
-    withdrawal_audience, WithdrawalWords,
+    withdrawal_audience, ResponseCheck, WithdrawalWords,
 };
 use crate::invoicing::cancellation::{
     clean_cancel_note, ensure_shown, note_caution, Addressee, CancellationEmails, Opening,
@@ -1234,11 +1234,26 @@ fn withdraw_with<P: DocumentPublisher, R: ResponseSource, M: Mailer>(
             ensure_shown(expected, &now)?;
         }
     }
-    let check = check_before_withdrawal(conn, id, company, source, publisher)?.or_refuse(
-        id,
-        request.skip_response_check,
-        "send \"skipResponseCheck\": true to withdraw it anyway",
-    )?;
+    let check = check_before_withdrawal(conn, id, company, source, publisher)?;
+    let unrecorded = match &check {
+        ResponseCheck::Unrecorded(lines) => lines.clone(),
+        _ => Vec::new(),
+    };
+    let check = check
+        .or_refuse(
+            id,
+            request.skip_response_check,
+            "send \"skipResponseCheck\": true to withdraw it anyway",
+        )
+        .map_err(|e| {
+            ApiError::conflict(
+                e.to_string(),
+                serde_json::json!({
+                    "reason": "document_responses_unchecked",
+                    "unrecorded": unrecorded,
+                }),
+            )
+        })?;
     let warnings = withdraw_with_teardown(conn, id, today, company, publisher, source)
         .map_err(|e| not_found_because(e, "document_not_found"))?;
     let had_people = audience
@@ -1273,6 +1288,7 @@ fn withdraw_with<P: DocumentPublisher, R: ResponseSource, M: Mailer>(
         }
     }
     let mut result = ActionResult::after_commit(conn, data_dir, id, warnings);
+    result.warnings.splice(0..0, check.recorded());
     result.emails = Some(emails);
     Ok(result)
 }
@@ -3263,6 +3279,76 @@ mod tests {
         });
         assert!(result.expect("withdraws").emails.unwrap().skipped);
         assert!(mailer.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_api_withdrawal_names_a_response_it_could_not_record() {
+        use crate::documents::wire::ResponseAction;
+        let (dir, conn, id, publisher) = sent_with_message();
+        let source = crate::documents::testing::FakeResponseSource::default();
+        let respond = |index, action, at| {
+            crate::documents::testing::respond_online(&conn, &source, id, index, action, at)
+        };
+        respond(1, ResponseAction::RequestChanges, "2026-10-06T10:00:00Z");
+        respond(0, ResponseAction::Accept, "2026-10-06T10:05:00Z");
+        let mailer = crate::documents::testing::FakeMailer::default();
+        let Err(refused) = super::withdraw_with(
+            &conn,
+            dir.path(),
+            id,
+            "2026-10-12",
+            "Initech",
+            &CancelRequest::default(),
+            Some(&publisher),
+            Some(&source),
+            Ok(&mailer),
+        ) else {
+            panic!("refused without skipResponseCheck")
+        };
+        let said = format!("{refused:?}");
+        assert!(said.contains("document_responses_unchecked"), "{said}");
+        assert!(
+            said.contains(
+                "\"unrecorded\": Array [String(\"Pat Example's response was not recorded"
+            ),
+            "{said}"
+        );
+        assert!(mailer.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_api_withdrawal_says_what_its_check_recorded() {
+        let (dir, conn, id, publisher) = sent_with_message();
+        let source = crate::documents::testing::FakeResponseSource::default();
+        crate::documents::testing::respond_online(
+            &conn,
+            &source,
+            id,
+            0,
+            crate::documents::wire::ResponseAction::RequestChanges,
+            "2026-10-06T10:00:00Z",
+        );
+        let mailer = crate::documents::testing::FakeMailer::default();
+        let result = super::withdraw_with(
+            &conn,
+            dir.path(),
+            id,
+            "2026-10-12",
+            "Initech",
+            &CancelRequest::default(),
+            Some(&publisher),
+            Some(&source),
+            Ok(&mailer),
+        )
+        .expect("a change request does not stop a withdrawal");
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w.starts_with("Recorded while checking the responses: Pat Example")),
+            "{:?}",
+            result.warnings
+        );
     }
 
     #[test]

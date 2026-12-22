@@ -21,12 +21,16 @@ pub struct PaidSession {
 }
 
 /// A payment link's checkout sessions that carry money: those that have
-/// settled, and those whose payment is still processing, such as a bank debit
-/// that takes days to clear.
+/// settled, those whose payment is still in progress, such as a bank debit
+/// that takes days to clear, and those whose payment's state could not be
+/// read. A session whose payment failed or was cancelled is in none of them.
 #[derive(Debug, Clone, Default)]
 pub struct CheckoutSessions {
     pub paid: Vec<PaidSession>,
     pub processing: Vec<PaidSession>,
+    /// The ids of sessions Stripe left unpaid without saying how their
+    /// payment stands.
+    pub unreadable: Vec<String>,
 }
 
 pub trait PaymentGateway {
@@ -38,7 +42,7 @@ pub trait PaymentGateway {
     fn checkout_sessions(&self, payment_link_id: &str) -> Result<CheckoutSessions> {
         Ok(CheckoutSessions {
             paid: self.paid_sessions(payment_link_id)?,
-            processing: Vec::new(),
+            ..CheckoutSessions::default()
         })
     }
     /// Stop a payment link taking money.

@@ -54,14 +54,37 @@ struct Session {
     /// still carries money that has to be recorded.
     #[serde(default)]
     created: Option<i64>,
+    /// The session's PaymentIntent, expanded to an object when asked for,
+    /// otherwise its id.
+    #[serde(default)]
+    payment_intent: Option<serde_json::Value>,
+}
+
+/// Where an unpaid session's payment stands, from its PaymentIntent's status.
+enum Unpaid {
+    InProgress,
+    Failed,
+    Unreadable,
+}
+
+fn unpaid_state(payment_intent: Option<&serde_json::Value>) -> Unpaid {
+    match payment_intent.and_then(|pi| pi["status"].as_str()) {
+        Some("processing" | "requires_action" | "requires_confirmation" | "requires_capture")
+        | Some("succeeded") => Unpaid::InProgress,
+        Some("requires_payment_method" | "canceled") => Unpaid::Failed,
+        _ => Unpaid::Unreadable,
+    }
 }
 
 pub fn parse_paid_sessions(json: &str) -> Result<Vec<PaidSession>> {
     Ok(parse_checkout_sessions(json)?.paid)
 }
 
-/// A complete session is `paid` once the money has settled, and `unpaid`
-/// while a delayed method, such as a bank debit, is still processing.
+/// A complete session is `paid` once the money has settled. One left
+/// `unpaid` has a delayed method, such as a bank debit, behind it, and the
+/// session never says whether that payment later failed: its PaymentIntent's
+/// status does. A payment that failed (`requires_payment_method`) or was
+/// cancelled carries no money; one Stripe gave no status for is unreadable.
 pub fn parse_checkout_sessions(json: &str) -> Result<CheckoutSessions> {
     let list: SessionList =
         serde_json::from_str(json).map_err(|e| NigelError::Other(format!("stripe parse: {e}")))?;
@@ -69,7 +92,14 @@ pub fn parse_checkout_sessions(json: &str) -> Result<CheckoutSessions> {
     for s in list.data.into_iter().filter(|s| s.status == "complete") {
         let bucket = match s.payment_status.as_str() {
             "paid" => &mut sessions.paid,
-            "unpaid" => &mut sessions.processing,
+            "unpaid" => match unpaid_state(s.payment_intent.as_ref()) {
+                Unpaid::InProgress => &mut sessions.processing,
+                Unpaid::Failed => continue,
+                Unpaid::Unreadable => {
+                    sessions.unreadable.push(s.id);
+                    continue;
+                }
+            },
             _ => continue,
         };
         bucket.push(PaidSession {
@@ -159,7 +189,7 @@ impl PaymentGateway for StripeClient {
 impl StripeClient {
     fn sessions_json(&self, payment_link_id: &str) -> Result<String> {
         let url = format!(
-            "https://api.stripe.com/v1/checkout/sessions?payment_link={payment_link_id}&limit=100"
+            "https://api.stripe.com/v1/checkout/sessions?payment_link={payment_link_id}&limit=100&expand%5B%5D=data.payment_intent"
         );
         let resp = crate::invoicing::http_client()
             .get(&url)
@@ -293,17 +323,72 @@ mod tests {
     }
 
     #[test]
-    fn a_complete_unpaid_session_is_a_payment_still_processing() {
+    fn a_complete_unpaid_session_is_in_progress_while_its_payment_is() {
         let json = r#"{"object":"list","data":[
-            {"id":"cs_1","status":"complete","payment_status":"unpaid","amount_total":25000},
-            {"id":"cs_2","status":"open","payment_status":"unpaid","amount_total":25000},
-            {"id":"cs_3","status":"complete","payment_status":"paid","amount_total":5000}
+            {"id":"cs_1","status":"complete","payment_status":"unpaid","amount_total":25000,
+             "payment_intent":{"id":"pi_1","status":"processing"}},
+            {"id":"cs_2","status":"open","payment_status":"unpaid","amount_total":25000,
+             "payment_intent":{"id":"pi_2","status":"processing"}},
+            {"id":"cs_3","status":"complete","payment_status":"paid","amount_total":5000,
+             "payment_intent":{"id":"pi_3","status":"succeeded"}}
         ]}"#;
         let sessions = parse_checkout_sessions(json).unwrap();
         assert_eq!(sessions.processing.len(), 1);
         assert_eq!(sessions.processing[0].session_id, "cs_1");
         assert_eq!(sessions.paid.len(), 1);
+        assert!(sessions.unreadable.is_empty());
         assert_eq!(parse_paid_sessions(json).unwrap().len(), 1);
+    }
+
+    fn unpaid(id: &str, payment_intent: &str) -> String {
+        format!(
+            r#"{{"id":"{id}","status":"complete","payment_status":"unpaid","amount_total":25000,"payment_intent":{payment_intent}}}"#
+        )
+    }
+
+    fn sessions_of(rows: &[String]) -> CheckoutSessions {
+        parse_checkout_sessions(&format!(
+            r#"{{"object":"list","data":[{}]}}"#,
+            rows.join(",")
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_failed_or_cancelled_bank_payment_carries_no_money() {
+        for status in ["requires_payment_method", "canceled"] {
+            let sessions = sessions_of(&[unpaid(
+                "cs_1",
+                &format!(r#"{{"id":"pi_1","status":"{status}"}}"#),
+            )]);
+            assert!(sessions.processing.is_empty(), "{status}");
+            assert!(sessions.unreadable.is_empty(), "{status}");
+            assert!(sessions.paid.is_empty(), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_new_attempt_after_a_failed_one_is_in_progress() {
+        let sessions = sessions_of(&[
+            unpaid(
+                "cs_1",
+                r#"{"id":"pi_1","status":"requires_payment_method"}"#,
+            ),
+            unpaid("cs_2", r#"{"id":"pi_2","status":"processing"}"#),
+        ]);
+        assert_eq!(sessions.processing.len(), 1);
+        assert_eq!(sessions.processing[0].session_id, "cs_2");
+    }
+
+    #[test]
+    fn an_unpaid_session_whose_payment_status_cannot_be_read_is_unreadable() {
+        let sessions = sessions_of(&[
+            unpaid("cs_1", r#""pi_1""#),
+            unpaid("cs_2", "null"),
+            unpaid("cs_3", r#"{"id":"pi_3","status":"something_new"}"#),
+        ]);
+        assert!(sessions.processing.is_empty());
+        assert_eq!(sessions.unreadable, ["cs_1", "cs_2", "cs_3"]);
     }
 
     #[test]

@@ -659,20 +659,7 @@ async fn void(
             &config,
             &crate::invoicing::wiring::company_name(conn),
         );
-        // A payment the check finds is followed as `pay` and `sync` follow
-        // one: the client's page is corrected and the operator is told.
-        let after_payment = |paid: &Invoice| {
-            let mut warnings = crate::invoicing::wiring::republish_with(
-                conn,
-                paid,
-                &config,
-                &data_dir,
-                publisher.as_ref(),
-            );
-            warnings.extend(super::deliver_notices(conn));
-            warnings
-        };
-        void_following(
+        void_in_app(
             conn,
             number,
             &today,
@@ -680,7 +667,8 @@ async fn void(
             publisher.as_ref(),
             &request,
             mailer.as_ref().map(|(mail, _)| mail),
-            after_payment,
+            &config,
+            &data_dir,
         )
     })
     .await?;
@@ -709,6 +697,38 @@ fn void_with<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
         request,
         mailer,
         |_| Vec::new(),
+    )
+}
+
+/// The void as the handler runs it. A payment the Stripe check finds is
+/// followed as `pay` and `sync` follow one: the client's page is republished
+/// without its Pay button and the operator's notice is delivered.
+#[allow(clippy::too_many_arguments)]
+fn void_in_app<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
+    conn: &Connection,
+    number: i64,
+    today: &str,
+    gateway: Option<&G>,
+    publisher: Option<&P>,
+    request: &CancelRequest,
+    mailer: std::result::Result<&M, &Unavailable>,
+    config: &crate::settings::InvoicingConfig,
+    data_dir: &std::path::Path,
+) -> ApiResult<VoidResult> {
+    void_following(
+        conn,
+        number,
+        today,
+        gateway,
+        publisher,
+        request,
+        mailer,
+        |paid: &Invoice| {
+            let mut warnings =
+                crate::invoicing::wiring::republish_with(conn, paid, config, data_dir, publisher);
+            warnings.extend(super::deliver_notices(conn));
+            warnings
+        },
     )
 }
 
@@ -742,9 +762,27 @@ fn void_following<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
             )?;
         }
     }
-    let payments = check_payments(conn, &invoice, today, gateway, after_payment).map_err(|e| {
+    let followed = std::cell::RefCell::new(Vec::new());
+    let payments = check_payments(conn, &invoice, today, gateway, |paid| {
+        let warnings = after_payment(paid);
+        followed.borrow_mut().clone_from(&warnings);
+        warnings
+    })
+    .map_err(|e| {
         let paid = inv::paid_amount(conn, invoice.id).unwrap_or_default();
-        enrich_conflict(e, &invoice, paid)
+        let warnings = followed.take();
+        match warnings.is_empty() {
+            true => enrich_conflict(e, &invoice, paid),
+            false => ApiError::conflict(
+                e.to_string(),
+                serde_json::json!({
+                    "reason": "has_payments",
+                    "total": invoice.total,
+                    "paid": paid,
+                    "warnings": warnings,
+                }),
+            ),
+        }
     })?;
     let paid = inv::paid_amount(conn, invoice.id)?;
     let outcome = void_invoice_with_teardown(conn, invoice.id, today, gateway, publisher)
@@ -2801,39 +2839,85 @@ mod tests {
                 unreachable!("a paid invoice is not voided")
             }
         }
+        struct DownPub;
+        impl AssetPublisher for DownPub {
+            fn publish(&self, _t: &str, _h: &[u8], _p: &[u8]) -> NigelResult<String> {
+                Err(crate::error::NigelError::Other("r2 down".into()))
+            }
+            fn publish_page(&self, _t: &str, _h: &[u8]) -> NigelResult<String> {
+                Err(crate::error::NigelError::Other("r2 down".into()))
+            }
+            fn public_base(&self) -> &str {
+                "https://billing.example.test/i"
+            }
+            fn publish_logo(&self, _b: &[u8], _m: &str) -> NigelResult<String> {
+                Err(crate::error::NigelError::Other("r2 down".into()))
+            }
+        }
+        let pending = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM operator_notices WHERE outcome IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let request = CancelRequest {
+            email: Some(true),
+            ..CancelRequest::default()
+        };
+
         let _config = TempConfig::new();
-        let (_dir, db_path) = seeded_db();
+        let (dir, db_path) = seeded_db();
         let conn = open_db(&db_path);
         let mail = RecordingMail::default();
-        let followed = std::cell::Cell::new(0);
-        let Err(err) = super::void_following(
+        let publisher = FakePub::default();
+        let config = crate::settings::invoicing_config();
+        let before = publisher.pages.borrow().len() + publisher.pairs.borrow().len();
+        let Err(err) = super::void_in_app(
             &conn,
             1251,
             AS_OF,
             Some(&PaidGw),
-            Some(&FakePub::default()),
-            &CancelRequest {
-                email: Some(true),
-                ..CancelRequest::default()
-            },
+            Some(&publisher),
+            &request,
             Ok(&mail),
-            |paid| {
-                followed.set(followed.get() + 1);
-                assert_eq!(paid.status, "paid");
-                Vec::new()
-            },
+            &config,
+            dir.path(),
         ) else {
             panic!("a paid invoice is not voided")
         };
         let err = format!("{err:?}");
         assert!(err.contains("has_payments"), "{err}");
-        assert_eq!(
-            followed.get(),
-            1,
-            "the page and the notice follow the payment"
+        assert!(
+            publisher.pages.borrow().len() + publisher.pairs.borrow().len() > before,
+            "the client's page is republished now it is paid"
         );
+        assert_eq!(pending(&conn), 0, "the payment notice is delivered");
         assert!(mail.sent.borrow().is_empty());
         assert_eq!(find_invoice(&conn, 1251).unwrap().status, "paid");
+
+        let (dir, db_path) = seeded_db();
+        let conn = open_db(&db_path);
+        let Err(err) = super::void_in_app(
+            &conn,
+            1251,
+            AS_OF,
+            Some(&PaidGw),
+            Some(&DownPub),
+            &request,
+            Ok(&mail),
+            &config,
+            dir.path(),
+        ) else {
+            panic!("a paid invoice is not voided")
+        };
+        let err = format!("{err:?}");
+        assert!(err.contains("\"warnings\""), "{err}");
+        assert!(
+            err.contains("r2 down"),
+            "the page left unrepublished is said: {err}"
+        );
     }
 
     #[test]

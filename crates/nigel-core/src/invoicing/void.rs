@@ -41,7 +41,7 @@ use crate::invoicing::client_emails::{
 use crate::invoicing::clients::get_client;
 use crate::invoicing::email_templates::{load_or_built_in, EmailKind};
 use crate::invoicing::gateway::{
-    AssetPublisher, Mailer, OutgoingMail, PaymentGateway, Unavailable,
+    AssetPublisher, Mailer, OutgoingMail, PaidSession, PaymentGateway, Unavailable,
 };
 use crate::invoicing::invoices::{ensure_voidable, get_invoice, paid_amount, void_invoice};
 use crate::invoicing::reminders::sent_from_nigel;
@@ -382,12 +382,18 @@ pub fn check_payments<G: PaymentGateway>(
         Ok(sessions) => sessions,
         Err(e) => return Ok(PaymentCheck::Unchecked(e.to_string())),
     };
-    let recorded = record_sessions(conn, invoice.id, &sessions.paid, today).map_err(|e| {
-        NigelError::Other(format!(
-            "Invoice #{} was not voided: Stripe has a payment against it that could not be recorded ({e}). Try again.",
-            invoice.number
-        ))
-    })?;
+    let recorded = match record_all_or_none(conn, invoice.id, &sessions.paid, today) {
+        Ok(recorded) => recorded,
+        Err(e) => {
+            // Another run recording the same payment first is the usual
+            // cause, and then the payment is in the books after all.
+            ensure_voidable(conn, &get_invoice(conn, invoice.id)?)?;
+            return Err(NigelError::Other(format!(
+                "Invoice #{} was not voided: Stripe has a payment against it that could not be recorded ({e}). Try again.",
+                invoice.number
+            )));
+        }
+    };
     if recorded > 0 {
         let now = get_invoice(conn, invoice.id)?;
         let mut message = format!(
@@ -405,7 +411,13 @@ pub fn check_payments<G: PaymentGateway>(
         });
     }
     ensure_voidable(conn, &invoice)?;
-    if !sessions.processing.is_empty() {
+    if sessions.processing.is_empty() {
+        if let Some(id) = sessions.unreadable.first() {
+            return Ok(PaymentCheck::Unchecked(format!(
+                "Stripe did not say how the bank payment on checkout session {id} stands"
+            )));
+        }
+    } else {
         let amount: f64 = sessions.processing.iter().map(|s| s.amount).sum();
         return Err(NigelError::Conflict {
             code: "payment_processing",
@@ -416,6 +428,37 @@ pub fn check_payments<G: PaymentGateway>(
         });
     }
     Ok(PaymentCheck::Clear)
+}
+
+/// Record every paid session or none, so a refusal never leaves part of what
+/// Stripe has in the books without the follow-up a recorded payment gets.
+fn record_all_or_none(
+    conn: &Connection,
+    invoice_id: i64,
+    sessions: &[PaidSession],
+    today: &str,
+) -> Result<u32> {
+    // Taking the write lock first makes a concurrent check wait its turn and
+    // then find the payment recorded, rather than fail on the upgrade.
+    let (begin, commit, rollback) = match conn.is_autocommit() {
+        true => ("BEGIN IMMEDIATE", "COMMIT", "ROLLBACK"),
+        false => (
+            "SAVEPOINT void_payments",
+            "RELEASE void_payments",
+            "ROLLBACK TO void_payments; RELEASE void_payments",
+        ),
+    };
+    conn.execute_batch(begin)?;
+    match record_sessions(conn, invoice_id, sessions, today) {
+        Ok(recorded) => {
+            conn.execute_batch(commit)?;
+            Ok(recorded)
+        }
+        Err(e) => {
+            conn.execute_batch(rollback)?;
+            Err(e)
+        }
+    }
 }
 
 /// What the voided email may say about the payment link, from what the
@@ -1250,7 +1293,9 @@ mod tests {
         assert_ne!(get_invoice(&conn, id).unwrap().status, "void");
     }
 
-    struct ProcessingGw;
+    /// A gateway answering with one complete, unpaid session whose
+    /// PaymentIntent is `payment_intent`, as Stripe's expanded list does.
+    struct ProcessingGw(String);
     impl PaymentGateway for ProcessingGw {
         fn create_payment_link(&self, _i: &Invoice, _c: &Client) -> Result<PaymentLink> {
             unreachable!()
@@ -1259,13 +1304,97 @@ mod tests {
             unreachable!("a void asks for every checkout session at once")
         }
         fn checkout_sessions(&self, _id: &str) -> Result<CheckoutSessions> {
-            crate::invoicing::stripe::parse_checkout_sessions(
-                r#"{"data":[{"id":"cs_1","status":"complete","payment_status":"unpaid","amount_total":10000}]}"#,
-            )
+            crate::invoicing::stripe::parse_checkout_sessions(&format!(
+                r#"{{"data":[{}]}}"#,
+                self.0
+            ))
         }
         fn deactivate_payment_link(&self, _id: &str) -> Result<()> {
-            unreachable!("a processing payment is not voided")
+            Ok(())
         }
+    }
+
+    const PROCESSING: &str = r#"{"id":"cs_1","status":"complete","payment_status":"unpaid","amount_total":10000,"payment_intent":{"id":"pi_1","status":"processing"}}"#;
+    const FAILED: &str = r#"{"id":"cs_0","status":"complete","payment_status":"unpaid","amount_total":10000,"payment_intent":{"id":"pi_0","status":"requires_payment_method"}}"#;
+    const CANCELLED: &str = r#"{"id":"cs_0","status":"complete","payment_status":"unpaid","amount_total":10000,"payment_intent":{"id":"pi_0","status":"canceled"}}"#;
+    const UNREADABLE: &str = r#"{"id":"cs_9","status":"complete","payment_status":"unpaid","amount_total":10000,"payment_intent":"pi_9"}"#;
+
+    fn check_with(conn: &Connection, id: i64, gateway: &ProcessingGw) -> Result<PaymentCheck> {
+        check_payments(
+            conn,
+            &get_invoice(conn, id).unwrap(),
+            "2026-08-06",
+            Some(gateway),
+            |_| unreachable!("nothing was recorded"),
+        )
+    }
+
+    #[test]
+    fn a_payment_recorded_only_in_part_is_not_recorded_at_all() {
+        let (_d, conn) = test_conn();
+        let id = seed_sent(&conn);
+        conn.execute_batch(
+            "CREATE TRIGGER fails BEFORE INSERT ON invoice_payments
+               WHEN NEW.stripe_checkout_session_id = 'cs_b'
+             BEGIN SELECT RAISE(ABORT, 'disk trouble'); END",
+        )
+        .unwrap();
+        let two = [
+            r#"{"id":"cs_a","status":"complete","payment_status":"paid","amount_total":4000}"#,
+            r#"{"id":"cs_b","status":"complete","payment_status":"paid","amount_total":6000}"#,
+        ]
+        .join(",");
+        for _ in 0..2 {
+            let err = check_with(&conn, id, &ProcessingGw(two.clone())).unwrap_err();
+            assert!(err.to_string().contains("could not be recorded"), "{err}");
+            assert_eq!(paid_amount(&conn, id).unwrap(), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_bank_payment_that_failed_or_was_cancelled_leaves_the_invoice_voidable() {
+        for session in [FAILED, CANCELLED] {
+            let (_d, conn) = test_conn();
+            let id = seed_sent(&conn);
+            let gateway = ProcessingGw(session.into());
+            assert_eq!(
+                check_with(&conn, id, &gateway).unwrap(),
+                PaymentCheck::Clear
+            );
+            void_invoice_with_teardown(
+                &conn,
+                id,
+                "2026-08-06",
+                Some(&gateway),
+                Some(&FakePub::default()),
+            )
+            .unwrap();
+            assert_eq!(get_invoice(&conn, id).unwrap().status, "void");
+        }
+    }
+
+    #[test]
+    fn a_new_attempt_after_a_failed_bank_payment_refuses_the_void() {
+        let (_d, conn) = test_conn();
+        let id = seed_sent(&conn);
+        let err =
+            check_with(&conn, id, &ProcessingGw(format!("{FAILED},{PROCESSING}"))).unwrap_err();
+        assert!(err.to_string().contains("still processing"), "{err}");
+    }
+
+    #[test]
+    fn a_bank_payment_whose_state_cannot_be_read_is_stripe_unchecked() {
+        let (_d, conn) = test_conn();
+        let id = seed_sent(&conn);
+        let check = check_with(&conn, id, &ProcessingGw(UNREADABLE.into())).unwrap();
+        assert!(matches!(check, PaymentCheck::Unchecked(_)), "{check:?}");
+        assert!(
+            check
+                .caution()
+                .unwrap()
+                .starts_with("Stripe could not be checked"),
+            "{check:?}"
+        );
     }
 
     #[test]
@@ -1276,7 +1405,7 @@ mod tests {
             &conn,
             &get_invoice(&conn, id).unwrap(),
             "2026-08-06",
-            Some(&ProcessingGw),
+            Some(&ProcessingGw(PROCESSING.into())),
             |_| unreachable!("nothing was recorded"),
         )
         .unwrap_err();
