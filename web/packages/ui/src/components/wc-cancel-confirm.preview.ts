@@ -30,6 +30,7 @@ const preview: Preview = {
           heading="Withdraw document #4?"
           message="Its pages are replaced with a withdrawn notice. This cannot be undone."
           .recipients=${document}
+          opening="Hello <their name>,"
           confirm-label="Withdraw and email"
           without-email-label="Withdraw without email"
           alone-label="Withdraw document"
@@ -44,6 +45,24 @@ const preview: Preview = {
           message="Void is permanent. A void invoice can never be sent or paid."
           .recipients=${invoice}
           caution="Nigel has no record of who this invoice was emailed to, because it was sent before Nigel kept one. These are the client's contacts today: check them before you confirm, or skip the email."
+          confirm-label="Void and email"
+          without-email-label="Void without email"
+          alone-label="Void invoice"
+        ></wc-cancel-confirm>`,
+    },
+    {
+      name: 'void-unchecked-payments',
+      render: () =>
+        html`<wc-cancel-confirm
+          open
+          heading="Void invoice #1250?"
+          message="Void is permanent. A void invoice can never be sent or paid."
+          .recipients=${invoice.slice(0, 1)}
+          .cautions=${[
+            'Stripe could not be checked for a payment against this invoice (stripe_secret_key is not configured). If the client has already paid, voiding it leaves that payment unrecorded, and the email will not say that nothing is owed.',
+          ]}
+          opening="Hello <their name>,"
+          note-caution="Your saved “Invoice voided” email has no \${note}, so the note will not be in it. Add it in Settings → Emails or with \`nigel email set\`."
           confirm-label="Void and email"
           without-email-label="Void without email"
           alone-label="Void invoice"

@@ -64,6 +64,31 @@ describe('wc-cancel-confirm', () => {
     await expect(promise).resolves.toEqual({ email: false, note: '' });
   });
 
+  it('shows how the email opens and every caution', async () => {
+    const { el } = await opened({
+      opening: 'Hello <their name>,',
+      cautions: ['Stripe could not be checked.'],
+    });
+    expect(find(el, '[data-opening]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'The email opens: Hello <their name>,',
+    );
+    expect(find(el, '[data-cautions]')?.getAttribute('message')).toBe(
+      'Stripe could not be checked.',
+    );
+  });
+
+  it('says a template leaves the note out only once a note is typed', async () => {
+    const { el } = await opened({ noteCaution: 'Your saved email has no ${note}.' });
+    expect(find(el, '[data-note-caution]')).toBeNull();
+    const note = find(el, '[data-note]') as HTMLTextAreaElement;
+    note.value = 'A corrected invoice will follow.';
+    note.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+    expect(find(el, '[data-note-caution]')?.getAttribute('message')).toBe(
+      'Your saved email has no ${note}.',
+    );
+  });
+
   it('shows the caution over a guessed list', async () => {
     const { el } = await opened({ caution: 'These are the contacts today.' });
     expect(find(el, '[data-caution]')?.getAttribute('message')).toBe(

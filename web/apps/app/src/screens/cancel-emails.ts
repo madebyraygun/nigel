@@ -1,4 +1,5 @@
-import type { CancelAddressee, CancellationEmails } from '../api/types.js';
+import { ApiError } from '../api/client.js';
+import type { CancelAddressee, CancellationEmails, CancelRequest } from '../api/types.js';
 
 function address(person: CancelAddressee): string {
   return person.name ? `${person.name} <${person.email}>` : person.email;
@@ -18,11 +19,37 @@ export function cancellationReport(emails: CancellationEmails | undefined): {
   const emailed =
     emails.emailed.length > 0 ? `Emailed ${emails.emailed.map(address).join(', ')}.` : null;
   const warnings = [
-    ...emails.notEmailed.map(
-      (missed) =>
-        `${address(missed)} was not emailed (${missed.reason}). Let them know yourself.`,
+    ...emails.notEmailed.map((missed) =>
+      missed.unconfirmed
+        ? `It is not confirmed that ${address(missed)} was emailed (${missed.reason}). Mailgun's log says whether it went; if it did not, let them know yourself.`
+        : `${address(missed)} was not emailed (${missed.reason}). Let them know yourself.`,
     ),
     ...emails.notes,
   ];
   return { emailed, warnings };
+}
+
+/**
+ * The request for what the operator chose in the confirmation. When it lists
+ * people, it says so explicitly and sends the list it showed, so a list that
+ * has changed since is refused rather than emailed. When it lists nobody, it
+ * says nothing about email, so a draft is not reported as skipped "as asked".
+ */
+export function cancelRequest(
+  choice: { email: boolean; note: string },
+  shown: CancelAddressee[],
+): CancelRequest {
+  const note = choice.note ? { note: choice.note } : {};
+  if (shown.length === 0) return note;
+  if (!choice.email) return { email: false };
+  return { email: true, expected: shown.map((person) => person.email), ...note };
+}
+
+/** A withdrawal refused because its online responses could not be checked. */
+export function responsesUnchecked(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 409 &&
+    (error.details as { reason?: unknown } | undefined)?.reason === 'document_responses_unchecked'
+  );
 }

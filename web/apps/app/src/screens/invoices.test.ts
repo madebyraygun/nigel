@@ -695,10 +695,16 @@ describe('nigel-invoices-screen', () => {
     });
     const pat = { role: 'to', name: 'Pat Example', email: 'pat@acme.test' };
     const ops = { role: 'cc', name: null, email: 'ops@acme.test' };
-    fake.voidAudience = { recipients: [pat, ops], guessed: true, notice: 'These are the contacts today.' };
+    fake.voidAudience = {
+      recipients: [pat, ops],
+      guessed: true,
+      notice: 'These are the contacts today.',
+      opening: 'Hello <their name>,',
+      cautions: ['Stripe could not be checked.'],
+    };
     fake.cancelEmails = {
       emailed: [pat],
-      notEmailed: [{ ...ops, reason: 'mailgun 500' }],
+      notEmailed: [{ ...ops, reason: 'mailgun 500', unconfirmed: false }],
       skipped: false,
       notes: [],
     };
@@ -717,12 +723,15 @@ describe('nigel-invoices-screen', () => {
       expect.objectContaining({
         recipients: [pat, ops],
         caution: 'These are the contacts today.',
+        cautions: ['Stripe could not be checked.'],
+        opening: 'Hello <their name>,',
         confirmLabel: 'Void and email',
         withoutEmailLabel: 'Void without email',
       }),
     );
     expect(fake.cancelRequests.at(-1)).toEqual({
       email: true,
+      expected: ['pat@acme.test', 'ops@acme.test'],
       note: 'A corrected invoice will follow.',
     });
     expect(toasts).toContain('Emailed Pat Example <pat@acme.test>.');
@@ -745,12 +754,39 @@ describe('nigel-invoices-screen', () => {
     fake.voidAudience = {
       recipients: [{ role: 'to', name: null, email: 'ap@acme.test' }],
       guessed: false,
+      opening: 'Hello <their name>,',
+      cautions: [],
     };
     await answerCancel({ email: false, note: '' });
     const { el } = await mount('number=1251', fake);
     button(el, '[data-void]').click();
     await settle(el);
     expect(fake.cancelRequests.at(-1)).toEqual({ email: false });
+  });
+
+  it('voiding an invoice nobody was emailed says why and asks nothing about email', async () => {
+    const fake = client();
+    fake.invoiceDetails[1251] = detail({
+      number: 1251,
+      status: 'sent',
+      publishedAt: '2026-03-01',
+      canVoid: true,
+    });
+    fake.voidAudience = {
+      recipients: [],
+      guessed: false,
+      nobody: 'it was not sent from Nigel',
+      opening: 'Hello <their name>,',
+      cautions: [],
+    };
+    const dialog = await answerCancel({ email: false, note: '' });
+    const { el } = await mount('number=1251', fake);
+    button(el, '[data-void]').click();
+    await settle(el);
+    expect(dialog).toHaveBeenCalledWith(
+      expect.objectContaining({ nobody: 'Nobody will be emailed: it was not sent from Nigel.' }),
+    );
+    expect(fake.cancelRequests.at(-1)).toEqual({});
   });
 
   it('deletes a draft behind a confirm dialog, and does nothing when declined', async () => {

@@ -6,7 +6,7 @@ import '@awesome.me/webawesome/dist/components/select/select.js';
 import '@awesome.me/webawesome/dist/components/option/option.js';
 import '@awesome.me/webawesome/dist/components/textarea/textarea.js';
 import '@nigel/ui';
-import { cancellationReport } from './cancel-emails.js';
+import { cancellationReport, cancelRequest, responsesUnchecked } from './cancel-emails.js';
 import {
   ccOf,
   confirmDialog,
@@ -869,17 +869,30 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
       message:
         'Withdrawing is final. Published pages are replaced with a withdrawn notice, and nobody can respond any more.',
       recipients: audience.recipients,
-      nobody: 'Nobody will be emailed: it was never sent.',
+      opening: audience.opening,
+      noteCaution: audience.noteCaution,
+      nobody: `Nobody will be emailed: ${audience.nobody ?? 'it was never sent'}.`,
       confirmLabel: 'Withdraw and email',
       withoutEmailLabel: 'Withdraw without email',
       aloneLabel: 'Withdraw',
     });
     if (!choice) return;
+    const request = cancelRequest(choice, audience.recipients);
     await this.runAction(async (id) => {
-      const result = await this.client.withdrawDocument(id, {
-        email: choice.email,
-        ...(choice.note ? { note: choice.note } : {}),
-      });
+      let result;
+      try {
+        result = await this.client.withdrawDocument(id, request);
+      } catch (error) {
+        if (!responsesUnchecked(error)) throw error;
+        const goAhead = await confirmDialog({
+          heading: 'Responses could not be checked',
+          message: `${documentsGuardrailMessage(error)} If you go ahead, the email will say that any response already given will not go ahead.`,
+          confirmLabel: 'Withdraw anyway',
+          variant: 'danger',
+        });
+        if (!goAhead) throw error;
+        result = await this.client.withdrawDocument(id, { ...request, skipResponseCheck: true });
+      }
       const report = cancellationReport(result.emails);
       if (report.emailed) dispatchNcToast(this, { variant: 'success', message: report.emailed });
       return { ...result, warnings: [...result.warnings, ...report.warnings] };

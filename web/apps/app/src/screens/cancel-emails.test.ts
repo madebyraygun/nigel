@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { cancellationReport } from './cancel-emails.js';
+import { cancellationReport, cancelRequest } from './cancel-emails.js';
 
 describe('cancellationReport', () => {
   it('names who was emailed and warns for who was not', () => {
@@ -7,14 +7,24 @@ describe('cancellationReport', () => {
       cancellationReport({
         emailed: [{ role: 'signer', name: 'Pat Example', email: 'pat@cedar.test' }],
         notEmailed: [
-          { role: 'cc', name: null, email: 'ops@cedar.test', reason: 'mailgun 500' },
+          { role: 'cc', name: null, email: 'ops@cedar.test', reason: 'mailgun 500', unconfirmed: false },
+          {
+            role: 'cc',
+            name: 'Lee Example',
+            email: 'lee@cedar.test',
+            reason: 'operation timed out',
+            unconfirmed: true,
+          },
         ],
         skipped: false,
         notes: [],
       }),
     ).toEqual({
       emailed: 'Emailed Pat Example <pat@cedar.test>.',
-      warnings: ['ops@cedar.test was not emailed (mailgun 500). Let them know yourself.'],
+      warnings: [
+        'ops@cedar.test was not emailed (mailgun 500). Let them know yourself.',
+        "It is not confirmed that Lee Example <lee@cedar.test> was emailed (operation timed out). Mailgun's log says whether it went; if it did not, let them know yourself.",
+      ],
     });
   });
 
@@ -26,5 +36,26 @@ describe('cancellationReport', () => {
       cancellationReport({ emailed: [], notEmailed: [], skipped: false, notes: [] }),
     ).toEqual({ emailed: null, warnings: [] });
     expect(cancellationReport(undefined)).toEqual({ emailed: null, warnings: [] });
+  });
+});
+
+describe('cancelRequest', () => {
+  const pat = { role: 'to', name: 'Pat Example', email: 'pat@acme.test' };
+
+  it('emails the list it showed, by name, with the note', () => {
+    expect(cancelRequest({ email: true, note: 'A corrected invoice will follow.' }, [pat])).toEqual({
+      email: true,
+      expected: ['pat@acme.test'],
+      note: 'A corrected invoice will follow.',
+    });
+  });
+
+  it('asks for no email when told to', () => {
+    expect(cancelRequest({ email: false, note: '' }, [pat])).toEqual({ email: false });
+  });
+
+  it('says nothing about email when it showed nobody, keeping the note', () => {
+    expect(cancelRequest({ email: false, note: '' }, [])).toEqual({});
+    expect(cancelRequest({ email: false, note: 'x' }, [])).toEqual({ note: 'x' });
   });
 });

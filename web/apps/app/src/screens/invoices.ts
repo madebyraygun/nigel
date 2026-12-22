@@ -10,7 +10,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { controlsCss } from '@nigel/theme';
 import '@awesome.me/webawesome/dist/components/button/button.js';
 import '@nigel/ui';
-import { cancellationReport } from './cancel-emails.js';
+import { cancellationReport, cancelRequest } from './cancel-emails.js';
 import {
   confirmDialog,
   cancelConfirmDialog,
@@ -541,10 +541,10 @@ export class NigelInvoicesScreen extends SignalWatcher(LitElement) {
       message: voidConfirmationMessage(detail),
       recipients: audience.recipients,
       caution: audience.notice,
-      nobody:
-        detail.publishedAt === null
-          ? 'Nobody will be emailed: it was never sent.'
-          : 'Nobody will be emailed: the client has no email address.',
+      cautions: audience.cautions,
+      opening: audience.opening,
+      noteCaution: audience.noteCaution,
+      nobody: `Nobody will be emailed: ${audience.nobody ?? 'the client has no email address'}.`,
       confirmLabel: 'Void and email',
       withoutEmailLabel: 'Void without email',
       aloneLabel: 'Void invoice',
@@ -553,10 +553,10 @@ export class NigelInvoicesScreen extends SignalWatcher(LitElement) {
 
     this.busy = true;
     try {
-      const result = await this.client.voidInvoice(detail.number, {
-        email: choice.email,
-        ...(choice.note ? { note: choice.note } : {}),
-      });
+      const result = await this.client.voidInvoice(
+        detail.number,
+        cancelRequest(choice, audience.recipients),
+      );
       this.actionError = null;
       const report = cancellationReport(result.emails);
       if (report.emailed) dispatchNcToast(this, { variant: 'success', message: report.emailed });

@@ -991,18 +991,78 @@ describe('nigel-documents-screen', () => {
   it('withdraw names who it will email and passes the choice through', async () => {
     const fake = withDetail(documentDetail({ status: 'sent', ...documentFlags('sent') }));
     const pat = { role: 'signer', name: 'Pat Example', email: 'pat@cedar.test' };
-    fake.withdrawAudience = { recipients: [pat] };
+    fake.withdrawAudience = {
+      recipients: [pat],
+      opening: 'Hello <their name>,',
+      noteCaution: 'Your saved email has no ${note}.',
+    };
     const dialog = await answerCancel({ email: false, note: '' });
     const { el } = await mount('id=12', fake);
     find(el, '[data-action="withdraw"]').click();
     await settle(el);
 
     expect(dialog).toHaveBeenCalledWith(
-      expect.objectContaining({ recipients: [pat], confirmLabel: 'Withdraw and email' }),
+      expect.objectContaining({
+        recipients: [pat],
+        confirmLabel: 'Withdraw and email',
+        opening: 'Hello <their name>,',
+        noteCaution: 'Your saved email has no ${note}.',
+      }),
     );
     expect(fake.calls).toContain('withdrawRecipients:12');
     expect(fake.cancelRequests.at(-1)).toEqual({ email: false });
     expect(find(el, 'wc-document-status').getAttribute('status')).toBe('withdrawn');
+  });
+
+  it('withdraw emails the list it showed, and goes ahead unchecked only when asked', async () => {
+    const fake = withDetail(documentDetail({ status: 'sent', ...documentFlags('sent') }));
+    const pat = { role: 'signer', name: 'Pat Example', email: 'pat@cedar.test' };
+    fake.withdrawAudience = { recipients: [pat], opening: 'Hello <their name>,' };
+    fake.withdrawDocumentRefusals = [
+      conflictError('document_responses_unchecked', {
+        message: 'Document #12 was not withdrawn: its online responses could not be checked (r2 down).',
+      }),
+    ];
+    await answerCancel({ email: true, note: 'A corrected version will follow.' });
+    await answerConfirm(true);
+    const { el } = await mount('id=12', fake);
+    find(el, '[data-action="withdraw"]').click();
+    await settle(el);
+
+    expect(fake.cancelRequests).toEqual([
+      { email: true, expected: ['pat@cedar.test'], note: 'A corrected version will follow.' },
+      {
+        email: true,
+        expected: ['pat@cedar.test'],
+        note: 'A corrected version will follow.',
+        skipResponseCheck: true,
+      },
+    ]);
+    expect(find(el, 'wc-document-status').getAttribute('status')).toBe('withdrawn');
+  });
+
+  it('an unchecked withdrawal declined stays refused and unwithdrawn', async () => {
+    const fake = withDetail(documentDetail({ status: 'sent', ...documentFlags('sent') }));
+    fake.withdrawDocumentRefusals = [conflictError('document_responses_unchecked')];
+    await answerCancel({ email: true, note: '' });
+    await answerConfirm(false);
+    const { el } = await mount('id=12', fake);
+    find(el, '[data-action="withdraw"]').click();
+    await settle(el);
+
+    expect(fake.cancelRequests).toHaveLength(1);
+    expect(find(el, '[data-action-error]').getAttribute('message')).toBe(
+      'Refused: document_responses_unchecked',
+    );
+  });
+
+  it('a draft withdrawal asks nothing about email, so nothing says it was skipped', async () => {
+    const fake = withDetail(documentDetail({ status: 'draft', ...documentFlags('draft') }));
+    await answerCancel({ email: false, note: '' });
+    const { el } = await mount('id=12', fake);
+    find(el, '[data-action="withdraw"]').click();
+    await settle(el);
+    expect(fake.cancelRequests.at(-1)).toEqual({});
   });
 
   it('a wrong-state refusal says so and refreshes the detail', async () => {

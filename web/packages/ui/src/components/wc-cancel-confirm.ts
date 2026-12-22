@@ -28,6 +28,12 @@ export interface CancelConfirmOptions {
   recipients: CancelRecipient[];
   /** Set when the list is a guess the operator should check. */
   caution?: string;
+  /** What else to know before confirming, shown whether or not anyone is emailed. */
+  cautions?: string[];
+  /** How the email opens, e.g. "Hello <their name>,". */
+  opening?: string;
+  /** Shown under the note once one is typed: a saved template that leaves it out. */
+  noteCaution?: string;
   /** Why nobody will be emailed, shown when `recipients` is empty. */
   nobody?: string;
   /** The main button, e.g. "Void and email". */
@@ -81,6 +87,10 @@ export class WcCancelConfirm extends LitElement {
         margin-bottom: var(--wa-space-s);
       }
 
+      [data-note-caution] {
+        margin-top: var(--wa-space-s);
+      }
+
       .footer {
         display: flex;
         flex-wrap: wrap;
@@ -107,6 +117,15 @@ export class WcCancelConfirm extends LitElement {
 
   @property({ type: String })
   nobody = '';
+
+  @property({ attribute: false })
+  cautions: string[] = [];
+
+  @property({ type: String })
+  opening = '';
+
+  @property({ type: String, attribute: 'note-caution' })
+  noteCaution = '';
 
   @property({ type: String, attribute: 'confirm-label' })
   confirmLabel = 'Confirm and email';
@@ -173,6 +192,9 @@ export class WcCancelConfirm extends LitElement {
           (r) => html`<li>${address(r)} <span class="role">(${r.role})</span></li>`,
         )}
       </ul>
+      ${this.opening
+        ? html`<p data-opening>The email opens: <q>${this.opening}</q></p>`
+        : nothing}
       <wa-textarea
         data-note
         label="Add a line to the email"
@@ -183,6 +205,13 @@ export class WcCancelConfirm extends LitElement {
         .value=${live(this.note)}
         @input=${this.handleNote}
       ></wa-textarea>
+      ${this.noteCaution && this.note.trim()
+        ? html`<wc-notice-bar
+            variant="warning"
+            data-note-caution
+            message=${this.noteCaution}
+          ></wc-notice-bar>`
+        : nothing}
     `;
   }
 
@@ -190,6 +219,9 @@ export class WcCancelConfirm extends LitElement {
     return html`
       <wa-dialog label=${this.heading} ?open=${this.open} @wa-hide=${this.handleHide}>
         <p data-message>${this.message}</p>
+        ${this.cautions.map(
+          (c) => html`<wc-notice-bar variant="warning" data-cautions message=${c}></wc-notice-bar>`,
+        )}
         ${this.renderEmail()}
         <div slot="footer" class="footer">
           <wa-button data-cancel appearance="outlined" @click=${this.handleCancel}>
@@ -225,6 +257,9 @@ export function cancelConfirmDialog(options: CancelConfirmOptions): Promise<Canc
   el.recipients = options.recipients;
   el.caution = options.caution ?? '';
   el.nobody = options.nobody ?? '';
+  el.cautions = options.cautions ?? [];
+  el.opening = options.opening ?? '';
+  el.noteCaution = options.noteCaution ?? '';
   el.confirmLabel = options.confirmLabel;
   el.withoutEmailLabel = options.withoutEmailLabel;
   el.aloneLabel = options.aloneLabel;

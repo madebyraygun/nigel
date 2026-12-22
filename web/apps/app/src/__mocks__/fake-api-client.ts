@@ -1696,9 +1696,21 @@ export class FakeApiClient implements ApiClient {
   /** What a void could not take down, as the route reports it. */
   voidTeardown: { paymentLinkUrl?: string; teardownWarnings?: string[] } = {};
   /** What `voidRecipients` answers, and what a void reports it emailed. */
-  voidAudience: VoidRecipients = { recipients: [], guessed: false };
+  voidAudience: VoidRecipients = {
+    recipients: [],
+    guessed: false,
+    nobody: "it was never sent",
+    opening: "Hello <their name>,",
+    cautions: [],
+  };
   /** What `withdrawRecipients` answers, and what a withdrawal reports it emailed. */
-  withdrawAudience: WithdrawRecipients = { recipients: [] };
+  withdrawAudience: WithdrawRecipients = {
+    recipients: [],
+    nobody: "it was never sent",
+    opening: "Hello <their name>,",
+  };
+  /** Refusals the next withdrawals throw, one each, before `withdrawDocumentError`. */
+  withdrawDocumentRefusals: Error[] = [];
   /** Overrides the emails report a void or withdrawal answers. */
   cancelEmails: CancellationEmails | null = null;
   /** The body of each void and withdrawal, in order. */
@@ -2669,6 +2681,8 @@ export class FakeApiClient implements ApiClient {
   async withdrawDocument(id: number, input: CancelRequest = {}): Promise<DocumentActionResult> {
     this.calls.push(`withdrawDocument:${id}`);
     this.cancelRequests.push(input);
+    const refusal = this.withdrawDocumentRefusals.shift();
+    if (refusal) throw refusal;
     if (this.withdrawDocumentError) throw this.withdrawDocumentError;
     return {
       ...this.withWarnings(

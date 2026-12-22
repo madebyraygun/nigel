@@ -818,6 +818,9 @@ export const CONFLICT_REASONS = [
   'role_not_allowed',
   'sync_not_configured',
   'invalid_public_base_url',
+  'void_audience_guessed',
+  'cancel_recipients_changed',
+  'document_responses_unchecked',
 ] as const;
 
 export type ConflictReason = (typeof CONFLICT_REASONS)[number];
@@ -1370,7 +1373,11 @@ export interface CancelAddressee {
 /** Who a cancellation emailed, and who it could not, with each reason. */
 export interface CancellationEmails {
   emailed: CancelAddressee[];
-  notEmailed: (CancelAddressee & { reason: string })[];
+  /**
+   * `unconfirmed` is a send that failed in a way that may still have
+   * delivered it, such as a timeout; the mail service's log says whether it went.
+   */
+  notEmailed: (CancelAddressee & { reason: string; unconfirmed: boolean })[];
   /** The operator asked for no email. */
   skipped: boolean;
   /** How the emails were written, e.g. a saved template that could not be read. */
@@ -1379,11 +1386,18 @@ export interface CancellationEmails {
 
 /** What a void or a withdrawal is asked to email. */
 export interface CancelRequest {
-  /** `false` emails nobody. */
+  /**
+   * `false` emails nobody. `true` emails the people it reaches, even a void's
+   * guessed list. Absent emails them too, but refuses a guessed list.
+   */
   email?: boolean;
-  /** Replaces the greeting; an empty string sends none. */
+  /** Replaces "Hello" and their name; an empty string sends no greeting. */
   message?: string;
   note?: string;
+  /** The addresses the confirmation listed; a different list now refuses (409). */
+  expected?: string[];
+  /** Withdraw only: go ahead when the online responses could not be checked. */
+  skipResponseCheck?: boolean;
 }
 
 /** `GET /api/invoices/{number}/void-recipients`. */
@@ -1392,11 +1406,25 @@ export interface VoidRecipients {
   /** The list is the client's contacts today, not a record of the send. */
   guessed: boolean;
   notice?: string;
+  /** Why nobody would be emailed, when `recipients` is empty. */
+  nobody?: string;
+  /** How the email opens unless a message replaces it, e.g. "Hello <their name>,". */
+  opening: string;
+  /** What to know before confirming, such as Stripe that could not be checked. */
+  cautions: string[];
+  /** A saved template that would leave a note out. */
+  noteCaution?: string;
 }
 
 /** `GET /api/documents/{id}/withdraw-recipients`. */
 export interface WithdrawRecipients {
   recipients: CancelAddressee[];
+  /** Why nobody would be emailed, when `recipients` is empty. */
+  nobody?: string;
+  /** How the email opens unless a message replaces it. */
+  opening: string;
+  /** A saved template that would leave a note out. */
+  noteCaution?: string;
 }
 
 /**
