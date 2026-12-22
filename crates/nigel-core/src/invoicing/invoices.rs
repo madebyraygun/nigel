@@ -703,10 +703,16 @@ pub fn void_invoice(conn: &Connection, invoice_id: i64, voided_on: &str) -> Resu
     ensure_voidable(conn, &invoice)?;
     let voided_on = validate_date(voided_on, "void")?;
     let tx = conn.unchecked_transaction()?;
-    tx.execute(
-        "UPDATE invoices SET voided_at = ?1 WHERE id = ?2",
+    let changed = tx.execute(
+        "UPDATE invoices SET voided_at = ?1 WHERE id = ?2 AND voided_at IS NULL",
         rusqlite::params![voided_on, invoice_id],
     )?;
+    if changed == 0 {
+        return Err(NigelError::Conflict {
+            code: "already_void",
+            message: format!("Invoice #{} is already void.", invoice.number),
+        });
+    }
     refresh_status(&tx, invoice_id, &voided_on)?;
     tx.commit()?;
     Ok(())

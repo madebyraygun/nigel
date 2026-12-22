@@ -411,11 +411,28 @@ pub struct DocumentWithdrawnEmail<'a> {
     pub sent_on: &'a str,
     pub name: &'a str,
     /// The greeting, its placeholders unfilled; `None` greets the recipient
-    /// by name.
+    /// by name, and an empty one opens with none.
     pub greeting: Option<&'a str>,
     pub sign_off: Option<&'a str>,
     pub note: Option<&'a str>,
+    /// Whether the online responses were checked before the withdrawal. When
+    /// they were not, someone may already have signed, and the email says
+    /// what becomes of that.
+    pub responses_checked: bool,
 }
+
+/// What a withdrawal email says when the online responses could not be
+/// checked first.
+pub const RESPONSES_UNCHECKED_LINE: &str =
+    "If you had already signed it or replied, that response will not go ahead.";
+
+/// What a voided invoice's email says when Stripe could not be checked for a
+/// payment first.
+pub const PAYMENTS_UNCHECKED_LINE: &str =
+    "If you have already paid it, please reply to this email so we can put it right.";
+
+/// What a voided invoice's email says once Stripe has been checked.
+pub const NOTHING_OWED_LINE: &str = "Nothing is owed on it.";
 
 /// The email to one signer or collaborator of a withdrawn document. Its
 /// built-in wording is the default template filled.
@@ -440,6 +457,14 @@ pub fn document_withdrawn_email(
         .with("documentName", document_name(e.title, e.version))
         .with("version", e.version.to_string())
         .with("sentDate", crate::fmt::long_date(e.sent_on))
+        .with(
+            "responseStatus",
+            if e.responses_checked {
+                ""
+            } else {
+                RESPONSES_UNCHECKED_LINE
+            },
+        )
         .with("note", e.note.unwrap_or_default());
     filled(kind, template, &values)
 }
@@ -476,7 +501,11 @@ pub struct InvoiceVoidedEmail<'a> {
     /// The day the invoice was sent, `YYYY-MM-DD`.
     pub sent_on: &'a str,
     pub pay_link: PayLinkState,
-    /// The greeting, its placeholders unfilled; `None` opens with none.
+    /// Whether Stripe was checked for a payment before the void. Only then
+    /// may the email say that nothing is owed.
+    pub payments_checked: bool,
+    /// The greeting, its placeholders unfilled; `None` greets the recipient
+    /// by name, and an empty one opens with none.
     pub greeting: Option<&'a str>,
     pub sign_off: Option<&'a str>,
     pub note: Option<&'a str>,
@@ -493,11 +522,22 @@ pub fn invoice_voided_email(template: &SavedTemplate, e: &InvoiceVoidedEmail<'_>
         e.client_name,
         e.recipient_name,
     );
-    let greeting = e.greeting.map(|text| fill_placeholders(text, &names));
-    let values = TemplateValues::from_greeting(&names, greeting.as_deref(), e.sign_off)
+    let greeting = match e.greeting {
+        Some(text) => fill_placeholders(text, &names),
+        None => hello(e.recipient_name.unwrap_or(e.client_name)),
+    };
+    let values = TemplateValues::from_greeting(&names, Some(&greeting), e.sign_off)
         .with("invoiceNumber", names.invoice_number.clone())
         .with("invoiceTotal", money(e.invoice.total, &e.invoice.currency))
         .with("sentDate", crate::fmt::long_date(e.sent_on))
+        .with(
+            "owedStatus",
+            if e.payments_checked {
+                NOTHING_OWED_LINE
+            } else {
+                PAYMENTS_UNCHECKED_LINE
+            },
+        )
         .with("payLinkStatus", e.pay_link.sentence())
         .with("note", e.note.unwrap_or_default());
     filled(kind, template, &values)
@@ -779,12 +819,6 @@ pub fn sample(
             (PreviewRole::Cc, composed, Vec::new())
         }
         EmailKind::DocumentWithdrawn => {
-            let greeting = GreetingKind::Document.saved_default(conn)?;
-            let greeting = crate::invoicing::greeting::resolve_greeting(
-                None,
-                &greeting,
-                GreetingKind::Document,
-            )?;
             let composed = document_withdrawn_email(
                 template,
                 &DocumentWithdrawnEmail {
@@ -794,21 +828,16 @@ pub fn sample(
                     version: 1,
                     sent_on: SAMPLE_SENT_ON,
                     name: SAMPLE_SIGNER,
-                    greeting: greeting.as_deref(),
+                    greeting: None,
                     sign_off,
                     note: Some(SAMPLE_NOTE),
+                    responses_checked: true,
                 },
             );
             (PreviewRole::Signer, composed, Vec::new())
         }
         EmailKind::InvoiceVoided => {
             let (invoice, _) = sample_invoice();
-            let greeting = GreetingKind::Invoice.saved_default(conn)?;
-            let greeting = crate::invoicing::greeting::resolve_greeting(
-                None,
-                &greeting,
-                GreetingKind::Invoice,
-            )?;
             let composed = invoice_voided_email(
                 template,
                 &InvoiceVoidedEmail {
@@ -818,7 +847,8 @@ pub fn sample(
                     recipient_name: Some(SAMPLE_CONTACT),
                     sent_on: &invoice.issue_date,
                     pay_link: PayLinkState::Off,
-                    greeting: greeting.as_deref(),
+                    payments_checked: true,
+                    greeting: None,
                     sign_off,
                     note: Some(SAMPLE_NOTE),
                 },

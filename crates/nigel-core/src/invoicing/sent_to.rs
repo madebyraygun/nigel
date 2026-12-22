@@ -52,6 +52,7 @@ pub fn record_sent_to(
     sent_on: &str,
     people: &[SentTo],
 ) -> Result<()> {
+    let sent_on = crate::invoicing::invoices::validate_date(sent_on, "sent")?;
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "DELETE FROM invoice_send_recipients WHERE invoice_id = ?1",
@@ -76,12 +77,15 @@ pub fn record_sent_to(
 }
 
 /// Who the last send of `invoice_id` went to, To first; empty when no send was
-/// recorded.
+/// recorded. A record from a day other than the invoice's `published_at` is
+/// ignored: the invoice was sent again by something that did not record it,
+/// so the record no longer says who has the invoice.
 pub fn last_sent_to(conn: &Connection, invoice_id: i64) -> Result<Vec<SentTo>> {
     let mut stmt = conn.prepare(
-        "SELECT role, name, email FROM invoice_send_recipients
-         WHERE invoice_id = ?1
-         ORDER BY role <> 'to', position, id",
+        "SELECT r.role, r.name, r.email FROM invoice_send_recipients r
+         JOIN invoices i ON i.id = r.invoice_id
+         WHERE r.invoice_id = ?1 AND r.sent_at = i.published_at
+         ORDER BY r.role <> 'to', r.position, r.id",
     )?;
     let rows = stmt.query_map([invoice_id], |r| {
         let role: String = r.get(0)?;
@@ -103,7 +107,7 @@ mod tests {
     use super::*;
     use crate::db::{get_connection, init_db};
     use crate::invoicing::clients::add_client;
-    use crate::invoicing::invoices::{create_invoice, NewLineItem};
+    use crate::invoicing::invoices::{create_invoice, mark_published, NewLineItem};
     use crate::migrations::run_migrations;
 
     fn seeded() -> (tempfile::TempDir, Connection, i64) {
@@ -148,8 +152,26 @@ mod tests {
             person(SentRole::To, None, "ap@acme.test"),
             person(SentRole::Cc, Some("Sam Example"), "sam@acme.test"),
         ];
+        mark_published(&conn, id, "2026-11-09").unwrap();
         record_sent_to(&conn, id, "2026-11-09", &later).unwrap();
         assert_eq!(last_sent_to(&conn, id).unwrap(), later);
         assert_eq!(later[1].address(), "Sam Example <sam@acme.test>");
+    }
+
+    #[test]
+    fn a_record_from_another_send_day_is_not_trusted() {
+        let (_dir, conn, id) = seeded();
+        mark_published(&conn, id, "2026-11-02").unwrap();
+        record_sent_to(
+            &conn,
+            id,
+            "2026-11-02",
+            &[person(SentRole::To, None, "pat@acme.test")],
+        )
+        .unwrap();
+        assert_eq!(last_sent_to(&conn, id).unwrap().len(), 1);
+        // Sent again by a build that does not record who it went to.
+        mark_published(&conn, id, "2026-11-20").unwrap();
+        assert!(last_sent_to(&conn, id).unwrap().is_empty());
     }
 }

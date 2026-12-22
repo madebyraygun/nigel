@@ -34,7 +34,7 @@
 use rusqlite::Connection;
 
 use crate::error::{NigelError, Result};
-use crate::invoicing::cancellation::{Addressee, CancellationEmails};
+use crate::invoicing::cancellation::{Addressee, CancellationEmails, NotEmailed};
 use crate::invoicing::client_emails::{
     invoice_voided_email, Composed, InvoiceVoidedEmail, PayLinkState,
 };
@@ -43,11 +43,12 @@ use crate::invoicing::email_templates::{load_or_built_in, EmailKind};
 use crate::invoicing::gateway::{
     AssetPublisher, Mailer, OutgoingMail, PaymentGateway, Unavailable,
 };
-use crate::invoicing::greeting::{invoice_default, resolve_greeting, GreetingKind};
-use crate::invoicing::invoices::{email_greeting, get_invoice, void_invoice};
+use crate::invoicing::invoices::{get_invoice, paid_amount, void_invoice};
+use crate::invoicing::reminders::sent_from_nigel;
 use crate::invoicing::render_html::voided_page_html;
 use crate::invoicing::send::require_recipients;
 use crate::invoicing::sent_to::{last_sent_to, SentRole, SentTo};
+use crate::invoicing::sync::sync_invoice;
 use crate::models::Invoice;
 
 /// What voiding a published invoice will do, said before it is done — the
@@ -219,6 +220,8 @@ pub struct VoidAudience {
     /// `false` when `people` is the client's contacts today rather than a
     /// record of the send.
     pub recorded: bool,
+    /// Why nobody would be emailed, when `people` is empty.
+    pub nobody: Option<&'static str>,
 }
 
 impl VoidAudience {
@@ -250,46 +253,135 @@ fn addressee(person: &SentTo) -> Addressee {
 }
 
 /// Who voiding `invoice` would email. An invoice that was never sent emails
-/// nobody, and so does one whose client has no address left to guess from.
+/// nobody, and so does one Nigel did not send itself, such as an imported
+/// one, and one whose client has no address left to guess from.
 pub fn void_audience(conn: &Connection, invoice: &Invoice) -> Result<VoidAudience> {
+    let nobody = |why: &'static str| VoidAudience {
+        people: Vec::new(),
+        recorded: true,
+        nobody: Some(why),
+    };
     if invoice.published_at.is_none() {
-        return Ok(VoidAudience {
-            people: Vec::new(),
-            recorded: true,
-        });
+        return Ok(nobody("it was never sent"));
+    }
+    if !sent_from_nigel(invoice) {
+        return Ok(nobody("it was not sent from Nigel"));
     }
     let recorded = last_sent_to(conn, invoice.id)?;
     if !recorded.is_empty() {
         return Ok(VoidAudience {
             people: recorded,
             recorded: true,
+            nobody: None,
         });
     }
     let client = get_client(conn, invoice.client_id)?;
-    let people = match require_recipients(conn, &client) {
-        Ok(recipients) => recipients.people,
-        Err(NigelError::Conflict { .. }) => Vec::new(),
-        Err(e) => return Err(e),
-    };
-    Ok(VoidAudience {
-        people,
-        recorded: false,
+    match require_recipients(conn, &client) {
+        Ok(recipients) => Ok(VoidAudience {
+            people: recipients.people,
+            recorded: false,
+            nobody: None,
+        }),
+        Err(NigelError::Conflict { .. }) => Ok(nobody("the client has no email address")),
+        Err(e) => Err(e),
+    }
+}
+
+/// Refuse to email a guessed audience nobody has looked at: a void run with
+/// `--yes`, or an API call that did not say to email. Nothing is voided.
+/// `how` names what to do instead, in the caller's own terms.
+pub fn refuse_unseen_guess(invoice: &Invoice, audience: &VoidAudience, how: &str) -> Result<()> {
+    if !audience.guessed() {
+        return Ok(());
+    }
+    let list = audience
+        .people
+        .iter()
+        .map(SentTo::address)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(NigelError::Conflict {
+        code: "void_audience_guessed",
+        message: format!(
+            "Invoice #{} was not voided and nobody was emailed: Nigel has no record of who it was sent to, and the client's contacts today ({list}) are only a guess. {how}",
+            invoice.number
+        ),
     })
 }
 
-/// The greeting the voided email opens with: the one the invoice was sent
-/// with, else the saved invoice default, unless `requested` replaces it (an
-/// empty string is none). Placeholders are left unfilled.
-pub fn void_greeting(
+/// Whether Stripe was checked for a payment against the invoice before the
+/// void.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaymentCheck {
+    /// The invoice has no payment link, so there is nothing to check.
+    NotNeeded,
+    /// Stripe has no payment against it.
+    Clear,
+    /// Stripe could not be asked, for this reason.
+    Unchecked(String),
+}
+
+impl PaymentCheck {
+    /// Whether the email may say that nothing is owed.
+    pub fn checked(&self) -> bool {
+        !matches!(self, PaymentCheck::Unchecked(_))
+    }
+
+    /// What a confirmation says before a void whose payments could not be
+    /// checked; `None` when they were.
+    pub fn caution(&self) -> Option<String> {
+        match self {
+            PaymentCheck::Unchecked(why) => Some(format!(
+                "Stripe could not be checked for a payment against this invoice ({why}). If the client has already paid, voiding it leaves that payment unrecorded, and the email will not say that nothing is owed."
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// What a confirmation says when the saved voided email cannot say that
+/// Stripe could not be checked.
+pub fn owed_caution(conn: &Connection) -> Option<String> {
+    crate::invoicing::cancellation::missing_placeholder_caution(
+        &crate::invoicing::cancellation::templates_without(
+            conn,
+            &[EmailKind::InvoiceVoided],
+            "owedStatus",
+        ),
+        "owedStatus",
+        "it cannot tell the client that the payment could not be checked",
+    )
+}
+
+/// Ask Stripe for payments against `invoice` and record any that `sync` has
+/// not, so a paid invoice is never voided. A payment found refuses the void,
+/// with the payment now recorded. Stripe that cannot be asked is not a
+/// refusal: the void may be urgent, so the answer says so instead.
+pub fn check_payments<G: PaymentGateway>(
     conn: &Connection,
-    invoice_id: i64,
-    requested: Option<&str>,
-) -> Result<Option<String>> {
-    let default = match email_greeting(conn, invoice_id)? {
-        Some(sent) => sent,
-        None => invoice_default(conn)?,
+    invoice: &Invoice,
+    today: &str,
+    gateway: Option<&G>,
+) -> Result<PaymentCheck> {
+    if invoice.stripe_payment_link_id.is_none() || invoice.voided_at.is_some() {
+        return Ok(PaymentCheck::NotNeeded);
+    }
+    let Some(gateway) = gateway else {
+        return Ok(PaymentCheck::Unchecked(
+            "stripe_secret_key is not configured".into(),
+        ));
     };
-    resolve_greeting(requested, &default, GreetingKind::Invoice)
+    match sync_invoice(conn, invoice.id, today, gateway) {
+        Ok(_) if paid_amount(conn, invoice.id)? > 0.0 => Err(NigelError::Conflict {
+            code: "has_payments",
+            message: format!(
+                "Invoice #{} was not voided: Stripe has a payment against it, which is now recorded. An invoice with payments cannot be voided.",
+                invoice.number
+            ),
+        }),
+        Ok(_) => Ok(PaymentCheck::Clear),
+        Err(e) => Ok(PaymentCheck::Unchecked(e.to_string())),
+    }
 }
 
 /// What the voided email may say about the payment link, from what the
@@ -307,9 +399,11 @@ pub fn pay_link_state(outcome: &VoidOutcome) -> PayLinkState {
 /// What the voided email says beyond the template.
 pub struct VoidWords<'a> {
     pub company: &'a str,
-    /// From [`void_greeting`].
+    /// From [`crate::invoicing::cancellation::Opening::as_greeting`].
     pub greeting: Option<&'a str>,
     pub note: Option<&'a str>,
+    /// From [`PaymentCheck::checked`].
+    pub payments_checked: bool,
 }
 
 /// Email `audience` that `invoice`, voided with `outcome`, is cancelled: one
@@ -359,6 +453,7 @@ pub fn notify_void<M: Mailer>(
             recipient_name: to.name.as_deref(),
             sent_on: invoice.published_at.as_deref().unwrap_or_default(),
             pay_link: pay_link_state(outcome),
+            payments_checked: words.payments_checked,
             greeting: words.greeting,
             sign_off: sign_off.as_deref(),
             note: words.note,
@@ -390,7 +485,13 @@ pub fn notify_void<M: Mailer>(
                 ..CancellationEmails::default()
             }
         }
-        Err(e) => CancellationEmails::none_sent(who, &e.to_string()),
+        Err(e) => CancellationEmails {
+            not_emailed: who
+                .into_iter()
+                .map(|addressee| NotEmailed::failed(addressee, &e))
+                .collect(),
+            ..CancellationEmails::default()
+        },
     }
 }
 
@@ -945,39 +1046,69 @@ mod tests {
         .unwrap();
     }
 
-    fn words(note: Option<&str>) -> VoidWords<'_> {
+    fn words(note: Option<&str>, payments_checked: bool) -> VoidWords<'_> {
         VoidWords {
             company: "Initech",
-            greeting: Some("Hi ${firstName},"),
+            greeting: None,
             note,
+            payments_checked,
         }
     }
 
-    /// Void `id` with `gateway`, then email whoever it was sent to.
-    fn void_and_notify<G: PaymentGateway>(
+    /// Check Stripe, void `id` with `gateway`, then email whoever it was sent
+    /// to, as every front end does.
+    fn void_and_notify<G: PaymentGateway, M: Mailer>(
         conn: &Connection,
         id: i64,
-        gateway: &G,
-        mail: &FakeMail,
+        gateway: Option<&G>,
+        mail: &M,
     ) -> CancellationEmails {
         let before = get_invoice(conn, id).unwrap();
         let audience = void_audience(conn, &before).unwrap();
-        let outcome = void_invoice_with_teardown(
-            conn,
-            id,
-            "2026-08-06",
-            Some(gateway),
-            Some(&FakePub::default()),
-        )
-        .unwrap();
+        let payments = check_payments(conn, &before, "2026-08-06", gateway).unwrap();
+        let outcome =
+            void_invoice_with_teardown(conn, id, "2026-08-06", gateway, Some(&FakePub::default()))
+                .unwrap();
         notify_void(
             conn,
             &before,
             &outcome,
             &audience,
-            &words(Some("A corrected invoice will follow.")),
+            &words(Some("A corrected invoice will follow."), payments.checked()),
             Ok(mail),
         )
+    }
+
+    /// A Stripe holding one paid session for every link.
+    struct PaidGw;
+    impl PaymentGateway for PaidGw {
+        fn create_payment_link(&self, _i: &Invoice, _c: &Client) -> Result<PaymentLink> {
+            unreachable!()
+        }
+        fn paid_sessions(&self, _id: &str) -> Result<Vec<PaidSession>> {
+            Ok(vec![PaidSession {
+                session_id: "cs_1".into(),
+                amount: 100.0,
+                paid_at: None,
+            }])
+        }
+        fn deactivate_payment_link(&self, _id: &str) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A Stripe that cannot be reached.
+    struct DownGw;
+    impl PaymentGateway for DownGw {
+        fn create_payment_link(&self, _i: &Invoice, _c: &Client) -> Result<PaymentLink> {
+            unreachable!()
+        }
+        fn paid_sessions(&self, _id: &str) -> Result<Vec<PaidSession>> {
+            Err(NigelError::Other("stripe request: timed out".into()))
+        }
+        fn deactivate_payment_link(&self, _id: &str) -> Result<()> {
+            Err(NigelError::Other("stripe request: timed out".into()))
+        }
     }
 
     #[test]
@@ -986,7 +1117,7 @@ mod tests {
         let id = seed_sent(&conn);
         sent_to_pat_and_ops(&conn, id);
         let mail = FakeMail::default();
-        let report = void_and_notify(&conn, id, &FakeGw::default(), &mail);
+        let report = void_and_notify(&conn, id, Some(&FakeGw::default()), &mail);
 
         assert_eq!(
             report
@@ -1002,8 +1133,29 @@ mod tests {
         assert_eq!(to, "Pat Example <pat@acme.test>");
         assert_eq!(cc, &["ops@acme.test".to_string()]);
         assert_eq!(subject, "Cancelled: invoice #1248 from Initech");
-        assert!(text.starts_with("Hi Pat,\n\nInvoice #1248 for $100.00, sent on August 4, 2026, has been cancelled. Nothing is owed on it.\n\nThe payment link has been turned off.\n\nA corrected invoice will follow."), "{text}");
+        assert!(text.starts_with("Hello Pat Example,\n\nInvoice #1248 for $100.00, sent on August 4, 2026, has been cancelled. Nothing is owed on it.\n\nThe payment link has been turned off.\n\nA corrected invoice will follow."), "{text}");
         assert_eq!(get_invoice(&conn, id).unwrap().status, "void");
+    }
+
+    #[test]
+    fn the_email_opens_plainly_rather_than_with_the_message_the_invoice_was_sent_with() {
+        let (_d, conn) = test_conn();
+        let id = seed_sent(&conn);
+        sent_to_pat_and_ops(&conn, id);
+        crate::invoicing::invoices::set_email_greeting(
+            &conn,
+            id,
+            Some("Hi ${firstName},\n\nHere is your invoice for November; please pay using the link below."),
+        )
+        .unwrap();
+        let mail = FakeMail::default();
+        void_and_notify(&conn, id, Some(&FakeGw::default()), &mail);
+        let text = &mail.sent.borrow()[0].3;
+        assert!(
+            text.starts_with("Hello Pat Example,\n\nInvoice #1248"),
+            "{text}"
+        );
+        assert!(!text.contains("please pay"), "{text}");
     }
 
     #[test]
@@ -1012,13 +1164,67 @@ mod tests {
         let id = seed_sent(&conn);
         sent_to_pat_and_ops(&conn, id);
         let mail = FakeMail::default();
-        void_and_notify(&conn, id, &FailGw, &mail);
+        void_and_notify(&conn, id, Some(&FailGw), &mail);
         let text = &mail.sent.borrow()[0].3;
         assert!(!text.contains("turned off"), "{text}");
         assert!(
             text.contains("Please don't pay through the link in the earlier email."),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_payment_stripe_has_and_sync_had_not_refuses_the_void_and_is_recorded() {
+        let (_d, conn) = test_conn();
+        let id = seed_sent(&conn);
+        sent_to_pat_and_ops(&conn, id);
+        let err = check_payments(
+            &conn,
+            &get_invoice(&conn, id).unwrap(),
+            "2026-08-06",
+            Some(&PaidGw),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                NigelError::Conflict {
+                    code: "has_payments",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(paid_amount(&conn, id).unwrap(), 100.0);
+        assert_ne!(get_invoice(&conn, id).unwrap().status, "void");
+    }
+
+    #[test]
+    fn stripe_that_cannot_be_checked_voids_but_never_says_nothing_is_owed() {
+        let (_d, conn) = test_conn();
+        let id = seed_sent(&conn);
+        sent_to_pat_and_ops(&conn, id);
+        let invoice = get_invoice(&conn, id).unwrap();
+        assert_eq!(
+            check_payments::<FakeGw>(&conn, &invoice, "2026-08-06", None).unwrap(),
+            PaymentCheck::Unchecked("stripe_secret_key is not configured".into())
+        );
+        let down = check_payments(&conn, &invoice, "2026-08-06", Some(&DownGw)).unwrap();
+        assert!(down
+            .caution()
+            .unwrap()
+            .contains("stripe request: timed out"));
+
+        let mail = FakeMail::default();
+        void_and_notify(&conn, id, Some(&DownGw), &mail);
+        let text = &mail.sent.borrow()[0].3;
+        assert!(!text.contains("Nothing is owed"), "{text}");
+        assert!(
+            text.contains(crate::invoicing::client_emails::PAYMENTS_UNCHECKED_LINE),
+            "{text}"
+        );
+        assert!(!text.contains("turned off"), "{text}");
+        assert_eq!(get_invoice(&conn, id).unwrap().status, "void");
     }
 
     #[test]
@@ -1029,7 +1235,23 @@ mod tests {
         let audience = void_audience(&conn, &get_invoice(&conn, id).unwrap()).unwrap();
         assert!(audience.people.is_empty());
         assert!(!audience.guessed());
-        let report = void_and_notify(&conn, id, &FakeGw::default(), &mail);
+        assert_eq!(audience.nobody, Some("it was never sent"));
+        let report = void_and_notify(&conn, id, Some(&FakeGw::default()), &mail);
+        assert_eq!(report, CancellationEmails::default());
+        assert!(mail.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_invoice_nigel_did_not_send_emails_nobody() {
+        let (_d, conn) = test_conn();
+        let id = seed(&conn);
+        // What the InvoiceShelf import leaves: published, with no payment link.
+        mark_published(&conn, id, "2026-06-01").unwrap();
+        let audience = void_audience(&conn, &get_invoice(&conn, id).unwrap()).unwrap();
+        assert!(audience.people.is_empty());
+        assert_eq!(audience.nobody, Some("it was not sent from Nigel"));
+        let mail = FakeMail::default();
+        let report = void_and_notify(&conn, id, None::<&FakeGw>, &mail);
         assert_eq!(report, CancellationEmails::default());
         assert!(mail.sent.borrow().is_empty());
     }
@@ -1038,7 +1260,8 @@ mod tests {
     fn an_invoice_sent_before_sends_were_recorded_falls_back_to_the_contacts_today() {
         let (_d, conn) = test_conn();
         let id = seed_sent(&conn);
-        let audience = void_audience(&conn, &get_invoice(&conn, id).unwrap()).unwrap();
+        let invoice = get_invoice(&conn, id).unwrap();
+        let audience = void_audience(&conn, &invoice).unwrap();
         assert!(audience.guessed());
         assert_eq!(
             audience
@@ -1048,10 +1271,38 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("to", "a@b.test")]
         );
+        let refused =
+            refuse_unseen_guess(&invoice, &audience, "Pass --email-guessed.").unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                NigelError::Conflict {
+                    code: "void_audience_guessed",
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        assert!(refused
+            .to_string()
+            .contains("was not voided and nobody was emailed"));
+        assert!(refused.to_string().ends_with("Pass --email-guessed."));
+
         let mail = FakeMail::default();
-        let report = void_and_notify(&conn, id, &FakeGw::default(), &mail);
+        let report = void_and_notify(&conn, id, Some(&FakeGw::default()), &mail);
         assert_eq!(report.emailed.len(), 1);
         assert_eq!(mail.sent.borrow()[0].0, "a@b.test");
+    }
+
+    #[test]
+    fn a_recorded_audience_is_not_a_guess() {
+        let (_d, conn) = test_conn();
+        let id = seed_sent(&conn);
+        sent_to_pat_and_ops(&conn, id);
+        let invoice = get_invoice(&conn, id).unwrap();
+        let audience = void_audience(&conn, &invoice).unwrap();
+        assert!(!audience.guessed());
+        assert!(refuse_unseen_guess(&invoice, &audience, "").is_ok());
     }
 
     #[test]
@@ -1059,40 +1310,90 @@ mod tests {
         let (_d, conn) = test_conn();
         let id = seed_sent(&conn);
         sent_to_pat_and_ops(&conn, id);
-        let mail = FakeMail {
-            fail: true,
-            ..FakeMail::default()
-        };
-        let report = void_and_notify(&conn, id, &FakeGw::default(), &mail);
+        struct Refuses;
+        impl Mailer for Refuses {
+            fn send(&self, _mail: &OutgoingMail<'_>) -> Result<()> {
+                Err(NigelError::MailRefused("mailgun 500: boom".into()))
+            }
+        }
+        let report = void_and_notify(&conn, id, Some(&FakeGw::default()), &Refuses);
         assert!(report.emailed.is_empty());
         assert_eq!(
             report
                 .not_emailed
                 .iter()
-                .map(|n| (n.addressee.email.as_str(), n.reason.as_str()))
+                .map(|n| (n.addressee.email.as_str(), n.reason.as_str(), n.unconfirmed))
                 .collect::<Vec<_>>(),
             [
-                ("pat@acme.test", "mailgun 500: boom"),
-                ("ops@acme.test", "mailgun 500: boom")
+                ("pat@acme.test", "mailgun 500: boom", false),
+                ("ops@acme.test", "mailgun 500: boom", false)
             ]
         );
         assert_eq!(get_invoice(&conn, id).unwrap().status, "void");
     }
 
     #[test]
-    fn the_greeting_is_the_one_the_invoice_was_sent_with_unless_replaced() {
+    fn a_timed_out_email_is_unconfirmed() {
         let (_d, conn) = test_conn();
         let id = seed_sent(&conn);
-        crate::invoicing::invoices::set_email_greeting(&conn, id, Some("Dear ${fullName},"))
-            .unwrap();
-        assert_eq!(
-            void_greeting(&conn, id, None).unwrap().as_deref(),
-            Some("Dear ${fullName},")
-        );
-        assert_eq!(
-            void_greeting(&conn, id, Some("Hello,")).unwrap().as_deref(),
-            Some("Hello,")
-        );
-        assert_eq!(void_greeting(&conn, id, Some("")).unwrap(), None);
+        sent_to_pat_and_ops(&conn, id);
+        let mail = FakeMail {
+            fail: true,
+            ..FakeMail::default()
+        };
+        let report = void_and_notify(&conn, id, Some(&FakeGw::default()), &mail);
+        assert!(report.not_emailed.iter().all(|n| n.unconfirmed));
+        assert!(report.lines()[0].starts_with("Warning: it is not confirmed that"));
+    }
+
+    #[test]
+    fn two_voids_at_once_leave_only_one_to_email() {
+        for _ in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("t.db");
+            let conn = get_connection(&path).unwrap();
+            init_db(&conn).unwrap();
+            run_migrations(&conn).unwrap();
+            let id = seed_sent(&conn);
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let handles: Vec<_> = (0..2)
+                .map(|_| {
+                    let (path, barrier) = (path.clone(), barrier.clone());
+                    std::thread::spawn(move || {
+                        let conn = get_connection(&path).unwrap();
+                        barrier.wait();
+                        void_invoice_with_teardown(
+                            &conn,
+                            id,
+                            "2026-08-06",
+                            None::<&FakeGw>,
+                            Some(&FakePub::default()),
+                        )
+                        .is_ok()
+                    })
+                })
+                .collect();
+            let voided = handles
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .filter(|ok| *ok)
+                .count();
+            assert_eq!(voided, 1);
+        }
+    }
+
+    #[test]
+    fn a_saved_template_that_cannot_say_payment_was_unchecked_is_named_first() {
+        let (_d, conn) = test_conn();
+        assert_eq!(owed_caution(&conn), None);
+        crate::invoicing::email_templates::save(
+            &conn,
+            EmailKind::InvoiceVoided,
+            "Cancelled: #${invoiceNumber}",
+            "${greeting}\n\nInvoice #${invoiceNumber} is cancelled. Nothing is owed.\n\n${note}\n\n${signOff}",
+        )
+        .unwrap();
+        let caution = owed_caution(&conn).unwrap();
+        assert!(caution.contains("has no ${owedStatus}"), "{caution}");
     }
 }

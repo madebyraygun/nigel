@@ -145,12 +145,14 @@ const DOCUMENT_WITHDRAWN: &[&str] = &[
     "documentName",
     "version",
     "sentDate",
+    "responseStatus",
     "note",
 ];
 const INVOICE_VOIDED: &[&str] = &[
     "invoiceNumber",
     "invoiceTotal",
     "sentDate",
+    "owedStatus",
     "payLinkStatus",
     "note",
 ];
@@ -351,8 +353,8 @@ impl EmailKind {
             EmailKind::Signed => "${greeting}\n\nThis document is now fully signed; ${attached}.\n\n${documentTitle} (version ${version})\n${signedBy}\n${documentLink}\n\n${signOff}",
             EmailKind::DocumentReminder => "${greeting}\n\nThis is a quick reminder that ${documentName}, sent on ${sentDate}, is still waiting for ${waitingFor}. You can review it and respond using your link below.\n\n${documentLink}\n\nIf you've already responded, thank you, and please ignore this.\n\n${signOff}",
             EmailKind::DocumentReminderCc => "${greeting}\n\n${documentName}, sent on ${sentDate}, is still waiting for ${signerName}'s signature, and we've sent them a reminder. You are copied for your records, so there is nothing for you to do. Your read-only copy is at the link below.\n\n${ccLink}\n\n${signOff}",
-            EmailKind::DocumentWithdrawn => "${greeting}\n\n${companyName} has withdrawn ${documentName}, which was sent to you on ${sentDate}, so it will not be signed. There is nothing more for you to do.\n\n${note}\n\n${signOff}",
-            EmailKind::InvoiceVoided => "${greeting}\n\nInvoice #${invoiceNumber} for ${invoiceTotal}, sent on ${sentDate}, has been cancelled. Nothing is owed on it.\n\n${payLinkStatus}\n\n${note}\n\n${signOff}",
+            EmailKind::DocumentWithdrawn => "${greeting}\n\n${companyName} has withdrawn ${documentName}, which was sent to you on ${sentDate}, so it will not be signed. There is nothing more for you to do.\n\n${responseStatus}\n\n${note}\n\n${signOff}",
+            EmailKind::InvoiceVoided => "${greeting}\n\nInvoice #${invoiceNumber} for ${invoiceTotal}, sent on ${sentDate}, has been cancelled. ${owedStatus}\n\n${payLinkStatus}\n\n${note}\n\n${signOff}",
         }
     }
 
@@ -412,11 +414,8 @@ impl EmailKind {
             ) => {
                 "Your document greeting from Letterhead, or \u{201c}Hello\u{201d} and the recipient's name when it is empty."
             }
-            (EmailKind::InvoiceVoided, "greeting") => {
-                "The greeting the invoice was sent with, or your greeting from Letterhead, or nothing when both are empty."
-            }
-            (EmailKind::DocumentWithdrawn, "greeting") => {
-                "The greeting the document was sent with, or your document greeting from Letterhead, or \u{201c}Hello\u{201d} and the recipient's name when both are empty."
+            (EmailKind::InvoiceVoided | EmailKind::DocumentWithdrawn, "greeting") => {
+                "\u{201c}Hello\u{201d} and the recipient's name, or the message given when cancelling."
             }
             (_, "greeting") => "\u{201c}Hello\u{201d} and the recipient's name.",
             (_, "signOff") => "Your email sign-off from Letterhead, or nothing when it is empty.",
@@ -477,6 +476,12 @@ impl EmailKind {
             (_, "invoiceTotal") => "The invoice's total, as it was sent.",
             (_, "payLinkStatus") => {
                 "\u{201c}The payment link has been turned off.\u{201d} once it is, \u{201c}Please don't pay through the link in the earlier email.\u{201d} when it could not be, or nothing when there was no link."
+            }
+            (_, "owedStatus") => {
+                "\u{201c}Nothing is owed on it.\u{201d} once Stripe has been checked for a payment, or a line asking the client to reply if they have already paid when it could not be."
+            }
+            (_, "responseStatus") => {
+                "Nothing once the online responses have been checked; when they could not be, a line saying that a response already given will not go ahead."
             }
             (_, "note") => "The line you add when cancelling, or nothing when you add none.",
             _ => "",

@@ -1085,12 +1085,14 @@ pub fn run_reminders<M: Mailer, G: PaymentGateway>(
                 Ok(()) => SendState::Sent,
                 Err(e) => SendState::SentUnrecorded(e.to_string()),
             },
-            Err(e) if definitely_not_sent(&e) => match release(conn, invoice_id, offset) {
-                Ok(()) => SendState::NotSent(e.to_string()),
-                Err(release_error) => SendState::Unconfirmed(format!(
-                    "{e}; releasing its claim failed too ({release_error})"
-                )),
-            },
+            Err(e) if crate::invoicing::cancellation::definitely_not_sent(&e) => {
+                match release(conn, invoice_id, offset) {
+                    Ok(()) => SendState::NotSent(e.to_string()),
+                    Err(release_error) => SendState::Unconfirmed(format!(
+                        "{e}; releasing its claim failed too ({release_error})"
+                    )),
+                }
+            }
             Err(e) => SendState::Unconfirmed(e.to_string()),
         };
         report.reminders.push(reminded);
@@ -1142,13 +1144,6 @@ pub fn held_back_alert(
             "The next reminder run sends them once it is fixed.",
         ),
     )
-}
-
-/// Whether a failed send certainly left no email behind: Mailgun answered
-/// with a refusal, the connection was never made, or the message could not be
-/// built. Anything else — a timeout, a lost answer — may have been delivered.
-fn definitely_not_sent(error: &NigelError) -> bool {
-    matches!(error, NigelError::MailRefused(_) | NigelError::Invalid(_))
 }
 
 /// The plan for one invoice as the database stands, or `None` when it has

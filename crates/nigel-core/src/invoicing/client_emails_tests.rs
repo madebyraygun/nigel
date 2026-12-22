@@ -514,6 +514,7 @@ fn withdrawn(greeting: Option<&'static str>, note: Option<&'static str>) -> Comp
             greeting,
             sign_off: Some("Thanks,\nInitech"),
             note,
+            responses_checked: true,
         },
     )
 }
@@ -530,9 +531,46 @@ fn the_withdrawn_email_names_the_document_and_carries_the_note_only_when_there_i
         withdrawn(Some("Hi ${firstName},"), None).body,
         "Hi Pat,\n\nInitech has withdrawn Website rebuild (version 2), which was sent to you on November 12, 2026, so it will not be signed. There is nothing more for you to do.\n\nThanks,\nInitech\n"
     );
+    assert_eq!(
+        withdrawn(Some(""), None).body,
+        "Initech has withdrawn Website rebuild (version 2), which was sent to you on November 12, 2026, so it will not be signed. There is nothing more for you to do.\n\nThanks,\nInitech\n",
+        "an empty greeting opens with none"
+    );
+}
+
+#[test]
+fn a_withdrawn_email_whose_responses_were_not_checked_says_what_becomes_of_one() {
+    let email = document_withdrawn_email(
+        &SavedTemplate::default(),
+        &DocumentWithdrawnEmail {
+            company: "Initech",
+            client_name: "Cedar Systems",
+            title: "Website rebuild",
+            version: 1,
+            sent_on: "2026-11-12",
+            name: "Pat Example",
+            greeting: None,
+            sign_off: None,
+            note: None,
+            responses_checked: false,
+        },
+    );
+    assert_eq!(
+        email.body,
+        "Hello Pat Example,\n\nInitech has withdrawn Website rebuild, which was sent to you on November 12, 2026, so it will not be signed. There is nothing more for you to do.\n\nIf you had already signed it or replied, that response will not go ahead.\n"
+    );
 }
 
 fn voided(pay_link: PayLinkState, note: Option<&'static str>) -> Composed {
+    voided_with(pay_link, true, Some("Hi ${firstName},"), note)
+}
+
+fn voided_with(
+    pay_link: PayLinkState,
+    payments_checked: bool,
+    greeting: Option<&'static str>,
+    note: Option<&'static str>,
+) -> Composed {
     let invoice = invoice_fixture(None, None, Some("2026-12-02"));
     invoice_voided_email(
         &SavedTemplate::default(),
@@ -543,11 +581,32 @@ fn voided(pay_link: PayLinkState, note: Option<&'static str>) -> Composed {
             recipient_name: Some("Pat Example"),
             sent_on: "2026-11-02",
             pay_link,
-            greeting: Some("Hi ${firstName},"),
+            payments_checked,
+            greeting,
             sign_off: Some("Thanks,\nInitech"),
             note,
         },
     )
+}
+
+#[test]
+fn the_voided_email_opens_plainly_unless_a_greeting_is_given() {
+    assert!(voided_with(PayLinkState::Off, true, None, None)
+        .body
+        .starts_with("Hello Pat Example,\n\nInvoice #1001"));
+    assert!(voided_with(PayLinkState::Off, true, Some(""), None)
+        .body
+        .starts_with("Invoice #1001"));
+}
+
+#[test]
+fn a_voided_email_whose_payments_were_not_checked_never_says_nothing_is_owed() {
+    let body = voided_with(PayLinkState::StillLive, false, None, None).body;
+    assert!(!body.contains("Nothing is owed"), "{body}");
+    assert!(
+        body.contains("has been cancelled. If you have already paid it, please reply to this email so we can put it right.\n\nPlease don't pay through the link in the earlier email."),
+        "{body}"
+    );
 }
 
 #[test]

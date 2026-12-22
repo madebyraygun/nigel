@@ -7,34 +7,58 @@
 
 use rusqlite::Connection;
 
-use super::model::{DocumentVersion, Recipient, RecipientRole};
+use super::guards::{ensure_allowed, Action};
+use super::model::{DocumentStatus, DocumentVersion, Recipient, RecipientRole};
 use super::render::CcClosing;
+use super::status::document_status;
 use super::store::{cc_recipients, get_document, latest_sent_version, recipients};
-use crate::error::Result;
+use super::sync::sync_document;
+use crate::error::{NigelError, Result};
 use crate::invoicing::cancellation::{Addressee, CancellationEmails, NotEmailed};
 use crate::invoicing::client_emails::{
     cc_closing_email, document_withdrawn_email, CcClosingEmail, Composed, DocumentWithdrawnEmail,
 };
 use crate::invoicing::email_templates::{load_or_built_in, EmailKind};
-use crate::invoicing::gateway::{DocumentPublisher, Mailer, OutgoingMail, Unavailable};
-use crate::invoicing::greeting::{document_default, resolve_greeting, GreetingKind};
+use crate::invoicing::gateway::{
+    DocumentPublisher, Mailer, OutgoingMail, ResponseSource, Unavailable,
+};
 use crate::invoicing::r2::document_page_url;
 
 /// The latest sent version and everyone on it, signer first, then the
-/// collaborators, then the people copied.
-struct Audience {
+/// collaborators, then the people copied: who a withdrawal emails. It is read
+/// before the withdrawal and handed to [`notify_withdrawal`], so the people
+/// emailed are the people the operator was shown.
+#[derive(Debug, Clone)]
+pub struct WithdrawalAudience {
     version: DocumentVersion,
     people: Vec<Recipient>,
 }
 
-fn audience(conn: &Connection, id: i64) -> Result<Option<Audience>> {
+impl WithdrawalAudience {
+    /// Everyone it emails, in the order it emails them.
+    pub fn addressees(&self) -> Vec<Addressee> {
+        self.people.iter().map(addressee).collect()
+    }
+}
+
+/// Who withdrawing document `id` would email; `None` for a document that was
+/// never sent.
+pub fn withdrawal_audience(conn: &Connection, id: i64) -> Result<Option<WithdrawalAudience>> {
     let Some(version) = latest_sent_version(conn, id)? else {
         return Ok(None);
     };
     let mut people = recipients(conn, version.id)?;
     people.sort_by_key(|r| (r.role != RecipientRole::Signer, r.position, r.id));
     people.extend(cc_recipients(conn, version.id)?);
-    Ok(Some(Audience { version, people }))
+    Ok(Some(WithdrawalAudience { version, people }))
+}
+
+/// [`withdrawal_audience`] as the people it emails; empty for a document that
+/// was never sent.
+pub fn withdrawal_addressees(conn: &Connection, id: i64) -> Result<Vec<Addressee>> {
+    Ok(withdrawal_audience(conn, id)?
+        .map(|a| a.addressees())
+        .unwrap_or_default())
 }
 
 fn addressee(r: &Recipient) -> Addressee {
@@ -45,60 +69,115 @@ fn addressee(r: &Recipient) -> Addressee {
     }
 }
 
-/// Who withdrawing document `id` would email, in the order they are emailed;
-/// empty for a document that was never sent.
-pub fn withdrawal_audience(conn: &Connection, id: i64) -> Result<Vec<Addressee>> {
-    Ok(audience(conn, id)?
-        .map(|a| a.people.iter().map(addressee).collect())
-        .unwrap_or_default())
+/// Whether the online responses were fetched before a withdrawal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResponseCheck {
+    /// The document is not open for responses, so there is nothing to fetch.
+    NotNeeded,
+    /// Fetched, and nothing new stops the withdrawal.
+    Checked,
+    /// They could not be fetched, for this reason.
+    Unchecked(String),
 }
 
-/// The greeting a withdrawal email to a signer or collaborator opens with:
-/// the one the version was sent with, else the saved document default, unless
-/// `requested` replaces it (an empty string is none). Placeholders are left
-/// unfilled.
-pub fn withdrawal_greeting(
+impl ResponseCheck {
+    /// Whether the emails may leave out what becomes of a response already
+    /// given.
+    pub fn checked(&self) -> bool {
+        !matches!(self, ResponseCheck::Unchecked(_))
+    }
+}
+
+/// Fetch document `id`'s online responses and record any new one, as a
+/// reminder does, so a document already signed online is never withdrawn
+/// with an email saying it will not be signed. A response that moves the
+/// document past withdrawing, such as an acceptance, refuses here. A fetch
+/// that fails is not a refusal on its own: it is answered as `Unchecked`, and
+/// the caller refuses unless the operator chose to go ahead without it.
+pub fn check_before_withdrawal<R: ResponseSource, P: DocumentPublisher>(
     conn: &Connection,
     id: i64,
-    requested: Option<&str>,
-) -> Result<Option<String>> {
-    let sent = latest_sent_version(conn, id)?.and_then(|v| v.email_greeting);
-    let default = match sent {
-        Some(text) => text,
-        None => document_default(conn)?,
+    company: &str,
+    source: Option<&R>,
+    publisher: Option<&P>,
+) -> Result<ResponseCheck> {
+    let status = document_status(conn, id)?;
+    if !matches!(
+        status,
+        DocumentStatus::Sent | DocumentStatus::ChangesRequested
+    ) {
+        return Ok(ResponseCheck::NotNeeded);
+    }
+    let Some(source) = source else {
+        return Ok(ResponseCheck::Unchecked(
+            "the response store is not configured".into(),
+        ));
     };
-    resolve_greeting(requested, &default, GreetingKind::Document)
+    match sync_document(conn, id, company, source, publisher) {
+        Ok(_) => {
+            ensure_allowed(id, document_status(conn, id)?, Action::Withdraw)?;
+            Ok(ResponseCheck::Checked)
+        }
+        Err(NigelError::NotFound(what)) => Err(NigelError::NotFound(what)),
+        Err(e) => Ok(ResponseCheck::Unchecked(e.to_string())),
+    }
+}
+
+/// What a confirmation says when the saved withdrawn email cannot say that
+/// the responses were not checked.
+pub fn response_caution(conn: &Connection) -> Option<String> {
+    crate::invoicing::cancellation::missing_placeholder_caution(
+        &crate::invoicing::cancellation::templates_without(
+            conn,
+            &[EmailKind::DocumentWithdrawn],
+            "responseStatus",
+        ),
+        "responseStatus",
+        "it cannot tell the signer that a response already given will not go ahead",
+    )
+}
+
+/// The refusal for a withdrawal whose responses could not be checked. `how`
+/// names the way to go ahead anyway, in the caller's own terms.
+pub fn responses_unchecked(id: i64, why: &str, how: &str) -> NigelError {
+    NigelError::Conflict {
+        code: "document_responses_unchecked",
+        message: format!(
+            "Document #{id} was not withdrawn: its online responses could not be checked ({why}), and someone may already have signed. Run `nigel document sync` and try again, or {how}."
+        ),
+    }
 }
 
 /// What a withdrawal's emails say beyond the template.
 pub struct WithdrawalWords<'a> {
     pub company: &'a str,
-    /// From [`withdrawal_greeting`].
+    /// From [`crate::invoicing::cancellation::Opening::as_greeting`].
     pub greeting: Option<&'a str>,
     pub note: Option<&'a str>,
+    /// From [`ResponseCheck::checked`].
+    pub responses_checked: bool,
 }
 
-/// Email everyone on the latest sent version of the withdrawn document `id`.
+/// Email everyone in `audience`, read before document `id` was withdrawn.
 pub fn notify_withdrawal<P: DocumentPublisher, M: Mailer>(
     conn: &Connection,
     id: i64,
+    audience: Option<&WithdrawalAudience>,
     words: &WithdrawalWords<'_>,
     publisher: Option<&P>,
     mailer: std::result::Result<&M, &Unavailable>,
 ) -> CancellationEmails {
-    let loaded = (|| -> Result<_> {
-        let document = get_document(conn, id)?;
-        Ok(audience(conn, id)?.map(|a| (document, a)))
-    })();
-    let (document, Audience { version, people }) = match loaded {
-        Ok(Some(loaded)) if !loaded.1.people.is_empty() => loaded,
-        Ok(_) => return CancellationEmails::default(),
+    let Some(WithdrawalAudience { version, people }) = audience.filter(|a| !a.people.is_empty())
+    else {
+        return CancellationEmails::default();
+    };
+    let document = match get_document(conn, id) {
+        Ok(document) => document,
         Err(e) => {
-            let mut report = CancellationEmails::default();
-            report.notes.push(format!(
-                "Warning: nobody was emailed about the withdrawal, because document #{id} could not be loaded ({e})."
-            ));
-            return report;
+            return CancellationEmails::none_sent(
+                people.iter().map(addressee).collect(),
+                &format!("document #{id} could not be loaded: {e}"),
+            )
         }
     };
     let mailer = match mailer {
@@ -123,7 +202,7 @@ pub fn notify_withdrawal<P: DocumentPublisher, M: Mailer>(
     let (copied, copied_error) = load_or_built_in(conn, EmailKind::CcWithdrawn);
 
     let mut report = CancellationEmails::default();
-    for r in &people {
+    for r in people {
         let Composed {
             subject,
             body,
@@ -158,6 +237,7 @@ pub fn notify_withdrawal<P: DocumentPublisher, M: Mailer>(
                     greeting: words.greeting,
                     sign_off: sign_off.as_deref(),
                     note: words.note,
+                    responses_checked: words.responses_checked,
                 },
             )
         };
@@ -176,10 +256,7 @@ pub fn notify_withdrawal<P: DocumentPublisher, M: Mailer>(
                     report.notes.push(note);
                 }
             }
-            Err(e) => report.not_emailed.push(NotEmailed {
-                addressee: who,
-                reason: e.to_string(),
-            }),
+            Err(e) => report.not_emailed.push(NotEmailed::failed(who, &e)),
         }
     }
     if !report.emailed.is_empty() {
