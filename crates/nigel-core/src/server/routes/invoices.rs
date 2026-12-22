@@ -653,12 +653,26 @@ async fn void(
     let gateway = crate::invoicing::wiring::optional_gateway(&config);
     let publisher = crate::invoicing::wiring::optional_publisher(&config);
 
+    let data_dir = state.data_dir();
     let result = with_conn_api(&state, move |conn| {
         let mailer = crate::invoicing::wiring::mailer_setup(
             &config,
             &crate::invoicing::wiring::company_name(conn),
         );
-        void_with(
+        // A payment the check finds is followed as `pay` and `sync` follow
+        // one: the client's page is corrected and the operator is told.
+        let after_payment = |paid: &Invoice| {
+            let mut warnings = crate::invoicing::wiring::republish_with(
+                conn,
+                paid,
+                &config,
+                &data_dir,
+                publisher.as_ref(),
+            );
+            warnings.extend(super::deliver_notices(conn));
+            warnings
+        };
+        void_following(
             conn,
             number,
             &today,
@@ -666,6 +680,7 @@ async fn void(
             publisher.as_ref(),
             &request,
             mailer.as_ref().map(|(mail, _)| mail),
+            after_payment,
         )
     })
     .await?;
@@ -675,7 +690,7 @@ async fn void(
 /// The void with its collaborators passed in — `send_with`'s seam, for the same
 /// reason: everything below this line takes traits, so the teardown is tested
 /// with fakes and no test in this file can reach the network.
-#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn void_with<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
     conn: &Connection,
     number: i64,
@@ -684,6 +699,30 @@ fn void_with<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
     publisher: Option<&P>,
     request: &CancelRequest,
     mailer: std::result::Result<&M, &Unavailable>,
+) -> ApiResult<VoidResult> {
+    void_following(
+        conn,
+        number,
+        today,
+        gateway,
+        publisher,
+        request,
+        mailer,
+        |_| Vec::new(),
+    )
+}
+
+/// [`void_with`] with what follows a payment the Stripe check finds.
+#[allow(clippy::too_many_arguments)]
+fn void_following<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
+    conn: &Connection,
+    number: i64,
+    today: &str,
+    gateway: Option<&G>,
+    publisher: Option<&P>,
+    request: &CancelRequest,
+    mailer: std::result::Result<&M, &Unavailable>,
+    after_payment: impl FnOnce(&Invoice) -> Vec<String>,
 ) -> ApiResult<VoidResult> {
     let invoice = find_invoice(conn, number)?;
     // The email's words and its audience are checked before anything is
@@ -703,7 +742,10 @@ fn void_with<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
             )?;
         }
     }
-    let payments = check_payments(conn, &invoice, today, gateway)?;
+    let payments = check_payments(conn, &invoice, today, gateway, after_payment).map_err(|e| {
+        let paid = inv::paid_amount(conn, invoice.id).unwrap_or_default();
+        enrich_conflict(e, &invoice, paid)
+    })?;
     let paid = inv::paid_amount(conn, invoice.id)?;
     let outcome = void_invoice_with_teardown(conn, invoice.id, today, gateway, publisher)
         .map_err(|e| enrich_conflict(e, &invoice, paid))?;
@@ -2706,6 +2748,123 @@ mod tests {
         assert!(sent[0].2.starts_with("Hello "), "{}", sent[0].2);
     }
 
+    #[test]
+    fn an_api_void_stripe_could_not_check_never_says_nothing_is_owed() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let conn = open_db(&db_path);
+        let mail = RecordingMail::default();
+        let result = void_with(
+            &conn,
+            1251,
+            AS_OF,
+            None::<&FakeGw>,
+            Some(&FakePub::default()),
+            &CancelRequest {
+                email: Some(true),
+                ..CancelRequest::default()
+            },
+            Ok(&mail),
+        )
+        .expect("voids");
+        let text = &mail.sent.borrow()[0].2;
+        assert!(!text.contains("Nothing is owed"), "{text}");
+        assert!(
+            text.contains(crate::invoicing::client_emails::PAYMENTS_UNCHECKED_LINE),
+            "{text}"
+        );
+        assert!(
+            result
+                .teardown_warnings
+                .iter()
+                .any(|w| w.starts_with("Stripe could not be checked")),
+            "{:?}",
+            result.teardown_warnings
+        );
+    }
+
+    #[test]
+    fn a_payment_the_api_void_finds_is_followed_and_the_void_refused() {
+        struct PaidGw;
+        impl PaymentGateway for PaidGw {
+            fn create_payment_link(&self, _i: &Invoice, _c: &Client) -> NigelResult<PaymentLink> {
+                unreachable!()
+            }
+            fn paid_sessions(&self, _id: &str) -> NigelResult<Vec<PaidSession>> {
+                Ok(vec![PaidSession {
+                    session_id: "cs_paid".into(),
+                    amount: 1850.0,
+                    paid_at: None,
+                }])
+            }
+            fn deactivate_payment_link(&self, _id: &str) -> NigelResult<()> {
+                unreachable!("a paid invoice is not voided")
+            }
+        }
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let conn = open_db(&db_path);
+        let mail = RecordingMail::default();
+        let followed = std::cell::Cell::new(0);
+        let Err(err) = super::void_following(
+            &conn,
+            1251,
+            AS_OF,
+            Some(&PaidGw),
+            Some(&FakePub::default()),
+            &CancelRequest {
+                email: Some(true),
+                ..CancelRequest::default()
+            },
+            Ok(&mail),
+            |paid| {
+                followed.set(followed.get() + 1);
+                assert_eq!(paid.status, "paid");
+                Vec::new()
+            },
+        ) else {
+            panic!("a paid invoice is not voided")
+        };
+        let err = format!("{err:?}");
+        assert!(err.contains("has_payments"), "{err}");
+        assert_eq!(
+            followed.get(),
+            1,
+            "the page and the notice follow the payment"
+        );
+        assert!(mail.sent.borrow().is_empty());
+        assert_eq!(find_invoice(&conn, 1251).unwrap().status, "paid");
+    }
+
+    #[test]
+    fn a_void_shown_nobody_refuses_once_there_is_somebody() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let conn = open_db(&db_path);
+        let invoice = find_invoice(&conn, 1251).unwrap();
+        crate::invoicing::sent_to::record_sent_to(
+            &conn,
+            invoice.id,
+            invoice.published_at.as_deref().unwrap(),
+            &[crate::invoicing::sent_to::SentTo {
+                role: crate::invoicing::sent_to::SentRole::To,
+                name: None,
+                email: "surprise@acme.test".into(),
+            }],
+        )
+        .unwrap();
+        let mail = RecordingMail::default();
+        let request = CancelRequest::from_body(br#"{"expected":[]}"#).unwrap();
+        let Err(err) = void_1251(&conn, &request, &mail) else {
+            panic!("refused")
+        };
+        let err = format!("{err:?}");
+        assert!(err.contains("cancel_recipients_changed"), "{err}");
+        assert!(err.contains("surprise@acme.test"), "{err}");
+        assert!(mail.sent.borrow().is_empty());
+        assert_eq!(find_invoice(&conn, 1251).unwrap().voided_at, None);
+    }
+
     fn void_1251(
         conn: &rusqlite::Connection,
         request: &CancelRequest,
@@ -2850,6 +3009,13 @@ mod tests {
         );
 
         assert_eq!(sent["opening"], "Hello <their name>,", "{sent}");
+        assert!(
+            sent["cautions"][0]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("Stripe could not be checked for a payment"),
+            "no stripe_secret_key is configured, so the dialog warns: {sent}"
+        );
 
         let (status, draft) = get_json(&app, "/api/invoices/1252/void-recipients", &token).await;
         assert_eq!(status, StatusCode::OK, "{draft}");

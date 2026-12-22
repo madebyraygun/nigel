@@ -4,7 +4,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::error::{NigelError, Result};
-use crate::invoicing::gateway::PaymentGateway;
+use crate::invoicing::gateway::{PaidSession, PaymentGateway};
 use crate::invoicing::invoices::{get_invoice, record_payment};
 
 /// What an invoice the run never reached is reported as.
@@ -48,8 +48,19 @@ pub fn sync_invoice<G: PaymentGateway>(
         Some(id) => id,
         None => return Ok(0),
     };
+    record_sessions(conn, invoice_id, &gateway.paid_sessions(link_id)?, today)
+}
+
+/// Record each paid session against `invoice_id` once, answering how many
+/// were new.
+pub fn record_sessions(
+    conn: &Connection,
+    invoice_id: i64,
+    sessions: &[PaidSession],
+    today: &str,
+) -> Result<u32> {
     let mut recorded = 0;
-    for session in gateway.paid_sessions(link_id)? {
+    for session in sessions {
         // The day the client paid, read off the gateway's own timestamp. A
         // session with no timestamp falls back to the run's day — the only
         // other day this code can honestly name.

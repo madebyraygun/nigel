@@ -81,8 +81,8 @@ use super::imports::multipart_error;
 use super::invoices::{misconfigured, not_configured};
 use super::{not_found_because, with_conn, with_conn_api, CancelRequest};
 use crate::documents::withdraw_notice::{
-    check_before_withdrawal, notify_withdrawal, response_caution, responses_unchecked,
-    withdrawal_addressees, withdrawal_audience, ResponseCheck, WithdrawalWords,
+    check_before_withdrawal, notify_withdrawal, response_caution, withdrawal_addressees,
+    withdrawal_audience, WithdrawalWords,
 };
 use crate::invoicing::cancellation::{
     clean_cancel_note, ensure_shown, note_caution, Addressee, CancellationEmails, Opening,
@@ -1234,17 +1234,11 @@ fn withdraw_with<P: DocumentPublisher, R: ResponseSource, M: Mailer>(
             ensure_shown(expected, &now)?;
         }
     }
-    let check = check_before_withdrawal(conn, id, company, source, publisher)?;
-    if let ResponseCheck::Unchecked(why) = &check {
-        if !request.skip_response_check {
-            return Err(responses_unchecked(
-                id,
-                why,
-                "send \"skipResponseCheck\": true to withdraw it anyway",
-            )
-            .into());
-        }
-    }
+    let check = check_before_withdrawal(conn, id, company, source, publisher)?.or_refuse(
+        id,
+        request.skip_response_check,
+        "send \"skipResponseCheck\": true to withdraw it anyway",
+    )?;
     let warnings = withdraw_with_teardown(conn, id, today, company, publisher, source)
         .map_err(|e| not_found_because(e, "document_not_found"))?;
     let had_people = audience
@@ -3269,6 +3263,51 @@ mod tests {
         });
         assert!(result.expect("withdraws").emails.unwrap().skipped);
         assert!(mailer.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_api_withdrawal_past_unchecked_responses_says_so_in_the_email() {
+        let (dir, conn, id, publisher) = sent_with_message();
+        let down = crate::documents::testing::FakeResponseSource {
+            fail_fetch: true,
+            ..crate::documents::testing::FakeResponseSource::default()
+        };
+        let mailer = crate::documents::testing::FakeMailer::default();
+        let Err(refused) = super::withdraw_with(
+            &conn,
+            dir.path(),
+            id,
+            "2026-10-12",
+            "Initech",
+            &CancelRequest::default(),
+            Some(&publisher),
+            Some(&down),
+            Ok(&mailer),
+        ) else {
+            panic!("refused without skipResponseCheck")
+        };
+        assert!(
+            format!("{refused:?}").contains("document_responses_unchecked"),
+            "{refused:?}"
+        );
+        super::withdraw_with(
+            &conn,
+            dir.path(),
+            id,
+            "2026-10-12",
+            "Initech",
+            &CancelRequest {
+                skip_response_check: true,
+                ..CancelRequest::default()
+            },
+            Some(&publisher),
+            Some(&down),
+            Ok(&mailer),
+        )
+        .expect("withdraws");
+        assert!(mailer.sent.borrow()[0]
+            .text
+            .contains(crate::invoicing::client_emails::RESPONSES_UNCHECKED_LINE));
     }
 
     #[test]

@@ -8,7 +8,7 @@
 use rusqlite::Connection;
 
 use super::guards::{ensure_allowed, Action};
-use super::model::{DocumentStatus, DocumentVersion, Recipient, RecipientRole};
+use super::model::{DocumentVersion, Recipient, RecipientRole};
 use super::render::CcClosing;
 use super::status::document_status;
 use super::store::{cc_recipients, get_document, latest_sent_version, recipients};
@@ -78,22 +78,59 @@ pub enum ResponseCheck {
     Checked,
     /// They could not be fetched, for this reason.
     Unchecked(String),
+    /// Fetched, but these could not be recorded, so what they said is not in
+    /// the books.
+    Unrecorded(Vec<String>),
 }
 
 impl ResponseCheck {
     /// Whether the emails may leave out what becomes of a response already
     /// given.
     pub fn checked(&self) -> bool {
-        !matches!(self, ResponseCheck::Unchecked(_))
+        matches!(self, ResponseCheck::NotNeeded | ResponseCheck::Checked)
+    }
+
+    /// What a confirmation says before a withdrawal going ahead without a
+    /// complete check; `None` when there was one.
+    pub fn caution(&self) -> Option<String> {
+        match self {
+            ResponseCheck::Unchecked(why) => Some(format!(
+                "The online responses could not be checked ({why}); someone may already have signed. The emails will say that a response already given will not go ahead."
+            )),
+            ResponseCheck::Unrecorded(lines) => Some(format!(
+                "A response arrived that Nigel could not record: {} The emails will say that a response already given will not go ahead.",
+                lines.join(" ")
+            )),
+            _ => None,
+        }
+    }
+
+    /// Refuse a check that was not complete unless `skip` says to go ahead
+    /// anyway; `how` names that way in the caller's terms.
+    pub fn or_refuse(self, id: i64, skip: bool, how: &str) -> Result<Self> {
+        match (&self, skip) {
+            (ResponseCheck::Unchecked(why), false) => Err(responses_unchecked(id, why, how)),
+            (ResponseCheck::Unrecorded(lines), false) => Err(NigelError::Conflict {
+                code: "document_responses_unchecked",
+                message: format!(
+                    "Document #{id} was not withdrawn: a response arrived that Nigel could not record. {} Check it with `nigel document show {id}`, or {how}.",
+                    lines.join(" ")
+                ),
+            }),
+            _ => Ok(self),
+        }
     }
 }
 
 /// Fetch document `id`'s online responses and record any new one, as a
 /// reminder does, so a document already signed online is never withdrawn
-/// with an email saying it will not be signed. A response that moves the
-/// document past withdrawing, such as an acceptance, refuses here. A fetch
-/// that fails is not a refusal on its own: it is answered as `Unchecked`, and
-/// the caller refuses unless the operator chose to go ahead without it.
+/// with an email saying it will not be signed. Any document with a sent
+/// version is checked, including one back at draft after a revision. A
+/// response that moves the document past withdrawing, such as an acceptance,
+/// refuses here. A fetch that fails, or a response that cannot be recorded,
+/// is not a refusal on its own: it is answered as `Unchecked` or
+/// `Unrecorded`, and [`ResponseCheck::or_refuse`] refuses unless the operator
+/// chose to go ahead without it.
 pub fn check_before_withdrawal<R: ResponseSource, P: DocumentPublisher>(
     conn: &Connection,
     id: i64,
@@ -102,10 +139,8 @@ pub fn check_before_withdrawal<R: ResponseSource, P: DocumentPublisher>(
     publisher: Option<&P>,
 ) -> Result<ResponseCheck> {
     let status = document_status(conn, id)?;
-    if !matches!(
-        status,
-        DocumentStatus::Sent | DocumentStatus::ChangesRequested
-    ) {
+    ensure_allowed(id, status, Action::Withdraw)?;
+    if latest_sent_version(conn, id)?.is_none() {
         return Ok(ResponseCheck::NotNeeded);
     }
     let Some(source) = source else {
@@ -114,9 +149,12 @@ pub fn check_before_withdrawal<R: ResponseSource, P: DocumentPublisher>(
         ));
     };
     match sync_document(conn, id, company, source, publisher) {
-        Ok(_) => {
+        Ok(line) => {
             ensure_allowed(id, document_status(conn, id)?, Action::Withdraw)?;
-            Ok(ResponseCheck::Checked)
+            Ok(match line.refused.is_empty() {
+                true => ResponseCheck::Checked,
+                false => ResponseCheck::Unrecorded(line.refused),
+            })
         }
         Err(NigelError::NotFound(what)) => Err(NigelError::NotFound(what)),
         Err(e) => Ok(ResponseCheck::Unchecked(e.to_string())),

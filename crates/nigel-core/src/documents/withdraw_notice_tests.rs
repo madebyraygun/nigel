@@ -490,6 +490,114 @@ fn responses_that_cannot_be_fetched_are_unchecked_and_the_email_says_so() {
     );
 }
 
+/// A response to version 1, as the Worker writes it.
+fn response(
+    version: &crate::documents::model::DocumentVersion,
+    recipient_token: &str,
+    action: ResponseAction,
+    at: &str,
+) -> DocumentResponse {
+    let accept = matches!(action, ResponseAction::Accept);
+    DocumentResponse {
+        action,
+        version: version.number,
+        checksum: version.checksum.clone(),
+        recipient_token: recipient_token.into(),
+        typed_name: accept.then(|| "Pat Example".into()),
+        title: None,
+        consent: accept.then_some(true),
+        note: (!accept).then(|| "Move the start date".into()),
+        received_at: at.into(),
+        ip: None,
+        user_agent: None,
+    }
+}
+
+#[test]
+fn a_response_that_cannot_be_recorded_refuses_unless_told_to_go_ahead() {
+    let (dir, conn) = test_conn();
+    let (id, publisher, source) = sent_document_with_fakes(&conn, dir.path());
+    let document = get_document(&conn, id).unwrap();
+    let version = latest_sent_version(&conn, id).unwrap().unwrap();
+    let people = recipients(&conn, version.id).unwrap();
+    source.put_response(
+        &document.token,
+        1,
+        &people[1].token,
+        response(
+            &version,
+            &people[1].token,
+            ResponseAction::RequestChanges,
+            "2026-10-06T10:00:00Z",
+        ),
+    );
+    source.put_response(
+        &document.token,
+        1,
+        &people[0].token,
+        response(
+            &version,
+            &people[0].token,
+            ResponseAction::Accept,
+            "2026-10-06T10:05:00Z",
+        ),
+    );
+    let check =
+        check_before_withdrawal(&conn, id, "Initech", Some(&source), Some(&publisher)).unwrap();
+    let ResponseCheck::Unrecorded(lines) = &check else {
+        panic!("expected the acceptance to be named as not recorded: {check:?}");
+    };
+    assert!(lines.iter().any(|l| l.contains("Pat Example")), "{lines:?}");
+    assert!(!check.checked());
+    assert!(check.caution().unwrap().contains("could not record"));
+
+    let refused = check
+        .clone()
+        .or_refuse(
+            id,
+            false,
+            "pass --skip-response-check to withdraw it anyway",
+        )
+        .unwrap_err();
+    assert!(refused.to_string().contains("Pat Example"), "{refused}");
+    assert!(
+        refused.to_string().contains("--skip-response-check"),
+        "{refused}"
+    );
+    assert_eq!(check.clone().or_refuse(id, true, "").unwrap(), check);
+}
+
+#[test]
+fn a_signature_on_a_version_since_revised_is_still_checked() {
+    let (dir, conn) = test_conn();
+    let (id, publisher, source) = sent_document_with_fakes(&conn, dir.path());
+    let document = get_document(&conn, id).unwrap();
+    let version = latest_sent_version(&conn, id).unwrap().unwrap();
+    let signer = recipients(&conn, version.id).unwrap().remove(0);
+    source.put_response(
+        &document.token,
+        1,
+        &signer.token,
+        response(
+            &version,
+            &signer.token,
+            ResponseAction::Accept,
+            "2026-10-06T10:05:00Z",
+        ),
+    );
+    add_version(&conn, dir.path(), id, &fixture_pdf("v2"), "2026-10-08").unwrap();
+    assert_eq!(
+        crate::documents::status::document_status(&conn, id).unwrap(),
+        DocumentStatus::Draft
+    );
+    let outcome = check_before_withdrawal(&conn, id, "Initech", Some(&source), Some(&publisher))
+        .and_then(|check| check.or_refuse(id, false, "pass --skip-response-check"));
+    assert!(
+        outcome.is_err(),
+        "the signature on version 1 stops the withdrawal: {outcome:?}"
+    );
+}
+
 #[test]
 fn a_draft_needs_no_response_check() {
     let (dir, conn) = test_conn();

@@ -43,12 +43,12 @@ use crate::invoicing::email_templates::{load_or_built_in, EmailKind};
 use crate::invoicing::gateway::{
     AssetPublisher, Mailer, OutgoingMail, PaymentGateway, Unavailable,
 };
-use crate::invoicing::invoices::{get_invoice, paid_amount, void_invoice};
+use crate::invoicing::invoices::{ensure_voidable, get_invoice, paid_amount, void_invoice};
 use crate::invoicing::reminders::sent_from_nigel;
 use crate::invoicing::render_html::voided_page_html;
 use crate::invoicing::send::require_recipients;
 use crate::invoicing::sent_to::{last_sent_to, SentRole, SentTo};
-use crate::invoicing::sync::sync_invoice;
+use crate::invoicing::sync::record_sessions;
 use crate::models::Invoice;
 
 /// What voiding a published invoice will do, said before it is done — the
@@ -354,34 +354,68 @@ pub fn owed_caution(conn: &Connection) -> Option<String> {
 }
 
 /// Ask Stripe for payments against `invoice` and record any that `sync` has
-/// not, so a paid invoice is never voided. A payment found refuses the void,
-/// with the payment now recorded. Stripe that cannot be asked is not a
-/// refusal: the void may be urgent, so the answer says so instead.
+/// not, so a paid invoice is never voided. Run as close to the void as the
+/// caller can: a payment found refuses it, recorded, with `after_payment`
+/// run on the invoice as it now stands so the page and the operator's notice
+/// follow the payment as they do after a sync. A payment still processing
+/// refuses too, since it would settle against a void invoice. Stripe that
+/// cannot be asked is not a refusal: the void may be urgent, so the answer
+/// says so instead. A payment Stripe has that cannot be recorded is.
 pub fn check_payments<G: PaymentGateway>(
     conn: &Connection,
     invoice: &Invoice,
     today: &str,
     gateway: Option<&G>,
+    after_payment: impl FnOnce(&Invoice) -> Vec<String>,
 ) -> Result<PaymentCheck> {
-    if invoice.stripe_payment_link_id.is_none() || invoice.voided_at.is_some() {
+    let invoice = get_invoice(conn, invoice.id)?;
+    ensure_voidable(conn, &invoice)?;
+    let Some(link_id) = invoice.stripe_payment_link_id.as_deref() else {
         return Ok(PaymentCheck::NotNeeded);
-    }
+    };
     let Some(gateway) = gateway else {
         return Ok(PaymentCheck::Unchecked(
             "stripe_secret_key is not configured".into(),
         ));
     };
-    match sync_invoice(conn, invoice.id, today, gateway) {
-        Ok(_) if paid_amount(conn, invoice.id)? > 0.0 => Err(NigelError::Conflict {
+    let sessions = match gateway.checkout_sessions(link_id) {
+        Ok(sessions) => sessions,
+        Err(e) => return Ok(PaymentCheck::Unchecked(e.to_string())),
+    };
+    let recorded = record_sessions(conn, invoice.id, &sessions.paid, today).map_err(|e| {
+        NigelError::Other(format!(
+            "Invoice #{} was not voided: Stripe has a payment against it that could not be recorded ({e}). Try again.",
+            invoice.number
+        ))
+    })?;
+    if recorded > 0 {
+        let now = get_invoice(conn, invoice.id)?;
+        let mut message = format!(
+            "Invoice #{} was not voided: Stripe has a payment of {:.2} against it that had not been synced, which is now recorded. An invoice with payments cannot be voided.",
+            invoice.number,
+            paid_amount(conn, invoice.id)?
+        );
+        for line in after_payment(&now) {
+            message.push('\n');
+            message.push_str(&line);
+        }
+        return Err(NigelError::Conflict {
             code: "has_payments",
+            message,
+        });
+    }
+    ensure_voidable(conn, &invoice)?;
+    if !sessions.processing.is_empty() {
+        let amount: f64 = sessions.processing.iter().map(|s| s.amount).sum();
+        return Err(NigelError::Conflict {
+            code: "payment_processing",
             message: format!(
-                "Invoice #{} was not voided: Stripe has a payment against it, which is now recorded. An invoice with payments cannot be voided.",
+                "Invoice #{} was not voided: a payment of {amount:.2} through Stripe is still processing, as a bank transfer can for several days. Run `nigel invoice sync` once it settles; if it fails instead, void the invoice then.",
                 invoice.number
             ),
-        }),
-        Ok(_) => Ok(PaymentCheck::Clear),
-        Err(e) => Ok(PaymentCheck::Unchecked(e.to_string())),
+        });
     }
+    Ok(PaymentCheck::Clear)
 }
 
 /// What the voided email may say about the payment link, from what the
@@ -501,7 +535,7 @@ mod tests {
     use crate::db::{get_connection, init_db};
     use crate::error::NigelError;
     use crate::invoicing::clients::add_client;
-    use crate::invoicing::gateway::{PaidSession, PaymentLink};
+    use crate::invoicing::gateway::{CheckoutSessions, PaidSession, PaymentLink};
     use crate::invoicing::invoices::{
         create_invoice, mark_published, record_payment, set_payment_link, NewLineItem,
     };
@@ -1065,7 +1099,8 @@ mod tests {
     ) -> CancellationEmails {
         let before = get_invoice(conn, id).unwrap();
         let audience = void_audience(conn, &before).unwrap();
-        let payments = check_payments(conn, &before, "2026-08-06", gateway).unwrap();
+        let payments =
+            check_payments(conn, &before, "2026-08-06", gateway, |_| Vec::new()).unwrap();
         let outcome =
             void_invoice_with_teardown(conn, id, "2026-08-06", gateway, Some(&FakePub::default()))
                 .unwrap();
@@ -1178,11 +1213,16 @@ mod tests {
         let (_d, conn) = test_conn();
         let id = seed_sent(&conn);
         sent_to_pat_and_ops(&conn, id);
+        let followed = std::cell::RefCell::new(Vec::new());
         let err = check_payments(
             &conn,
             &get_invoice(&conn, id).unwrap(),
             "2026-08-06",
             Some(&PaidGw),
+            |paid| {
+                followed.borrow_mut().push(paid.status.clone());
+                vec!["Warning: the page could not be republished.".into()]
+            },
         )
         .unwrap_err();
         assert!(
@@ -1195,8 +1235,109 @@ mod tests {
             ),
             "{err:?}"
         );
+        let said = err.to_string();
+        assert!(said.contains("Stripe has a payment of 100.00"), "{said}");
+        assert!(
+            said.ends_with("\nWarning: the page could not be republished."),
+            "{said}"
+        );
         assert_eq!(paid_amount(&conn, id).unwrap(), 100.0);
+        assert_eq!(
+            *followed.borrow(),
+            ["paid"],
+            "the page and the notice follow the payment, on the invoice as it now stands"
+        );
         assert_ne!(get_invoice(&conn, id).unwrap().status, "void");
+    }
+
+    struct ProcessingGw;
+    impl PaymentGateway for ProcessingGw {
+        fn create_payment_link(&self, _i: &Invoice, _c: &Client) -> Result<PaymentLink> {
+            unreachable!()
+        }
+        fn paid_sessions(&self, _id: &str) -> Result<Vec<PaidSession>> {
+            unreachable!("a void asks for every checkout session at once")
+        }
+        fn checkout_sessions(&self, _id: &str) -> Result<CheckoutSessions> {
+            crate::invoicing::stripe::parse_checkout_sessions(
+                r#"{"data":[{"id":"cs_1","status":"complete","payment_status":"unpaid","amount_total":10000}]}"#,
+            )
+        }
+        fn deactivate_payment_link(&self, _id: &str) -> Result<()> {
+            unreachable!("a processing payment is not voided")
+        }
+    }
+
+    #[test]
+    fn a_bank_transfer_still_processing_refuses_the_void_and_records_nothing() {
+        let (_d, conn) = test_conn();
+        let id = seed_sent(&conn);
+        let err = check_payments(
+            &conn,
+            &get_invoice(&conn, id).unwrap(),
+            "2026-08-06",
+            Some(&ProcessingGw),
+            |_| unreachable!("nothing was recorded"),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                NigelError::Conflict {
+                    code: "payment_processing",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("still processing"), "{err}");
+        assert_eq!(paid_amount(&conn, id).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn a_payment_entered_by_hand_is_not_called_stripe_s() {
+        let (_d, conn) = test_conn();
+        let id = seed_sent(&conn);
+        crate::invoicing::invoices::record_payment(
+            &conn,
+            id,
+            40.0,
+            "2026-08-05",
+            "other",
+            None,
+            "2026-08-05",
+        )
+        .unwrap();
+        let err = check_payments(
+            &conn,
+            &get_invoice(&conn, id).unwrap(),
+            "2026-08-06",
+            Some(&FakeGw::default()),
+            |_| unreachable!(),
+        )
+        .unwrap_err();
+        assert!(!err.to_string().contains("Stripe"), "{err}");
+        assert!(err.to_string().contains("recorded payments"), "{err}");
+    }
+
+    #[test]
+    fn a_payment_that_cannot_be_recorded_refuses_rather_than_reading_as_unchecked() {
+        let (dir, conn) = test_conn();
+        let id = seed_sent(&conn);
+        conn.busy_timeout(std::time::Duration::from_millis(20))
+            .unwrap();
+        let other = get_connection(&dir.path().join("t.db")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let result = check_payments(
+            &conn,
+            &get_invoice(&conn, id).unwrap(),
+            "2026-08-06",
+            Some(&PaidGw),
+            |_| unreachable!(),
+        );
+        other.execute_batch("ROLLBACK").unwrap();
+        let err = result.unwrap_err();
+        assert!(err.to_string().contains("could not be recorded"), "{err}");
     }
 
     #[test]
@@ -1206,10 +1347,11 @@ mod tests {
         sent_to_pat_and_ops(&conn, id);
         let invoice = get_invoice(&conn, id).unwrap();
         assert_eq!(
-            check_payments::<FakeGw>(&conn, &invoice, "2026-08-06", None).unwrap(),
+            check_payments::<FakeGw>(&conn, &invoice, "2026-08-06", None, |_| Vec::new()).unwrap(),
             PaymentCheck::Unchecked("stripe_secret_key is not configured".into())
         );
-        let down = check_payments(&conn, &invoice, "2026-08-06", Some(&DownGw)).unwrap();
+        let down =
+            check_payments(&conn, &invoice, "2026-08-06", Some(&DownGw), |_| Vec::new()).unwrap();
         assert!(down
             .caution()
             .unwrap()

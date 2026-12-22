@@ -1,7 +1,7 @@
 use serde::Deserialize;
 
 use crate::error::{NigelError, Result};
-use crate::invoicing::gateway::{PaidSession, PaymentGateway, PaymentLink};
+use crate::invoicing::gateway::{CheckoutSessions, PaidSession, PaymentGateway, PaymentLink};
 use crate::models::{Client, Invoice};
 
 fn to_cents(amount: f64) -> i64 {
@@ -57,18 +57,28 @@ struct Session {
 }
 
 pub fn parse_paid_sessions(json: &str) -> Result<Vec<PaidSession>> {
+    Ok(parse_checkout_sessions(json)?.paid)
+}
+
+/// A complete session is `paid` once the money has settled, and `unpaid`
+/// while a delayed method, such as a bank debit, is still processing.
+pub fn parse_checkout_sessions(json: &str) -> Result<CheckoutSessions> {
     let list: SessionList =
         serde_json::from_str(json).map_err(|e| NigelError::Other(format!("stripe parse: {e}")))?;
-    Ok(list
-        .data
-        .into_iter()
-        .filter(|s| s.status == "complete" && s.payment_status == "paid")
-        .map(|s| PaidSession {
+    let mut sessions = CheckoutSessions::default();
+    for s in list.data.into_iter().filter(|s| s.status == "complete") {
+        let bucket = match s.payment_status.as_str() {
+            "paid" => &mut sessions.paid,
+            "unpaid" => &mut sessions.processing,
+            _ => continue,
+        };
+        bucket.push(PaidSession {
             session_id: s.id,
             amount: s.amount_total as f64 / 100.0,
             paid_at: s.created,
-        })
-        .collect())
+        });
+    }
+    Ok(sessions)
 }
 
 fn ensure_success(status: reqwest::StatusCode, body: &str) -> Result<()> {
@@ -138,6 +148,16 @@ impl PaymentGateway for StripeClient {
     }
 
     fn paid_sessions(&self, payment_link_id: &str) -> Result<Vec<PaidSession>> {
+        parse_paid_sessions(&self.sessions_json(payment_link_id)?)
+    }
+
+    fn checkout_sessions(&self, payment_link_id: &str) -> Result<CheckoutSessions> {
+        parse_checkout_sessions(&self.sessions_json(payment_link_id)?)
+    }
+}
+
+impl StripeClient {
+    fn sessions_json(&self, payment_link_id: &str) -> Result<String> {
         let url = format!(
             "https://api.stripe.com/v1/checkout/sessions?payment_link={payment_link_id}&limit=100"
         );
@@ -149,7 +169,7 @@ impl PaymentGateway for StripeClient {
         let status = resp.status();
         let body = resp.text().map_err(|e| NigelError::Other(e.to_string()))?;
         ensure_success(status, &body)?;
-        parse_paid_sessions(&body)
+        Ok(body)
     }
 }
 
@@ -270,6 +290,20 @@ mod tests {
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].session_id, "cs_1");
         assert_eq!(sessions[0].amount, 250.0);
+    }
+
+    #[test]
+    fn a_complete_unpaid_session_is_a_payment_still_processing() {
+        let json = r#"{"object":"list","data":[
+            {"id":"cs_1","status":"complete","payment_status":"unpaid","amount_total":25000},
+            {"id":"cs_2","status":"open","payment_status":"unpaid","amount_total":25000},
+            {"id":"cs_3","status":"complete","payment_status":"paid","amount_total":5000}
+        ]}"#;
+        let sessions = parse_checkout_sessions(json).unwrap();
+        assert_eq!(sessions.processing.len(), 1);
+        assert_eq!(sessions.processing[0].session_id, "cs_1");
+        assert_eq!(sessions.paid.len(), 1);
+        assert_eq!(parse_paid_sessions(json).unwrap().len(), 1);
     }
 
     #[test]
