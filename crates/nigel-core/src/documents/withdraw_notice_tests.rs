@@ -145,12 +145,8 @@ fn the_signer_collaborator_and_cc_are_each_emailed_after_the_withdrawal_is_saved
     );
     assert!(report.not_emailed.is_empty());
     let sent = mailer.sent.borrow();
-    assert!(sent[0].text.starts_with("Hello Pat Example,\n\nInitech has withdrawn Website rebuild, which was sent to you on October 5, 2026"), "{}", sent[0].text);
-    assert!(
-        sent[1].text.starts_with("Hello Sam Example,"),
-        "{}",
-        sent[1].text
-    );
+    assert!(sent[0].text.starts_with("Hi Pat,\n\nInitech has withdrawn Website rebuild, which was sent to you on October 5, 2026"), "{}", sent[0].text);
+    assert!(sent[1].text.starts_with("Hi Sam,"), "{}", sent[1].text);
     assert!(
         sent[2].text.starts_with("Hello Lee Example,"),
         "a CC is greeted by name"
@@ -190,7 +186,7 @@ fn the_email_opens_plainly_rather_than_with_the_message_the_document_was_sent_wi
     withdraw_and_notify(&conn, id, &words(None, None), Ok(&mailer));
     let text = &mailer.sent.borrow()[0].text;
     assert!(
-        text.starts_with("Hello Pat Example,\n\nInitech has withdrawn"),
+        text.starts_with("Hi Pat,\n\nInitech has withdrawn"),
         "{text}"
     );
     assert!(!text.contains("Please sign it"), "{text}");
@@ -681,5 +677,72 @@ fn the_note_goes_in_as_written_and_a_template_without_it_is_named_first() {
     assert!(
         caution.contains(EmailKind::CcWithdrawn.label()),
         "{caution}"
+    );
+}
+
+#[test]
+fn a_signature_found_after_an_unchecked_withdrawal_leaves_it_withdrawn() {
+    let (dir, conn) = test_conn();
+    let (id, publisher, source) = sent_document_with_fakes(&conn, dir.path());
+    let unreachable = FakeResponseSource {
+        fail_fetch: true,
+        ..FakeResponseSource::default()
+    };
+    let check = check_before_withdrawal(&conn, id, "Initech", Some(&unreachable), Some(&publisher))
+        .unwrap();
+    assert!(matches!(check, ResponseCheck::Unchecked(_)), "{check:?}");
+    withdraw_with_teardown(
+        &conn,
+        id,
+        "2026-10-12",
+        "Initech",
+        Some(&publisher),
+        Some(&source),
+    )
+    .unwrap();
+    crate::documents::testing::respond_online(
+        &conn,
+        &source,
+        id,
+        0,
+        ResponseAction::Accept,
+        "2026-10-11T09:30:00Z",
+    );
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+    let notices = count("SELECT COUNT(*) FROM operator_notices");
+    let published = publisher.objects.borrow().len();
+
+    let run =
+        crate::documents::sync::sync_documents(&conn, "Initech", &source, Some(&publisher), None)
+            .unwrap();
+    assert_eq!(
+        run.documents_checked, 0,
+        "sync passes a withdrawn document by"
+    );
+    let line =
+        crate::documents::sync::sync_document(&conn, id, "Initech", &source, Some(&publisher))
+            .unwrap();
+    assert!(line.recorded.is_empty(), "{:?}", line.recorded);
+    assert_eq!(line.refused.len(), 1, "{:?}", line.refused);
+    assert!(
+        crate::documents::record::record_countersign(&conn, id, "Sam Example", None, "2026-10-13")
+            .is_err(),
+        "a withdrawn document cannot be countersigned into a signed copy"
+    );
+
+    assert_eq!(
+        get_document(&conn, id).unwrap().status,
+        DocumentStatus::Withdrawn
+    );
+    assert_eq!(count("SELECT COUNT(*) FROM document_signatures"), 0);
+    assert_eq!(
+        count("SELECT COUNT(*) FROM operator_notices"),
+        notices,
+        "nobody is told it was accepted"
+    );
+    assert_eq!(
+        publisher.objects.borrow().len(),
+        published,
+        "nothing is published, so no signed copy goes out"
     );
 }
