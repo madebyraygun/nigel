@@ -1436,8 +1436,8 @@ refused with `423 locked` until an encrypted database is unlocked. Three are
 | `/api/invoices/:number` | `PATCH` | `issueDate?`, `dueDate?`, `currency?`, `notes?`, `terms?`, `items?` | `InvoiceDetail` |
 | `/api/invoices/:number` | `DELETE` | — | `{ id, deleted }` |
 | `/api/invoices/:number/duplicate` | `POST` | — | `InvoiceDetail` (`201`) |
-| `/api/invoices/:number/void` | `POST` | `email?`, `message?`, `note?` (or no body) | `VoidResult` |
-| `/api/invoices/:number/void-recipients` | `GET` | — | `{ recipients, guessed, notice? }` |
+| `/api/invoices/:number/void` | `POST` | `email?`, `message?`, `note?`, `expected?` (or no body) | `VoidResult` |
+| `/api/invoices/:number/void-recipients` | `GET` | — | `{ recipients, guessed, notice?, nobody?, opening, cautions, noteCaution? }` |
 | `/api/invoices/:number/pay` | `POST` | `date`, `amount?`, `method?` | `PayResult` |
 | `/api/invoices/:number/reminders` | `PUT` | `enabled` | `InvoiceDetail` |
 | `/api/invoices/:number/send` | `POST` | `confirm` (must be `true`), `greeting?` | `SendResult` (with `configWarnings` and `warnings`) |
@@ -1453,8 +1453,8 @@ refused with `423 locked` until an encrypted database is unlocked. Three are
 | `/api/documents/:id/request-changes` | `POST` | `name`, `note`, `date?` | `DocumentActionResult` |
 | `/api/documents/:id/decline` | `POST` | `note?`, `date?` | `DocumentActionResult` |
 | `/api/documents/:id/countersign` | `POST` | `name`, `title?`, `date?` | `DocumentActionResult` |
-| `/api/documents/:id/withdraw` | `POST` | `email?`, `message?`, `note?` | `DocumentActionResult` with `emails` |
-| `/api/documents/:id/withdraw-recipients` | `GET` | — | `{ recipients }` |
+| `/api/documents/:id/withdraw` | `POST` | `email?`, `message?`, `note?`, `expected?`, `skipResponseCheck?` | `DocumentActionResult` with `emails` |
+| `/api/documents/:id/withdraw-recipients` | `GET` | — | `{ recipients, nobody?, opening, noteCaution? }` |
 | `/api/documents/:id/signing-record` | `POST` | `{}` | `DocumentActionResult` with `published` |
 | `/api/document-kinds/:id/reactivate` | `POST` | — | `DocumentKind`; `409 already_active` for an active kind, `404 kind_not_found` for none |
 | `/api/documents/sync` | `POST` | — | `DocumentSyncReport`, plus `noticeWarnings` when any |
@@ -1792,12 +1792,16 @@ Its body is optional and says what to email; an empty body is the same as `{}`:
 
 | Field | Meaning |
 | --- | --- |
-| `email` | `false` emails nobody. Default `true` |
-| `message` | Replaces the greeting the invoice was sent with; `""` sends none |
+| `email` | `false` emails nobody. `true` emails whoever it reaches, a guessed list included. Absent emails them too, but refuses a guessed list (`409 void_audience_guessed`) and voids nothing |
+| `message` | Replaces "Hello" and the recipient's name; `""` sends no greeting |
 | `note` | A line added to the email, at most 1,000 characters |
+| `expected` | The addresses the confirmation showed. When given, a different list now is `409 cancel_recipients_changed`, naming it, and nothing is voided |
 
 A note or greeting that would be refused is a `400`, before the invoice is
-voided. Any other field is a `400`.
+voided. Any other field is a `400`. Before voiding, an invoice with a payment
+link is checked with Stripe for payments: one found is recorded and the void is
+`409 has_payments`. When Stripe cannot be asked, the void goes ahead,
+`teardownWarnings` says so, and the email does not say that nothing is owed.
 
 It also **tears down what the invoice published** — deactivating the Stripe
 payment link and replacing the published page with a voided notice — which makes
@@ -1824,7 +1828,9 @@ carries `emails`, the report a withdrawal carries too:
 ```json
 {
   "emailed": [{ "role": "to", "name": "Pat Example", "email": "pat@acme.test" }],
-  "notEmailed": [{ "role": "cc", "name": null, "email": "ops@acme.test", "reason": "mailgun 500" }],
+  "notEmailed": [
+    { "role": "cc", "name": null, "email": "ops@acme.test", "reason": "mailgun 500", "unconfirmed": false }
+  ],
   "skipped": false,
   "notes": []
 }
@@ -1832,14 +1838,20 @@ carries `emails`, the report a withdrawal carries too:
 
 `skipped` is `true` when the body asked for no email. `notEmailed` names each
 person whose email failed, and everyone when no mailer is configured; the void
-stands either way. `notes` holds anything else about how the emails were
+stands either way. `unconfirmed` is `true` for a send that failed in a way that
+may still have delivered it, such as a timeout: Mailgun's log says whether it
+went. `notes` holds anything else about how the emails were
 written, such as a saved template that could not be used.
 
 `GET /api/invoices/:number/void-recipients` names who a void would email,
 before it is confirmed: `recipients` (each `role`, `name`, `email`), empty for
-an invoice that was never sent. `guessed` is `true` when the invoice was sent
-before Nigel recorded who each send went to, so the list is the client's
-contacts today; `notice` then carries the sentence to show beside it.
+an invoice that was never sent or not sent from Nigel, with `nobody` saying
+which. `guessed` is `true` when Nigel has no record of the invoice's latest
+send, so the list is the client's contacts today; `notice` then carries the
+sentence to show beside it. `opening` is how the email opens unless `message`
+replaces it. `cautions` lists what to know before confirming, such as Stripe
+that cannot be checked for a payment. `noteCaution` is set when a saved template
+has no `${note}`, to show once a note is typed.
 
 ```json
 { "date": "2026-03-14", "amount": 500.0, "method": "ach" }
@@ -2334,17 +2346,22 @@ the published page:
 | `request-changes` | `name`, `note`, `date?` | A change request, `note` 1 to 4000 characters |
 | `decline` | `note?`, `date?` | The client declining; the document is `declined` and terminal |
 | `countersign` | `name`, `date?` | The company's countersignature on an accepted document; it becomes `executed`, and the signing record and the signed-copy email follow |
-| `withdraw` | `email?`, `message?`, `note?` | The document withdrawn; every published page becomes a withdrawn notice, and everyone on the latest sent version is emailed |
+| `withdraw` | `email?`, `message?`, `note?`, `expected?`, `skipResponseCheck?` | The document withdrawn; every published page becomes a withdrawn notice, and everyone on the latest sent version is emailed |
 
 `date` is `YYYY-MM-DD` or an RFC 3339 instant and defaults to today; one that
 does not parse is `400`, checked before anything is recorded.
 
-`withdraw` takes the same `email`, `message` and `note` as void, and answers
-the same `emails` report beside the document. It emails the signer and each
-collaborator of the latest sent version, and each CC with their own link; a
-document that was never sent emails nobody. `GET
-/api/documents/:id/withdraw-recipients` answers `{ recipients }`, in that
-order, for the confirmation to name. A manual response
+`withdraw` takes the same `email`, `message`, `note` and `expected` as void, and
+answers the same `emails` report beside the document. It emails the signer and
+each collaborator of the latest sent version, and each CC with their own link; a
+document that was never sent emails nobody. A `sent` or `changes_requested`
+document's online responses are synced first. One found accepted is refused as
+`409 document_accepted`. When the responses cannot be checked, the withdrawal is
+`409 document_responses_unchecked` unless `skipResponseCheck` is `true`, and
+then the email says a response already given will not go ahead. `GET
+/api/documents/:id/withdraw-recipients` answers `recipients`, in that order,
+with `nobody`, `opening` and `noteCaution` as for void, for the confirmation to
+name. A manual response
 is bound to the SHA-256 checksum of the latest sent version, as an online one
 is.
 
@@ -2580,7 +2597,10 @@ its own words instead of parsing ours:
 | `void` | — | Editing or paying a void invoice |
 | `not_draft` | `status` | Editing an invoice that has been sent |
 | `has_payments` | `total`, `paid` | Editing or voiding an invoice with payments |
-| `already_void` | — | Voiding an invoice that is already void |
+| `already_void` | — | Voiding an invoice that is already void, including one voided by another request at the same moment |
+| `void_audience_guessed` | — | Voiding, without `email` set, an invoice whose recipients Nigel could only guess |
+| `cancel_recipients_changed` | — | A void or withdrawal whose recipients differ from the `expected` list the confirmation showed |
+| `document_responses_unchecked` | — | Withdrawing a sent document whose online responses could not be checked, without `skipResponseCheck` |
 | `no_balance` | `total`, `paid` | Paying an invoice with nothing outstanding |
 | `client_missing_email` | `step` | Sending an invoice or a document to a client with no address; for an invoice also `clientId`, `clientName` |
 | `invoice_not_payable` | `step` | Sending an invoice with nothing to charge |

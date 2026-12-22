@@ -139,7 +139,9 @@ crates/
         templates/             # invoice.html
         send.rs                # Send orchestration (link -> render -> publish -> email -> publish mark)
         sync.rs                # Pull Stripe payments into invoice_payments
-        void.rs                # Void + best-effort teardown (deactivate link, republish voided page)
+        void.rs                # Void: the Stripe payment check, who it emails, best-effort teardown (deactivate link, republish voided page), the voided email
+        cancellation.rs        # What a void and a withdrawal share: the opening, the shown-list check, template cautions, the who-was-emailed report
+        sent_to.rs             # Who each invoice send went to, and on what day
         import_invoiceshelf.rs # One-time InvoiceShelf SQLite import
         schedules.rs           # Recurring schedules: cadence, anchor, run history (billed and skipped), and the run that bills what is due
         reminders.rs           # Payment reminders: the discharged offsets per invoice, the per-invoice switch, and the run that mails what is due
@@ -157,6 +159,7 @@ crates/
         render.rs              # The signer's and collaborator's pages in each state, the withdrawn notice, the email text, attachment name
         send.rs                # Send orchestration with a step trace and rollback; preview files; the default signer
         lifecycle.rs           # Revise and withdraw with best-effort republish; republish after a response
+        withdraw_notice.rs     # Who a withdrawal emails, the response check before it, and the withdrawn emails
         execute.rs             # After a countersignature: publish the signing record, republish the pages linking it, email the signed copy
         signing_record.rs      # The signing record: its contents as plain text, the PDF (feature `pdf`), the local copy beside the version PDF
         sync.rs                # Pulls the Worker's responses from the private bucket and records each once

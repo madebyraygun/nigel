@@ -99,6 +99,7 @@ nigel invoice duplicate 1248                      # Copy into a fresh draft, iss
 nigel invoice duplicate 1248 --issue 2026-09-01   # Copy with a given issue date
 nigel invoice void 1248                           # Cancel an invoice and email whoever it was sent to (confirms; --yes to skip)
 nigel invoice void 1248 --note "A corrected invoice will follow."  # Add a line to that email; --no-email sends none
+nigel invoice void 1248 --yes --email-guessed     # With --yes, email a list Nigel guessed (otherwise refused)
 nigel invoice delete 1252                         # Delete an unsent draft (confirms; --yes to skip)
 nigel invoice list                                # Number, status, client, total, due date
 nigel invoice list --format json                  # JSON array of invoices, each with its line items
@@ -167,6 +168,7 @@ nigel document remind 3 --message "Just checking in." --yes  # Opens with the ve
 nigel document revise 3 --file ~/proposal-v2.pdf  # New draft version; live pages read "being revised" until it is sent, then "superseded"
 nigel document withdraw 3                         # Replace its pages with a withdrawn notice and email everyone on the latest sent version (--yes skips the prompt); terminal
 nigel document withdraw 3 --note "A corrected version will follow."  # Add a line to those emails; --no-email sends none
+nigel document withdraw 3 --skip-response-check   # Withdraw when online responses cannot be checked (otherwise refused)
 nigel document accept 3 --name "Pat Example"      # Record an acceptance received outside the response page (--date)
 nigel document request-changes 3 --name "Pat Example" --note "Move the start date"  # Record a change request (--date)
 nigel document decline 3 --note "Going another way"  # Record a decline (--note and --date optional); terminal

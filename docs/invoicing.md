@@ -594,33 +594,50 @@ the web UI.
 
 ### Who void emails
 
-A sent invoice's void emails the people the invoice went to, in the
+Voiding an invoice sent from Nigel emails the people it went to, in the
 `invoice-voided` template: one message, to the same To with the same people
-copied. It says the invoice is cancelled and nothing is owed on it, and says
-the payment link is off only when the teardown above turned it off. An
-invoice that was never sent emails nobody, and so does a void that cannot
-email anyone; a paid or part-paid invoice cannot be voided at all.
+copied. It opens with "Hello" and the recipient's name, says the invoice is
+cancelled and nothing is owed on it, and says the payment link is off only when
+the teardown above turned it off. An invoice that was never sent, or was not
+sent from Nigel (one imported from InvoiceShelf, say), emails nobody, and so
+does a void that cannot email anyone. A paid or part-paid invoice cannot be
+voided at all.
 
 ```bash
 nigel invoice void 1248 --note "A corrected invoice will follow."
-nigel invoice void 1248 --message "Hi Pat,"   # replace the greeting
+nigel invoice void 1248 --message "Hi Pat,"   # open with this instead of "Hello" and their name
 nigel invoice void 1248 --no-message          # no greeting
 nigel invoice void 1248 --no-email            # email nobody
+nigel invoice void 1248 --yes --email-guessed # email a guessed list without asking
 ```
 
-Every send records who it went to. An invoice sent before Nigel kept that
-record falls back to the client's contacts today, worked out the way a send
-does it, and the confirmation says so: check the names, or pass `--no-email`.
-The greeting is the one the invoice was sent with, else the saved invoice
-greeting.
+Before voiding, void asks Stripe for payments against the invoice's link, as
+`sync` does. A payment Stripe has is recorded, and the void is refused. When
+Stripe cannot be asked (no `stripe_secret_key`, or the request fails), the
+confirmation says so and the void goes ahead. The email then asks the client to
+reply if they have already paid, instead of saying that nothing is owed.
 
-Before the prompt, void prints who it will email, or why nobody. The void is
-committed and the teardown runs first; a failed email is a warning naming the
-person, and never undoes the void. Afterwards it prints `Emailed …` and a
-warning for each person who could not be. The dashboard's invoice screen lists
-the same people, with `y` to void and email and `e` to void without email; the
-web UI's void dialog lists them, takes an optional note, and has a **Void
-without email** button.
+Every send records who it went to and on what day. A void trusts that record
+only when its day is the invoice's latest send. Otherwise, and for an invoice
+sent before Nigel kept the record, it falls back to the client's contacts today,
+worked out the way a send does it, and the confirmation says the list is a
+guess. With `--yes` nobody sees that list, so void refuses and changes nothing
+unless `--email-guessed` or `--no-email` says what to do.
+
+Before the prompt, void prints who it will email (or why nobody), how the email
+opens, and any caution: a payment that could not be checked, or a saved template
+with no `${note}` when a note was given. If the list has changed by the time the
+void runs, void refuses and prints the new one. The void is committed and the
+teardown runs first; a failed email is a warning naming the person, and never
+undoes the void. A send that timed out may still have gone, so it is reported
+as not confirmed, with Mailgun's log as the place to check. Afterwards it prints
+`Emailed …` and a warning for each person who could not be emailed.
+
+The dashboard's invoice screen lists the same people, with `y` to void and
+email and `e` to void without email. It asks Stripe when the void runs, so a
+payment found then refuses the void there. The web UI's void dialog lists the
+people, shows how the email opens and any caution, takes an optional note, and
+has a **Void without email** button.
 
 ## Deleting a draft entered by mistake
 
@@ -1002,14 +1019,23 @@ email exists to deliver. A template without it is refused.
 | Document to someone copied | `${documentTitle}`, `${version}`, `${signerName}`, `${ccLine}`, **`${ccLink}`** |
 | Declined, to someone copied | `${documentTitle}`, `${version}`, `${ccLink}` |
 | Withdrawn, to someone copied | `${documentTitle}`, `${version}`, `${ccLink}`, `${note}` |
-| Withdrawn, to the signer and collaborators | `${documentTitle}`, `${documentName}`, `${version}`, `${sentDate}`, `${note}` |
-| Invoice voided | `${invoiceNumber}`, `${invoiceTotal}`, `${sentDate}`, `${payLinkStatus}`, `${note}` |
+| Withdrawn, to the signer and collaborators | `${documentTitle}`, `${documentName}`, `${version}`, `${sentDate}`, `${responseStatus}`, `${note}` |
+| Invoice voided | `${invoiceNumber}`, `${invoiceTotal}`, `${sentDate}`, `${owedStatus}`, `${payLinkStatus}`, `${note}` |
 | Signed copy | `${documentTitle}`, `${version}`, `${attached}`, `${signedBy}`, `${documentLink}` |
 
 `${greeting}`, `${signOff}`, `${subject}` and the blocks that run to several
 lines (`${invoiceDetails}`, `${lineItems}`, `${totals}`, `${notes}`, `${terms}`,
 `${paymentInstructions}`, `${ccLine}`, `${signedBy}`, `${note}`) belong in the body only.
-`${note}` is the line given with `--note` when cancelling, or nothing.
+`${note}` is the line given with `--note` when cancelling, or nothing. In the
+two cancellation emails, `${greeting}` is "Hello" and the recipient's name
+unless `--message` or `--no-message` says otherwise; it is never the message
+the invoice or document was sent with.
+`${owedStatus}` reads "Nothing is owed on it." when Stripe was checked for a
+payment or the invoice has no link, and "If you have already paid it, please
+reply to this email so we can put it right." when Stripe could not be checked.
+`${responseStatus}` is empty unless the withdrawal went ahead without checking
+online responses, when it reads "If you had already signed it or replied, that
+response will not go ahead."
 `${payLinkStatus}` reads "The payment link has been turned off." only when
 the void turned it off; when it could not, or the published page is still
 live, it reads "Please don't pay through the link in the earlier email.", and
@@ -2835,19 +2861,34 @@ manifest, then emails everyone on the latest sent version: the signer and each
 collaborator in the `document-withdrawn` template, and each CC in
 `cc-withdrawn`. A document back at draft after a revision emails the people on
 the version that last went out; one that was never sent emails nobody. Before
-asking, it prints who it will email; `--yes` skips the question, and without a
-terminal it prints the list and refuses.
+asking, it prints who it will email, how the email opens and any caution;
+`--yes` skips the question, and without a terminal it prints the list and
+refuses.
+
+A sent document may have been signed online since the last `sync`, so before
+withdrawing a `sent` or `changes_requested` document, withdraw syncs its
+responses, as `remind` does. One that turns out to be accepted is refused: the
+only step left is to countersign it. When the responses cannot be checked
+(the response store is not configured, or cannot be reached), withdraw refuses
+and names `--skip-response-check`, which goes ahead without the check. Withdrawing
+can be urgent, so the flag is there; the email then adds "If you had already
+signed it or replied, that response will not go ahead."
 
 ```bash
 nigel document withdraw 3 --note "A corrected version will follow."
-nigel document withdraw 3 --message "Hi Pat,"   # replace the greeting
-nigel document withdraw 3 --no-email            # email nobody
+nigel document withdraw 3 --message "Hi Pat,"     # open with this instead of "Hello" and their name
+nigel document withdraw 3 --no-email              # email nobody
+nigel document withdraw 3 --skip-response-check   # withdraw without checking online responses
 ```
 
-The signer and collaborators are greeted as the version was sent, else with
-the saved document greeting; `--message` replaces it and `--no-message` drops
-it. A CC is greeted by name. A failed email is a warning naming the person and
-never undoes the withdrawal; the command prints `Emailed …` for the rest.
+The signer and collaborators are greeted with "Hello" and their name;
+`--message` replaces it and `--no-message` drops it. A CC is greeted by name.
+The list is read before the prompt, and if it has changed by the time the
+withdrawal runs, withdraw refuses and prints the new one. A failed email is a
+warning naming the person and never undoes the withdrawal; a timeout is
+reported as not confirmed. The command prints `Emailed …` for the rest. In the
+web UI, a withdrawal whose responses could not be checked asks before going
+ahead without the check.
 
 The published pages and the manifest are updated on a best-effort basis after
 the change is recorded. If R2 is unreachable the command still succeeds and prints
