@@ -2360,7 +2360,8 @@ document with a sent version are synced first. One found accepted is refused as
 `409 document_accepted`. When the responses cannot be checked, or one arrived
 that could not be recorded, the withdrawal is `409 document_responses_unchecked`
 unless `skipResponseCheck` is `true`, and then the email says a response already
-given will not go ahead. `GET
+given will not go ahead. A response the check recorded without stopping the
+withdrawal, such as a change request, is listed in `warnings`. `GET
 /api/documents/:id/withdraw-recipients` answers `recipients`, in that order,
 with `nobody`, `opening` and `noteCaution` as for void, for the confirmation to
 name. A manual response
@@ -2598,11 +2599,11 @@ its own words instead of parsing ours:
 | `has_documents` | `count` | Deleting a client that has documents, any status |
 | `void` | — | Editing or paying a void invoice |
 | `not_draft` | `status` | Editing an invoice that has been sent |
-| `has_payments` | `total`, `paid` | Editing or voiding an invoice with payments |
+| `has_payments` | `total`, `paid`, and `warnings` when a void found the payment in Stripe and could not fully correct the client's page | Editing or voiding an invoice with payments |
 | `already_void` | — | Voiding an invoice that is already void, including one voided by another request at the same moment |
 | `void_audience_guessed` | — | Voiding, without `email` set, an invoice whose recipients Nigel could only guess |
 | `cancel_recipients_changed` | — | A void or withdrawal whose recipients differ from the `expected` list the confirmation showed |
-| `document_responses_unchecked` | — | Withdrawing a sent document whose online responses could not be checked, or include one that could not be recorded, without `skipResponseCheck` |
+| `document_responses_unchecked` | `unrecorded`: the responses that arrived but could not be recorded, empty when none could be fetched | Withdrawing a sent document whose online responses could not be checked, or include one that could not be recorded, without `skipResponseCheck` |
 | `payment_processing` | — | Voiding an invoice with a Stripe payment still processing, such as a bank transfer |
 | `no_balance` | `total`, `paid` | Paying an invoice with nothing outstanding |
 | `client_missing_email` | `step` | Sending an invoice or a document to a client with no address; for an invoice also `clientId`, `clientName` |

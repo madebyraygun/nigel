@@ -615,11 +615,15 @@ Before voiding, void asks Stripe for payments against the invoice's link, as
 `sync` does, once before the prompt and again after it. A payment Stripe has is
 recorded and the void is refused; as with any other recorded payment, the
 invoice's page is republished without its Pay button and the payment notice is
-queued for you. A payment still processing (a bank transfer can take several
-days) refuses the void too: run `nigel invoice sync` once it settles, and void
-the invoice then if it failed instead. A payment that cannot be recorded, for
-example because the database is busy, refuses the void rather than passing as
-unchecked. When Stripe cannot be asked (no `stripe_secret_key`, or the request
+queued for you. A payment still in progress refuses the void too: a bank
+transfer can take several days, and Stripe reads it from the payment's own
+status (`processing`, or waiting on the client, such as for a bank account to
+be verified). Run `nigel invoice sync` once it settles; a transfer that failed
+or was cancelled no longer counts, so the invoice can be voided then. When
+Stripe does not say how such a payment stands, the void treats Stripe as not
+checked. Payments are recorded all together or not at all: one that cannot be
+recorded, for example because the database is busy, refuses the void rather
+than passing as unchecked. When Stripe cannot be asked (no `stripe_secret_key`, or the request
 fails), the confirmation says so and the void goes ahead. The email then asks
 the client to reply if they have already paid, instead of saying that nothing
 is owed.
@@ -2882,7 +2886,9 @@ response arrived that Nigel could not record (an acceptance after a change
 request, say), withdraw refuses, names what it found, and names
 `--skip-response-check`, which goes ahead without the check. Withdrawing
 can be urgent, so the flag is there; the email then adds "If you had already
-signed it or replied, that response will not go ahead."
+signed it or replied, that response will not go ahead." A response the check
+records without stopping the withdrawal, such as a change request, is listed
+after it.
 
 ```bash
 nigel document withdraw 3 --note "A corrected version will follow."
