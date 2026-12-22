@@ -900,10 +900,13 @@ mod tests {
         );
     }
 
+    /// To, CCs, subject and body of one message.
+    type Sent = (String, Vec<String>, String, String);
+
     /// Records each message; refuses every one when `fail` is set.
     #[derive(Default)]
     struct FakeMail {
-        sent: RefCell<Vec<(String, Vec<String>, String, String)>>,
+        sent: RefCell<Vec<Sent>>,
         fail: bool,
     }
     impl Mailer for FakeMail {

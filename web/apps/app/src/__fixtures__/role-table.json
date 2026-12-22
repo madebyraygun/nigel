@@ -227,6 +227,11 @@
   {
     "method": "GET",
     "min": "read_only",
+    "path": "/api/documents/{id}/withdraw-recipients"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
     "path": "/api/exports/balance"
   },
   {
@@ -378,6 +383,11 @@
     "method": "POST",
     "min": "bookkeeper",
     "path": "/api/invoices/{number}/void"
+  },
+  {
+    "method": "GET",
+    "min": "read_only",
+    "path": "/api/invoices/{number}/void-recipients"
   },
   {
     "method": "GET",
