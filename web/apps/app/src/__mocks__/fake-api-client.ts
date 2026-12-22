@@ -126,6 +126,10 @@ import type {
   UploadResponse,
   PayResult,
   VoidResult,
+  VoidRecipients,
+  WithdrawRecipients,
+  CancelRequest,
+  CancellationEmails,
   CadencePreview,
   ReminderCadence,
   ReminderFirstRun,
@@ -1691,6 +1695,30 @@ export class FakeApiClient implements ApiClient {
   deleteInvoiceError: Error | null = null;
   /** What a void could not take down, as the route reports it. */
   voidTeardown: { paymentLinkUrl?: string; teardownWarnings?: string[] } = {};
+  /** What `voidRecipients` answers, and what a void reports it emailed. */
+  voidAudience: VoidRecipients = { recipients: [], guessed: false };
+  /** What `withdrawRecipients` answers, and what a withdrawal reports it emailed. */
+  withdrawAudience: WithdrawRecipients = { recipients: [] };
+  /** Overrides the emails report a void or withdrawal answers. */
+  cancelEmails: CancellationEmails | null = null;
+  /** The body of each void and withdrawal, in order. */
+  cancelRequests: CancelRequest[] = [];
+
+  private emailsFor(recipients: VoidRecipients['recipients'], input: CancelRequest): CancellationEmails {
+    if (this.cancelEmails) return this.cancelEmails;
+    if (input.email === false) return { emailed: [], notEmailed: [], skipped: true, notes: [] };
+    return { emailed: recipients, notEmailed: [], skipped: false, notes: [] };
+  }
+
+  async voidRecipients(number: number): Promise<VoidRecipients> {
+    this.calls.push(`voidRecipients:${number}`);
+    return this.voidAudience;
+  }
+
+  async withdrawRecipients(id: number): Promise<WithdrawRecipients> {
+    this.calls.push(`withdrawRecipients:${id}`);
+    return this.withdrawAudience;
+  }
   /** What the republish behind a payment could not do, as the route reports it. */
   payRepublish: { republishWarnings?: string[] } = {};
   payInvoiceError: Error | null = null;
@@ -1998,8 +2026,9 @@ export class FakeApiClient implements ApiClient {
     return updated;
   }
 
-  async voidInvoice(number: number): Promise<VoidResult> {
+  async voidInvoice(number: number, input: CancelRequest = {}): Promise<VoidResult> {
     this.calls.push(`voidInvoice:${number}`);
+    this.cancelRequests.push(input);
     if (this.voidInvoiceError) throw this.voidInvoiceError;
 
     const updated: InvoiceDetail = {
@@ -2018,7 +2047,11 @@ export class FakeApiClient implements ApiClient {
       },
     };
     this.invoiceDetails[number] = updated;
-    return { ...updated, ...this.voidTeardown };
+    return {
+      ...updated,
+      ...this.voidTeardown,
+      emails: this.emailsFor(this.voidAudience.recipients, input),
+    };
   }
 
   async duplicateInvoice(number: number): Promise<InvoiceDetail> {
@@ -2633,16 +2666,20 @@ export class FakeApiClient implements ApiClient {
     };
   }
 
-  async withdrawDocument(id: number): Promise<DocumentActionResult> {
+  async withdrawDocument(id: number, input: CancelRequest = {}): Promise<DocumentActionResult> {
     this.calls.push(`withdrawDocument:${id}`);
+    this.cancelRequests.push(input);
     if (this.withdrawDocumentError) throw this.withdrawDocumentError;
-    return this.withWarnings(
-      this.transition(id, "withdraw", (current) => ({
-        ...current,
-        status: "withdrawn",
-        withdrawnAt: FAKE_DOCUMENT_DAY,
-      })),
-    );
+    return {
+      ...this.withWarnings(
+        this.transition(id, "withdraw", (current) => ({
+          ...current,
+          status: "withdrawn",
+          withdrawnAt: FAKE_DOCUMENT_DAY,
+        })),
+      ),
+      emails: this.emailsFor(this.withdrawAudience.recipients, input),
+    };
   }
 
   async syncDocuments(): Promise<DocumentSyncResult> {

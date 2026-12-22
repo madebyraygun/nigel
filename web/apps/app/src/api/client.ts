@@ -107,6 +107,9 @@ import {
   type UploadResponse,
   type PayResult,
   type VoidResult,
+  type VoidRecipients,
+  type WithdrawRecipients,
+  type CancelRequest,
   type ReminderSettings,
   type ReminderCadence,
   type CadencePreview,
@@ -630,7 +633,10 @@ export interface ApiClient {
    * reach — a Stripe link still live, a page still up. Those are a normal 200:
    * the invoice is void either way, and failing the request would say otherwise.
    */
-  voidInvoice(number: number): Promise<VoidResult>;
+  /** Void, emailing whoever it was sent to unless `input.email` is `false`. */
+  voidInvoice(number: number, input?: CancelRequest): Promise<VoidResult>;
+  /** Who a void would email, for the confirmation to name. */
+  voidRecipients(number: number): Promise<VoidRecipients>;
   /**
    * Remove a draft entered by mistake, with its line items.
    *
@@ -715,7 +721,10 @@ export interface ApiClient {
   ): Promise<DocumentActionResult>;
   declineDocument(id: number, input: DeclineRequest): Promise<DocumentActionResult>;
   countersignDocument(id: number, input: CountersignRequest): Promise<DocumentActionResult>;
-  withdrawDocument(id: number): Promise<DocumentActionResult>;
+  /** Withdraw, emailing everyone on the latest sent version unless `input.email` is `false`. */
+  withdrawDocument(id: number, input?: CancelRequest): Promise<DocumentActionResult>;
+  /** Who a withdrawal would email, for the confirmation to name. */
+  withdrawRecipients(id: number): Promise<WithdrawRecipients>;
   /** Regenerate an executed document's signing record and republish it and its pages. Emails nobody. */
   republishSigningRecord(id: number): Promise<SigningRecordResult>;
   /** Fetch and record the responses signers left online. */
@@ -1211,8 +1220,12 @@ export class FetchApiClient implements ApiClient {
     return this.request<InvoiceDetail>('POST', `/invoices/${number}/duplicate`, {});
   }
 
-  voidInvoice(number: number): Promise<VoidResult> {
-    return this.request<VoidResult>('POST', `/invoices/${number}/void`, {});
+  voidInvoice(number: number, input: CancelRequest = {}): Promise<VoidResult> {
+    return this.request<VoidResult>('POST', `/invoices/${number}/void`, input);
+  }
+
+  voidRecipients(number: number): Promise<VoidRecipients> {
+    return this.request<VoidRecipients>('GET', `/invoices/${number}/void-recipients`);
   }
 
   deleteInvoice(number: number): Promise<Deleted> {
@@ -1342,8 +1355,12 @@ export class FetchApiClient implements ApiClient {
     return this.request<DocumentActionResult>('POST', `/documents/${id}/countersign`, input);
   }
 
-  withdrawDocument(id: number): Promise<DocumentActionResult> {
-    return this.request<DocumentActionResult>('POST', `/documents/${id}/withdraw`, {});
+  withdrawDocument(id: number, input: CancelRequest = {}): Promise<DocumentActionResult> {
+    return this.request<DocumentActionResult>('POST', `/documents/${id}/withdraw`, input);
+  }
+
+  withdrawRecipients(id: number): Promise<WithdrawRecipients> {
+    return this.request<WithdrawRecipients>('GET', `/documents/${id}/withdraw-recipients`);
   }
 
   republishSigningRecord(id: number): Promise<SigningRecordResult> {

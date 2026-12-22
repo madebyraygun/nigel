@@ -10,8 +10,10 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { controlsCss } from '@nigel/theme';
 import '@awesome.me/webawesome/dist/components/button/button.js';
 import '@nigel/ui';
+import { cancellationReport } from './cancel-emails.js';
 import {
   confirmDialog,
+  cancelConfirmDialog,
   dispatchNcToast,
   EMPTY_INVOICE_FORM,
   newInvoiceForm,
@@ -527,23 +529,42 @@ export class NigelInvoicesScreen extends SignalWatcher(LitElement) {
     const detail = this.detail;
     if (!detail) return;
 
-    const confirmed = await confirmDialog({
+    let audience;
+    try {
+      audience = await this.client.voidRecipients(detail.number);
+    } catch (error) {
+      this.actionError = invoicingGuardrailMessage(error, 'invoice');
+      return;
+    }
+    const choice = await cancelConfirmDialog({
       heading: `Void invoice #${detail.number}?`,
       message: voidConfirmationMessage(detail),
-      confirmLabel: 'Void invoice',
-      variant: 'danger',
+      recipients: audience.recipients,
+      caution: audience.notice,
+      nobody:
+        detail.publishedAt === null
+          ? 'Nobody will be emailed: it was never sent.'
+          : 'Nobody will be emailed: the client has no email address.',
+      confirmLabel: 'Void and email',
+      withoutEmailLabel: 'Void without email',
+      aloneLabel: 'Void invoice',
     });
-    if (!confirmed) return;
+    if (!choice) return;
 
     this.busy = true;
     try {
-      const result = await this.client.voidInvoice(detail.number);
+      const result = await this.client.voidInvoice(detail.number, {
+        email: choice.email,
+        ...(choice.note ? { note: choice.note } : {}),
+      });
       this.actionError = null;
+      const report = cancellationReport(result.emails);
+      if (report.emailed) dispatchNcToast(this, { variant: 'success', message: report.emailed });
       // A teardown that could not reach Stripe or R2 is a normal answer, not a
       // failure: the invoice is void, and what is still live is something a
       // person has to go and deal with — including, when there is one, the
       // payment link's own address.
-      this.actionWarnings = result.teardownWarnings ?? [];
+      this.actionWarnings = [...(result.teardownWarnings ?? []), ...report.warnings];
       await this.refresh(this.actionWarnings.length > 0);
     } catch (error) {
       // `confirmDialog()` has already resolved and removed itself, so the

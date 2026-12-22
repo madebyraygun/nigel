@@ -1355,6 +1355,48 @@ export interface VoidResult extends InvoiceDetail {
   paymentLinkUrl?: string;
   /** The sentences `nigel invoice void` prints, verbatim. */
   teardownWarnings?: string[];
+  /** Who was emailed that the invoice is cancelled, and who was not. */
+  emails: CancellationEmails;
+}
+
+/** One person a void or a withdrawal emails. */
+export interface CancelAddressee {
+  /** `signer`, `collaborator` or `cc` for a document; `to` or `cc` for an invoice. */
+  role: string;
+  name: string | null;
+  email: string;
+}
+
+/** Who a cancellation emailed, and who it could not, with each reason. */
+export interface CancellationEmails {
+  emailed: CancelAddressee[];
+  notEmailed: (CancelAddressee & { reason: string })[];
+  /** The operator asked for no email. */
+  skipped: boolean;
+  /** How the emails were written, e.g. a saved template that could not be read. */
+  notes: string[];
+}
+
+/** What a void or a withdrawal is asked to email. */
+export interface CancelRequest {
+  /** `false` emails nobody. */
+  email?: boolean;
+  /** Replaces the greeting; an empty string sends none. */
+  message?: string;
+  note?: string;
+}
+
+/** `GET /api/invoices/{number}/void-recipients`. */
+export interface VoidRecipients {
+  recipients: CancelAddressee[];
+  /** The list is the client's contacts today, not a record of the send. */
+  guessed: boolean;
+  notice?: string;
+}
+
+/** `GET /api/documents/{id}/withdraw-recipients`. */
+export interface WithdrawRecipients {
+  recipients: CancelAddressee[];
 }
 
 /**
@@ -1932,6 +1974,8 @@ export interface CountersignRequest {
  */
 export type DocumentActionResult = Partial<DocumentDetail> & {
   warnings: string[];
+  /** For a withdrawal: who was emailed, and who was not. */
+  emails?: CancellationEmails;
 };
 
 /** `POST /api/documents/{id}/signing-record`: the action's result, and whether the record reached the public bucket. */
