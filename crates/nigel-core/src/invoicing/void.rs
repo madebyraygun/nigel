@@ -448,6 +448,9 @@ fn record_all_or_none(
             "ROLLBACK TO void_payments; RELEASE void_payments",
         ),
     };
+    if sessions.is_empty() {
+        return Ok(0);
+    }
     conn.execute_batch(begin)?;
     match record_sessions(conn, invoice_id, sessions, today) {
         Ok(recorded) => {
@@ -455,7 +458,11 @@ fn record_all_or_none(
             Ok(recorded)
         }
         Err(e) => {
-            conn.execute_batch(rollback)?;
+            // SQLite may already have rolled back on a hard failure; the
+            // failure is what to report either way.
+            if !conn.is_autocommit() {
+                let _ = conn.execute_batch(rollback);
+            }
             Err(e)
         }
     }
@@ -1327,6 +1334,80 @@ mod tests {
             Some(gateway),
             |_| unreachable!("nothing was recorded"),
         )
+    }
+
+    /// Stripe as a restricted key without PaymentIntent access sees it: the
+    /// expanded list is refused, the plain one answers.
+    struct RestrictedGw;
+    impl PaymentGateway for RestrictedGw {
+        fn create_payment_link(&self, _i: &Invoice, _c: &Client) -> Result<PaymentLink> {
+            unreachable!()
+        }
+        fn paid_sessions(&self, _id: &str) -> Result<Vec<PaidSession>> {
+            unreachable!("a void asks for every checkout session at once")
+        }
+        fn checkout_sessions(&self, id: &str) -> Result<CheckoutSessions> {
+            crate::invoicing::stripe::checkout_sessions_from(id, |url| {
+                Ok(match url.contains("expand") {
+                    true => (reqwest::StatusCode::FORBIDDEN, "{}".into()),
+                    false => (
+                        reqwest::StatusCode::OK,
+                        r#"{"data":[{"id":"cs_1","status":"complete","payment_status":"paid","amount_total":10000,"payment_intent":"pi_1"}]}"#.into(),
+                    ),
+                })
+            })
+        }
+        fn deactivate_payment_link(&self, _id: &str) -> Result<()> {
+            unreachable!("a paid invoice is not voided")
+        }
+    }
+
+    #[test]
+    fn a_key_that_cannot_read_payments_still_finds_a_paid_session_and_refuses() {
+        let (_d, conn) = test_conn();
+        let id = seed_sent(&conn);
+        let err = check_payments(
+            &conn,
+            &get_invoice(&conn, id).unwrap(),
+            "2026-08-06",
+            Some(&RestrictedGw),
+            |_| Vec::new(),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("Stripe has a payment of 100.00"),
+            "{err}"
+        );
+        assert_eq!(paid_amount(&conn, id).unwrap(), 100.0);
+    }
+
+    #[test]
+    fn a_busy_database_is_no_refusal_when_stripe_has_nothing_to_record() {
+        let (dir, conn) = test_conn();
+        let id = seed_sent(&conn);
+        conn.busy_timeout(std::time::Duration::from_millis(20))
+            .unwrap();
+        let other = get_connection(&dir.path().join("t.db")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let check = check_with(&conn, id, &ProcessingGw(String::new()));
+        other.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(check.unwrap(), PaymentCheck::Clear);
+    }
+
+    #[test]
+    fn a_failure_sqlite_already_rolled_back_is_the_one_reported() {
+        let (_d, conn) = test_conn();
+        let id = seed_sent(&conn);
+        conn.execute_batch(
+            "CREATE TRIGGER fails BEFORE INSERT ON invoice_payments
+             BEGIN SELECT RAISE(ROLLBACK, 'disk trouble'); END",
+        )
+        .unwrap();
+        let paid =
+            r#"{"id":"cs_a","status":"complete","payment_status":"paid","amount_total":4000}"#;
+        let err = check_with(&conn, id, &ProcessingGw(paid.into())).unwrap_err();
+        assert!(err.to_string().contains("disk trouble"), "{err}");
+        assert!(conn.is_autocommit());
     }
 
     #[test]

@@ -72,6 +72,13 @@ Secrets and endpoints resolve from the environment first, then from
 | `public_base_url` | `NIGEL_PUBLIC_BASE_URL` | `send` | — |
 | `notify_email` | `NIGEL_NOTIFY_EMAIL` | [operator notices](#operator-notices) | unset: no notices |
 
+`stripe_secret_key` may be a restricted key. It needs **Prices** and **Payment
+Links** set to Write (`send` creates both, and `void` turns a link off) and
+**Checkout Sessions** set to Read (`sync` and `void` list a link's sessions).
+**PaymentIntents** set to Read lets `void` tell whether an unpaid bank payment
+is still in progress or has failed; without it, `void` still finds payments
+that have settled, and treats one still unsettled as Stripe not checked.
+
 A missing value is reported by name, e.g.
 `missing invoicing config: r2_bucket (set it in settings.json or the matching NIGEL_ env var)`.
 

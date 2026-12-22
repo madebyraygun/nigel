@@ -554,7 +554,7 @@ impl WithdrawPlan {
 
     /// The lines a confirmation shows about the emails.
     pub fn confirmation(&self, conn: &Connection, args: &crate::cli::CancelArgs) -> Vec<String> {
-        let mut out = Vec::new();
+        let mut out = self.check.recorded();
         out.extend(self.check.caution());
         out.push(crate::cli::format_cancel_recipients(
             &if self.email {
@@ -638,8 +638,7 @@ pub(crate) fn withdraw_with<P: DocumentPublisher, R: ResponseSource, M: Mailer>(
         let shown: Vec<String> = plan.people().into_iter().map(|a| a.email).collect();
         ensure_shown(&shown, &withdrawal_addressees(conn, id)?)?;
     }
-    let mut warnings = plan.check.recorded();
-    warnings.extend(check.recorded());
+    let mut warnings = check.recorded();
     warnings.extend(withdraw_with_teardown(
         conn, id, today, company, publisher, source,
     )?);
@@ -1594,7 +1593,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_request_the_checks_record_is_said_after_the_withdrawal() {
+    fn a_change_request_the_checks_record_is_said_when_it_is_found() {
         use nigel_core::documents::wire::ResponseAction;
         for before_the_prompt in [true, false] {
             let (dir, conn) = test_conn();
@@ -1635,11 +1634,21 @@ mod tests {
                 Ok(&FakeMailer::default()),
             )
             .unwrap();
-            let recorded: Vec<_> = warnings
-                .iter()
-                .filter(|w| w.starts_with("Recorded while checking the responses: Pat Example"))
-                .collect();
-            assert_eq!(recorded.len(), 1, "{before_the_prompt}: {warnings:?}");
+            let said = |lines: &[String]| {
+                lines
+                    .iter()
+                    .filter(|w| w.starts_with("Recorded while checking the responses: Pat Example"))
+                    .count()
+            };
+            let shown = plan.confirmation(&conn, &crate::cli::CancelArgs::default());
+            assert_eq!(
+                (said(&shown), said(&warnings)),
+                match before_the_prompt {
+                    true => (1, 0),
+                    false => (0, 1),
+                },
+                "{before_the_prompt}: {shown:?} {warnings:?}"
+            );
         }
     }
 

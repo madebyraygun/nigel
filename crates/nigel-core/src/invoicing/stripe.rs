@@ -178,29 +178,58 @@ impl PaymentGateway for StripeClient {
     }
 
     fn paid_sessions(&self, payment_link_id: &str) -> Result<Vec<PaidSession>> {
-        parse_paid_sessions(&self.sessions_json(payment_link_id)?)
+        let (status, body) = self.get(&sessions_url(payment_link_id, false))?;
+        ensure_success(status, &body)?;
+        parse_paid_sessions(&body)
     }
 
     fn checkout_sessions(&self, payment_link_id: &str) -> Result<CheckoutSessions> {
-        parse_checkout_sessions(&self.sessions_json(payment_link_id)?)
+        checkout_sessions_from(payment_link_id, |url| self.get(url))
     }
 }
 
 impl StripeClient {
-    fn sessions_json(&self, payment_link_id: &str) -> Result<String> {
-        let url = format!(
-            "https://api.stripe.com/v1/checkout/sessions?payment_link={payment_link_id}&limit=100&expand%5B%5D=data.payment_intent"
-        );
+    fn get(&self, url: &str) -> Result<(reqwest::StatusCode, String)> {
         let resp = crate::invoicing::http_client()
-            .get(&url)
+            .get(url)
             .bearer_auth(&self.secret_key)
             .send()
             .map_err(|e| NigelError::Other(format!("stripe request: {e}")))?;
         let status = resp.status();
         let body = resp.text().map_err(|e| NigelError::Other(e.to_string()))?;
-        ensure_success(status, &body)?;
-        Ok(body)
+        Ok((status, body))
     }
+}
+
+/// A payment link's checkout sessions. `expand_payments` asks for each
+/// session's PaymentIntent too, which says how an unpaid bank payment stands
+/// and needs a key that can read PaymentIntents; sync does without it.
+pub fn sessions_url(payment_link_id: &str, expand_payments: bool) -> String {
+    let expand = match expand_payments {
+        true => "&expand%5B%5D=data.payment_intent",
+        false => "",
+    };
+    format!(
+        "https://api.stripe.com/v1/checkout/sessions?payment_link={payment_link_id}&limit=100{expand}"
+    )
+}
+
+/// The sessions a void checks, through `fetch`. When Stripe refuses the
+/// request with the PaymentIntents expanded, as it can for a restricted key
+/// without that permission, it asks again without them: paid sessions are
+/// still found, and unpaid ones read as unreadable.
+pub fn checkout_sessions_from(
+    payment_link_id: &str,
+    fetch: impl Fn(&str) -> Result<(reqwest::StatusCode, String)>,
+) -> Result<CheckoutSessions> {
+    let (status, body) = fetch(&sessions_url(payment_link_id, true))?;
+    if status.is_client_error() {
+        let (status, body) = fetch(&sessions_url(payment_link_id, false))?;
+        ensure_success(status, &body)?;
+        return parse_checkout_sessions(&body);
+    }
+    ensure_success(status, &body)?;
+    parse_checkout_sessions(&body)
 }
 
 #[cfg(test)]
@@ -352,6 +381,61 @@ mod tests {
             rows.join(",")
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn sync_asks_for_sessions_alone_and_the_void_for_their_payments_too() {
+        assert!(!sessions_url("plink_1", false).contains("expand"));
+        assert!(sessions_url("plink_1", true).ends_with("&expand%5B%5D=data.payment_intent"));
+    }
+
+    #[test]
+    fn a_void_asks_with_payments_expanded_and_without_once_that_is_refused() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let sessions = checkout_sessions_from("plink_1", |url| {
+            asked.borrow_mut().push(url.to_string());
+            Ok(match url.contains("expand") {
+                true => (
+                    reqwest::StatusCode::FORBIDDEN,
+                    r#"{"error":{"type":"invalid_request_error"}}"#.into(),
+                ),
+                false => (
+                    reqwest::StatusCode::OK,
+                    format!(r#"{{"data":[{},{}]}}"#,
+                        r#"{"id":"cs_1","status":"complete","payment_status":"paid","amount_total":5000,"payment_intent":"pi_1"}"#,
+                        r#"{"id":"cs_2","status":"complete","payment_status":"unpaid","amount_total":5000,"payment_intent":"pi_2"}"#),
+                ),
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            *asked.borrow(),
+            [
+                sessions_url("plink_1", true),
+                sessions_url("plink_1", false)
+            ]
+        );
+        assert_eq!(sessions.paid.len(), 1);
+        assert_eq!(sessions.unreadable, ["cs_2"]);
+
+        let once = std::cell::Cell::new(0);
+        checkout_sessions_from("plink_1", |url| {
+            once.set(once.get() + 1);
+            assert!(url.contains("expand"));
+            Ok((reqwest::StatusCode::OK, r#"{"data":[]}"#.into()))
+        })
+        .unwrap();
+        assert_eq!(
+            once.get(),
+            1,
+            "an accepted expanded request is the only one"
+        );
+
+        let err = checkout_sessions_from("plink_1", |_| {
+            Ok((reqwest::StatusCode::INTERNAL_SERVER_ERROR, "down".into()))
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("500"), "{err}");
     }
 
     #[test]

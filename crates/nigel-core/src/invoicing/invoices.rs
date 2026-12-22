@@ -398,7 +398,11 @@ pub fn record_payment(
     match written {
         Ok(()) => conn.execute_batch("RELEASE record_payment")?,
         Err(e) => {
-            conn.execute_batch("ROLLBACK TO record_payment; RELEASE record_payment")?;
+            // SQLite may already have rolled back on a hard failure; the
+            // failure is what to report either way.
+            if !conn.is_autocommit() {
+                let _ = conn.execute_batch("ROLLBACK TO record_payment; RELEASE record_payment");
+            }
             return Err(e);
         }
     }
