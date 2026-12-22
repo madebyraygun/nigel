@@ -51,6 +51,7 @@ pub struct NotEmailed {
 
 /// Who a cancellation emailed and who it could not.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CancellationEmails {
     pub emailed: Vec<Addressee>,
     pub not_emailed: Vec<NotEmailed>,

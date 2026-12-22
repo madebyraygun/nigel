@@ -268,6 +268,7 @@ or a disable takes effect on the user's next request without a new sign-in.
 | POST | `/api/invoices/{number}/email-preview` | bookkeeper |
 | POST | `/api/invoices/{number}/duplicate` | bookkeeper |
 | POST | `/api/invoices/{number}/void` | bookkeeper |
+| GET | `/api/invoices/{number}/void-recipients` | read-only |
 | POST | `/api/invoices/{number}/pay` | bookkeeper |
 | PUT | `/api/invoices/{number}/reminders` | bookkeeper |
 | POST | `/api/invoices/sync` | bookkeeper |
@@ -288,6 +289,7 @@ or a disable takes effect on the user's next request without a new sign-in.
 | POST | `/api/documents/{id}/decline` | bookkeeper |
 | POST | `/api/documents/{id}/countersign` | admin |
 | POST | `/api/documents/{id}/withdraw` | bookkeeper |
+| GET | `/api/documents/{id}/withdraw-recipients` | read-only |
 | POST | `/api/documents/{id}/revise` | bookkeeper |
 | POST | `/api/documents/{id}/replace` | bookkeeper |
 | POST | `/api/documents/{id}/signing-record` | bookkeeper |

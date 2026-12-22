@@ -67,8 +67,9 @@ use crate::invoicing::gateway::{DocumentPublisher, Mailer, ResponseSource};
 use crate::invoicing::greeting::{self, EmailPreview};
 use crate::invoicing::send::StepOutcome;
 use crate::invoicing::wiring::{
-    build_document_clients, company_name, complete_execution_configured, notify_ccs_configured,
-    optional_document_publisher, optional_response_source, regenerate_signing_record_configured,
+    build_document_clients, company_name, complete_execution_configured, document_mailer_setup,
+    notify_ccs_configured, optional_document_publisher, optional_response_source,
+    regenerate_signing_record_configured,
 };
 use crate::settings::DocumentsConfig;
 
@@ -78,7 +79,11 @@ use super::super::state::AppState;
 use super::super::uploads::{self, UploadArea};
 use super::imports::multipart_error;
 use super::invoices::{misconfigured, not_configured};
-use super::{not_found_because, with_conn, with_conn_api};
+use super::{not_found_because, with_conn, with_conn_api, CancelRequest};
+use crate::documents::withdraw_notice::{
+    notify_withdrawal, withdrawal_audience, withdrawal_greeting, WithdrawalWords,
+};
+use crate::invoicing::cancellation::{clean_cancel_note, Addressee, CancellationEmails};
 
 pub fn routes() -> Router<AppState> {
     let upload_limit = || DefaultBodyLimit::max(uploads::MAX_UPLOAD_BYTES);
@@ -96,6 +101,10 @@ pub fn routes() -> Router<AppState> {
         .route("/documents/{id}/decline", post(decline))
         .route("/documents/{id}/countersign", post(countersign))
         .route("/documents/{id}/withdraw", post(withdraw))
+        .route(
+            "/documents/{id}/withdraw-recipients",
+            get(withdraw_recipients),
+        )
         .route("/documents/{id}/revise", post(revise).layer(upload_limit()))
         .route(
             "/documents/{id}/replace",
@@ -152,6 +161,9 @@ struct ActionResult {
     #[serde(flatten)]
     document: Option<DocumentDetail>,
     warnings: Vec<String>,
+    /// For a withdrawal: who was emailed, and who was not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    emails: Option<CancellationEmails>,
 }
 
 impl ActionResult {
@@ -162,7 +174,11 @@ impl ActionResult {
         mut warnings: Vec<String>,
     ) -> Self {
         let document = detail_after_commit(conn, data_dir, id, &mut warnings);
-        ActionResult { document, warnings }
+        ActionResult {
+            document,
+            warnings,
+            emails: None,
+        }
     }
 }
 
@@ -918,10 +934,6 @@ struct DeclineRequest {
     date: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WithdrawRequest {}
-
 /// The day a response is dated: the one given, validated, or today. Checked
 /// before anything is recorded.
 fn response_date(date: Option<String>) -> ApiResult<String> {
@@ -1104,13 +1116,39 @@ async fn republish_signing_record(
     Ok(Json(result))
 }
 
+/// Who withdrawing a document would email.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WithdrawRecipients {
+    recipients: Vec<Addressee>,
+}
+
+/// `GET /api/documents/{id}/withdraw-recipients` — who a withdrawal would
+/// email, for the confirmation to name before anything is done: everyone on
+/// the latest sent version, or nobody when no version was sent.
+async fn withdraw_recipients(
+    State(state): State<AppState>,
+    ApiPath(id): ApiPath<i64>,
+) -> ApiResult<Json<WithdrawRecipients>> {
+    let result = with_conn_api(&state, move |conn| {
+        get_document(conn, id).map_err(|e| not_found_because(e, "document_not_found"))?;
+        Ok(WithdrawRecipients {
+            recipients: withdrawal_audience(conn, id)?,
+        })
+    })
+    .await?;
+    Ok(Json(result))
+}
+
 /// `POST /api/documents/{id}/withdraw` — replace every published page with a
-/// withdrawn notice. The withdrawal stands whatever the teardown does; what it
-/// could not remove comes back as `warnings`.
+/// withdrawn notice, then email everyone on the latest sent version unless
+/// `email` is `false`. The withdrawal stands whatever the teardown and the
+/// emails do; what the teardown could not remove comes back as `warnings`, and
+/// who was and was not emailed as `emails`.
 async fn withdraw(
     State(state): State<AppState>,
     ApiPath(id): ApiPath<i64>,
-    ApiJson(WithdrawRequest {}): ApiJson<WithdrawRequest>,
+    ApiJson(request): ApiJson<CancelRequest>,
 ) -> ApiResult<Json<ActionResult>> {
     let today = crate::clock::today();
     let config = crate::settings::documents_config();
@@ -1119,7 +1157,11 @@ async fn withdraw(
     let data_dir = state.data_dir();
     let result = with_conn_api(&state, move |conn| {
         let company = company_name(conn);
-        let mut warnings = withdraw_with_teardown(
+        // The email's words are checked before anything is committed.
+        let note = clean_cancel_note(request.note.as_deref())?;
+        let greeting = withdrawal_greeting(conn, id, request.message.as_deref())
+            .map_err(|e| not_found_because(e, "document_not_found"))?;
+        let warnings = withdraw_with_teardown(
             conn,
             id,
             &today,
@@ -1128,14 +1170,26 @@ async fn withdraw(
             source.as_ref(),
         )
         .map_err(|e| not_found_because(e, "document_not_found"))?;
-        warnings.extend(notify_ccs_configured(
-            conn,
-            id,
-            &company,
-            CcClosing::Withdrawn,
-            &config,
-        ));
-        Ok(ActionResult::after_commit(conn, &data_dir, id, warnings))
+        let emails = match request.email {
+            false => CancellationEmails::skipped(),
+            true => {
+                let mailer = document_mailer_setup(&config, &company);
+                notify_withdrawal(
+                    conn,
+                    id,
+                    &WithdrawalWords {
+                        company: &company,
+                        greeting: greeting.as_deref(),
+                        note: note.as_deref(),
+                    },
+                    publisher.as_ref(),
+                    mailer.as_ref().map(|(mail, _)| mail),
+                )
+            }
+        };
+        let mut result = ActionResult::after_commit(conn, &data_dir, id, warnings);
+        result.emails = Some(emails);
+        Ok(result)
     })
     .await?;
     Ok(Json(result))
@@ -2353,10 +2407,15 @@ mod tests {
             )
             .await;
             let warnings = body["warnings"].as_array().expect("warnings");
+            let in_warnings = warnings.iter().any(|w| {
+                w.as_str()
+                    .is_some_and(|w| w.contains("Alex Example <alex@cedar.test>"))
+            });
+            let in_emails = body["emails"]["notEmailed"]
+                .as_array()
+                .is_some_and(|missed| missed.iter().any(|m| m["email"] == "alex@cedar.test"));
             assert!(
-                warnings.iter().any(|w| w
-                    .as_str()
-                    .is_some_and(|w| w.contains("Alex Example <alex@cedar.test>"))),
+                in_warnings || in_emails,
                 "{verb}: with no mailer the CC is named as not told: {body}"
             );
         }
@@ -2947,6 +3006,68 @@ mod tests {
         let (status, body) = post_json(&app, &uri, &token, &serde_json::json!({})).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["error"]["details"]["reason"], "document_terminal");
+    }
+
+    #[tokio::test]
+    async fn withdraw_names_its_recipients_first_and_reports_who_was_not_emailed() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let id = sent_document(&db_path);
+        let (app, token) = app_for(&db_path);
+
+        let (status, listed) = get_json(
+            &app,
+            &format!("/api/documents/{id}/withdraw-recipients"),
+            &token,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        let recipients = listed["recipients"].as_array().expect("recipients");
+        assert!(!recipients.is_empty(), "{listed}");
+        assert_eq!(recipients[0]["role"], "signer", "{listed}");
+
+        let withdrawn = post_ok(
+            &app,
+            &token,
+            &format!("/api/documents/{id}/withdraw"),
+            serde_json::json!({ "note": "A corrected version will follow." }),
+        )
+        .await;
+        assert_eq!(withdrawn["status"], "withdrawn", "{withdrawn}");
+        let emails = &withdrawn["emails"];
+        assert_eq!(emails["emailed"], serde_json::json!([]), "{withdrawn}");
+        let missed = emails["notEmailed"].as_array().expect("notEmailed");
+        assert_eq!(
+            missed.len(),
+            recipients.len(),
+            "no mailer is configured: {withdrawn}"
+        );
+        assert_eq!(missed[0]["email"], recipients[0]["email"]);
+        assert!(
+            missed[0]["reason"].as_str().unwrap().contains("Mailgun"),
+            "{withdrawn}"
+        );
+    }
+
+    #[tokio::test]
+    async fn withdraw_asked_not_to_email_says_it_skipped_and_a_draft_lists_nobody() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let id = sent_document(&db_path);
+        let (app, token) = app_for(&db_path);
+        let withdrawn = post_ok(
+            &app,
+            &token,
+            &format!("/api/documents/{id}/withdraw"),
+            serde_json::json!({ "email": false }),
+        )
+        .await;
+        assert_eq!(withdrawn["emails"]["skipped"], true, "{withdrawn}");
+        assert_eq!(withdrawn["emails"]["notEmailed"], serde_json::json!([]));
+
+        let (status, body) =
+            get_json(&app, "/api/documents/9999/withdraw-recipients", &token).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     }
 
     #[tokio::test]

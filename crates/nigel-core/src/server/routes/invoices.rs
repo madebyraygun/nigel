@@ -28,7 +28,9 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::error::NigelError;
+use crate::invoicing::cancellation::{clean_cancel_note, Addressee, CancellationEmails};
 use crate::invoicing::clients::get_client;
+use crate::invoicing::gateway::Unavailable;
 use crate::invoicing::gateway::{AssetPublisher, Mailer, PaymentGateway};
 use crate::invoicing::greeting::{self, EmailPreview};
 use crate::invoicing::invoices::{
@@ -41,14 +43,17 @@ use crate::invoicing::send::{
     preview_invoice_email, send_invoice_traced, SendFailure, SendStep, StepOutcome,
 };
 use crate::invoicing::sync::{sync_all_report_within, SyncReport};
-use crate::invoicing::void::void_invoice_with_teardown;
+use crate::invoicing::void::{
+    notify_void, void_audience, void_greeting, void_invoice_with_teardown, VoidWords,
+    GUESSED_AUDIENCE_NOTICE,
+};
 use crate::models::{Client, Invoice, InvoiceLineItem, InvoicePayment};
 use crate::settings::InvoicingConfig;
 
 use super::super::error::{ApiError, ApiErrorCode, ApiResult};
 use super::super::extract::{ApiJson, ApiPath};
 use super::super::state::AppState;
-use super::{double_option, not_found_because, with_conn, with_conn_api, Deleted};
+use super::{double_option, not_found_because, with_conn, with_conn_api, CancelRequest, Deleted};
 
 pub fn routes() -> Router<AppState> {
     // The two literal paths are mounted before the `{number}` pattern. axum
@@ -67,6 +72,7 @@ pub fn routes() -> Router<AppState> {
         .route("/invoices/{number}/email-preview", post(email_preview))
         .route("/invoices/{number}/duplicate", post(duplicate))
         .route("/invoices/{number}/void", post(void))
+        .route("/invoices/{number}/void-recipients", get(void_recipients))
         .route("/invoices/{number}/pay", post(pay))
         .route("/invoices/{number}/reminders", put(set_reminders))
         .route("/invoices/{number}/preview", get(preview_html))
@@ -551,6 +557,40 @@ struct VoidResult {
     payment_link_url: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     teardown_warnings: Vec<String>,
+    /// Who was emailed that the invoice is cancelled, and who was not.
+    emails: CancellationEmails,
+}
+
+/// Who voiding an invoice would email.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoidRecipients {
+    recipients: Vec<Addressee>,
+    /// `true` when Nigel has no record of the send, so `recipients` is the
+    /// client's contacts today; `notice` then says so.
+    guessed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<&'static str>,
+}
+
+/// `GET /api/invoices/{number}/void-recipients` — who a void would email,
+/// for the confirmation to name before anything is done. Empty for an
+/// invoice that was never sent.
+async fn void_recipients(
+    State(state): State<AppState>,
+    ApiPath(number): ApiPath<i64>,
+) -> ApiResult<Json<VoidRecipients>> {
+    let result = with_conn_api(&state, move |conn| {
+        let invoice = find_invoice(conn, number)?;
+        let audience = void_audience(conn, &invoice)?;
+        Ok(VoidRecipients {
+            recipients: audience.addressees(),
+            guessed: audience.guessed(),
+            notice: audience.guessed().then_some(GUESSED_AUDIENCE_NOTICE),
+        })
+    })
+    .await?;
+    Ok(Json(result))
 }
 
 /// Cancel an invoice, and take down what it published.
@@ -566,7 +606,9 @@ struct VoidResult {
 async fn void(
     State(state): State<AppState>,
     ApiPath(number): ApiPath<i64>,
+    body: axum::body::Bytes,
 ) -> ApiResult<Json<VoidResult>> {
+    let request = CancelRequest::from_body(&body)?;
     let today = crate::clock::today();
     // Whatever this installation configured. Unlike send, nothing here is
     // required: `optional_gateway`/`optional_publisher` answer `None` and the
@@ -576,7 +618,19 @@ async fn void(
     let publisher = crate::invoicing::wiring::optional_publisher(&config);
 
     let result = with_conn_api(&state, move |conn| {
-        void_with(conn, number, &today, gateway.as_ref(), publisher.as_ref())
+        let mailer = crate::invoicing::wiring::mailer_setup(
+            &config,
+            &crate::invoicing::wiring::company_name(conn),
+        );
+        void_with(
+            conn,
+            number,
+            &today,
+            gateway.as_ref(),
+            publisher.as_ref(),
+            &request,
+            mailer.as_ref().map(|(mail, _)| mail),
+        )
     })
     .await?;
     Ok(Json(result))
@@ -585,22 +639,45 @@ async fn void(
 /// The void with its collaborators passed in — `send_with`'s seam, for the same
 /// reason: everything below this line takes traits, so the teardown is tested
 /// with fakes and no test in this file can reach the network.
-fn void_with<G: PaymentGateway, P: AssetPublisher>(
+#[allow(clippy::too_many_arguments)]
+fn void_with<G: PaymentGateway, P: AssetPublisher, M: Mailer>(
     conn: &Connection,
     number: i64,
     today: &str,
     gateway: Option<&G>,
     publisher: Option<&P>,
+    request: &CancelRequest,
+    mailer: std::result::Result<&M, &Unavailable>,
 ) -> ApiResult<VoidResult> {
     let invoice = find_invoice(conn, number)?;
     let paid = inv::paid_amount(conn, invoice.id)?;
+    // The email's words are checked before anything is committed.
+    let note = clean_cancel_note(request.note.as_deref())?;
+    let greeting = void_greeting(conn, invoice.id, request.message.as_deref())?;
+    let audience = void_audience(conn, &invoice)?;
     let outcome = void_invoice_with_teardown(conn, invoice.id, today, gateway, publisher)
         .map_err(|e| enrich_conflict(e, &invoice, paid))?;
+    let emails = match request.email {
+        false => CancellationEmails::skipped(),
+        true => notify_void(
+            conn,
+            &invoice,
+            &outcome,
+            &audience,
+            &VoidWords {
+                company: &crate::invoicing::wiring::company_name(conn),
+                greeting: greeting.as_deref(),
+                note: note.as_deref(),
+            },
+            mailer,
+        ),
+    };
 
     Ok(VoidResult {
         invoice: detail_for(conn, find_invoice(conn, number)?, today)?,
         payment_link_url: outcome.payment_link_url.clone(),
         teardown_warnings: outcome.warnings(),
+        emails,
     })
 }
 
@@ -2490,6 +2567,146 @@ mod tests {
         );
     }
 
+    fn no_mailer() -> std::result::Result<&'static RecordingMail, &'static Unavailable> {
+        static NONE: Unavailable = Unavailable {
+            service: "Mailgun",
+            keys: crate::invoicing::wiring::DOCUMENT_MAILER_KEYS,
+            state: crate::invoicing::gateway::UnavailableState::NotConfigured,
+        };
+        Err(&NONE)
+    }
+
+    #[derive(Default)]
+    struct RecordingMail {
+        sent: std::cell::RefCell<Vec<(String, Vec<String>, String)>>,
+    }
+    impl Mailer for RecordingMail {
+        fn send(
+            &self,
+            mail: &crate::invoicing::gateway::OutgoingMail<'_>,
+        ) -> crate::error::Result<()> {
+            self.sent.borrow_mut().push((
+                mail.to.to_string(),
+                mail.cc.to_vec(),
+                mail.text.to_string(),
+            ));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_void_emails_the_client_and_answers_who_was_emailed() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let conn = open_db(&db_path);
+        let mail = RecordingMail::default();
+        let request = CancelRequest {
+            note: Some("A corrected invoice will follow.".into()),
+            ..CancelRequest::default()
+        };
+        let result = void_with(
+            &conn,
+            1251,
+            AS_OF,
+            Some(&FakeGw::default()),
+            Some(&FakePub::default()),
+            &request,
+            Ok(&mail),
+        )
+        .expect("voids");
+        let json = serde_json::to_value(&result).expect("serializes");
+        let emailed = json["emails"]["emailed"].as_array().expect("emailed");
+        assert!(!emailed.is_empty(), "{json}");
+        assert_eq!(emailed[0]["role"], "to", "{json}");
+        assert_eq!(json["emails"]["notEmailed"], serde_json::json!([]));
+        let sent = mail.sent.borrow();
+        assert_eq!(sent.len(), 1);
+        assert!(
+            sent[0]
+                .2
+                .contains("has been cancelled. Nothing is owed on it."),
+            "{}",
+            sent[0].2
+        );
+        assert!(
+            sent[0].2.contains("The payment link has been turned off."),
+            "{}",
+            sent[0].2
+        );
+        assert!(
+            sent[0].2.contains("A corrected invoice will follow."),
+            "{}",
+            sent[0].2
+        );
+    }
+
+    #[test]
+    fn a_void_asked_not_to_email_sends_nothing_and_says_so() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let conn = open_db(&db_path);
+        let mail = RecordingMail::default();
+        let request = CancelRequest {
+            email: false,
+            ..CancelRequest::default()
+        };
+        let result = void_with(
+            &conn,
+            1251,
+            AS_OF,
+            Some(&FakeGw::default()),
+            Some(&FakePub::default()),
+            &request,
+            Ok(&mail),
+        )
+        .expect("voids");
+        let json = serde_json::to_value(&result).expect("serializes");
+        assert_eq!(json["emails"]["skipped"], true, "{json}");
+        assert!(mail.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_bad_note_is_refused_before_the_invoice_is_voided() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let conn = open_db(&db_path);
+        let request = CancelRequest {
+            note: Some("x".repeat(crate::invoicing::cancellation::CANCEL_NOTE_MAX_CHARS + 1)),
+            ..CancelRequest::default()
+        };
+        assert!(void_with(
+            &conn,
+            1251,
+            AS_OF,
+            Some(&FakeGw::default()),
+            Some(&FakePub::default()),
+            &request,
+            no_mailer(),
+        )
+        .is_err());
+        assert_eq!(find_invoice(&conn, 1251).unwrap().voided_at, None);
+    }
+
+    #[tokio::test]
+    async fn void_recipients_names_who_would_be_emailed_and_marks_a_guess() {
+        let _config = TempConfig::new();
+        let (_dir, db_path) = seeded_db();
+        let (app, token) = app_for(&db_path);
+        let (status, sent) = get_json(&app, "/api/invoices/1251/void-recipients", &token).await;
+        assert_eq!(status, StatusCode::OK, "{sent}");
+        assert!(!sent["recipients"].as_array().unwrap().is_empty(), "{sent}");
+        assert_eq!(sent["guessed"], true, "no send was recorded: {sent}");
+        assert!(
+            sent["notice"].as_str().unwrap().contains("no record"),
+            "{sent}"
+        );
+
+        let (status, draft) = get_json(&app, "/api/invoices/1252/void-recipients", &token).await;
+        assert_eq!(status, StatusCode::OK, "{draft}");
+        assert_eq!(draft["recipients"], serde_json::json!([]), "{draft}");
+        assert_eq!(draft["guessed"], false);
+    }
+
     /// 1251 is the seeded sent invoice: published, with a live payment link.
     #[test]
     fn voiding_a_sent_invoice_deactivates_its_link_and_republishes_its_page() {
@@ -2499,8 +2716,16 @@ mod tests {
         let gateway = FakeGw::default();
         let publisher = FakePub::default();
 
-        let result = void_with(&conn, 1251, AS_OF, Some(&gateway), Some(&publisher))
-            .expect("the void goes through");
+        let result = void_with(
+            &conn,
+            1251,
+            AS_OF,
+            Some(&gateway),
+            Some(&publisher),
+            &CancelRequest::default(),
+            no_mailer(),
+        )
+        .expect("the void goes through");
 
         assert_eq!(
             *gateway.deactivated.borrow(),
@@ -2526,8 +2751,16 @@ mod tests {
         let conn = open_db(&db_path);
         let publisher = FakePub::default();
 
-        let result = void_with(&conn, 1251, AS_OF, Some(&DeadGw), Some(&publisher))
-            .expect("a failed teardown is not a failed void");
+        let result = void_with(
+            &conn,
+            1251,
+            AS_OF,
+            Some(&DeadGw),
+            Some(&publisher),
+            &CancelRequest::default(),
+            no_mailer(),
+        )
+        .expect("a failed teardown is not a failed void");
 
         let json = serde_json::to_value(&result).expect("serializes");
         assert_eq!(json["status"], "void");
@@ -2553,8 +2786,16 @@ mod tests {
         let (_dir, db_path) = seeded_db();
         let conn = open_db(&db_path);
 
-        let result = void_with(&conn, 1251, AS_OF, None::<&FakeGw>, None::<&FakePub>)
-            .expect("voids with nothing configured");
+        let result = void_with(
+            &conn,
+            1251,
+            AS_OF,
+            None::<&FakeGw>,
+            None::<&FakePub>,
+            &CancelRequest::default(),
+            no_mailer(),
+        )
+        .expect("voids with nothing configured");
 
         let json = serde_json::to_value(&result).expect("serializes");
         assert_eq!(json["status"], "void");
@@ -2578,8 +2819,16 @@ mod tests {
         let publisher = FakePub::default();
 
         // 1248 is paid in full, so the data layer's guard refuses it.
-        let err = void_with(&conn, 1248, AS_OF, Some(&gateway), Some(&publisher))
-            .expect_err("a paid invoice cannot be voided");
+        let err = void_with(
+            &conn,
+            1248,
+            AS_OF,
+            Some(&gateway),
+            Some(&publisher),
+            &CancelRequest::default(),
+            no_mailer(),
+        )
+        .expect_err("a paid invoice cannot be voided");
 
         assert!(gateway.deactivated.borrow().is_empty());
         assert!(publisher.pages.borrow().is_empty());
@@ -2627,14 +2876,17 @@ mod tests {
         let (_dir, db_path) = seeded_db();
         let (app, token) = app_for(&db_path);
 
-        for uri in ["/api/invoices/9999/void", "/api/invoices/9999/pay"] {
-            let (status, body) = post_json(
-                &app,
-                uri,
-                &token,
-                &serde_json::json!({ "date": "2026-03-20" }),
-            )
-            .await;
+        for (uri, request) in [
+            (
+                "/api/invoices/9999/void",
+                serde_json::json!({ "email": false }),
+            ),
+            (
+                "/api/invoices/9999/pay",
+                serde_json::json!({ "date": "2026-03-20" }),
+            ),
+        ] {
+            let (status, body) = post_json(&app, uri, &token, &request).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
             assert_eq!(body["error"]["details"]["reason"], "invoice_not_found");
         }
@@ -3134,12 +3386,14 @@ mod tests {
 
     // The three seams the fakes go through, taken by name: everything else in
     // this module is exercised over HTTP.
-    use super::{pay_with, send_with, sync_with, void_with, PayRequest};
+    use super::{find_invoice, pay_with, send_with, sync_with, void_with, PayRequest};
     use crate::error::{NigelError, Result as NigelResult};
+    use crate::invoicing::gateway::Unavailable;
     use crate::invoicing::gateway::{
         AssetPublisher, Mailer, OutgoingMail, PaidSession, PaymentGateway, PaymentLink,
     };
     use crate::models::{Client, Invoice};
+    use crate::server::routes::CancelRequest;
     use std::cell::RefCell;
 
     #[derive(Default)]

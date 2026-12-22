@@ -319,6 +319,45 @@ pub(super) fn shown_path(full: bool, data_dir: &std::path::Path, relative: &str)
     }
 }
 
+/// What a void or a withdrawal is asked to email. Absent fields email the
+/// people it reaches, opening with the greeting the original went with.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CancelRequest {
+    /// `false` emails nobody.
+    #[serde(default = "emails_by_default")]
+    pub email: bool,
+    /// Replaces the greeting; an empty string sends none.
+    pub message: Option<String>,
+    /// A line of the operator's own, such as "A corrected version will follow."
+    pub note: Option<String>,
+}
+
+fn emails_by_default() -> bool {
+    true
+}
+
+impl Default for CancelRequest {
+    fn default() -> Self {
+        Self {
+            email: true,
+            message: None,
+            note: None,
+        }
+    }
+}
+
+impl CancelRequest {
+    /// A body that may be empty, which reads as every default.
+    pub(super) fn from_body(body: &[u8]) -> crate::server::error::ApiResult<Self> {
+        if body.iter().all(u8::is_ascii_whitespace) {
+            return Ok(Self::default());
+        }
+        serde_json::from_slice(body)
+            .map_err(|e| crate::server::error::ApiError::bad_request(format!("Invalid body: {e}")))
+    }
+}
+
 pub(super) fn not_found_because(err: crate::error::NigelError, reason: &str) -> ApiError {
     match err {
         crate::error::NigelError::NotFound(message) => ApiError::not_found_because(message, reason),

@@ -1260,6 +1260,12 @@ pub const ROUTE_SAMPLES: &[(&str, &str, &str, &str)] = &[
         "{}",
     ),
     (
+        "GET",
+        "/api/invoices/{number}/void-recipients",
+        "/api/invoices/9999/void-recipients",
+        "",
+    ),
+    (
         "POST",
         "/api/invoices/{number}/pay",
         "/api/invoices/1252/pay",
@@ -1343,6 +1349,12 @@ pub const ROUTE_SAMPLES: &[(&str, &str, &str, &str)] = &[
         "/api/documents/{id}/withdraw",
         "/api/documents/999/withdraw",
         "{}",
+    ),
+    (
+        "GET",
+        "/api/documents/{id}/withdraw-recipients",
+        "/api/documents/999/withdraw-recipients",
+        "",
     ),
     (
         "POST",
