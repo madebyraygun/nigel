@@ -993,7 +993,7 @@ describe('nigel-documents-screen', () => {
     const pat = { role: 'signer', name: 'Pat Example', email: 'pat@cedar.test' };
     fake.withdrawAudience = {
       recipients: [pat],
-      opening: 'Hello <their name>,',
+      opening: 'Hi <their first name>,',
       noteCaution: 'Your saved email has no ${note}.',
     };
     const dialog = await answerCancel({ email: false, note: '' });
@@ -1005,7 +1005,7 @@ describe('nigel-documents-screen', () => {
       expect.objectContaining({
         recipients: [pat],
         confirmLabel: 'Withdraw and email',
-        opening: 'Hello <their name>,',
+        opening: 'Hi <their first name>,',
         noteCaution: 'Your saved email has no ${note}.',
       }),
     );
@@ -1017,7 +1017,7 @@ describe('nigel-documents-screen', () => {
   it('withdraw emails the list it showed, and goes ahead unchecked only when asked', async () => {
     const fake = withDetail(documentDetail({ status: 'sent', ...documentFlags('sent') }));
     const pat = { role: 'signer', name: 'Pat Example', email: 'pat@cedar.test' };
-    fake.withdrawAudience = { recipients: [pat], opening: 'Hello <their name>,' };
+    fake.withdrawAudience = { recipients: [pat], opening: 'Hi <their first name>,' };
     fake.withdrawDocumentRefusals = [
       conflictError('document_responses_unchecked', {
         message: 'Document #12 was not withdrawn: its online responses could not be checked (r2 down).',

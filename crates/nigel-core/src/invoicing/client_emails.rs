@@ -423,13 +423,12 @@ pub struct DocumentWithdrawnEmail<'a> {
 
 /// What a withdrawal email says when the online responses could not be
 /// checked first.
-pub const RESPONSES_UNCHECKED_LINE: &str =
-    "If you had already signed it or replied, that response will not go ahead.";
+pub const RESPONSES_UNCHECKED_LINE: &str = "If you've already signed, the document will be voided.";
 
 /// What a voided invoice's email says when Stripe could not be checked for a
 /// payment first.
 pub const PAYMENTS_UNCHECKED_LINE: &str =
-    "If you have already paid it, please reply to this email so we can put it right.";
+    "If you've already paid it, please reply to this email and we'll take care of it.";
 
 /// What a voided invoice's email says once Stripe has been checked.
 pub const NOTHING_OWED_LINE: &str = "Nothing is owed on it.";
@@ -450,7 +449,7 @@ pub fn document_withdrawn_email(
     };
     let opening = match e.greeting {
         Some(text) => fill_placeholders(text, &names),
-        None => hello(e.name),
+        None => names.hi(),
     };
     let values = TemplateValues::from_greeting(&names, Some(&opening), e.sign_off)
         .with("documentTitle", e.title)
@@ -524,7 +523,7 @@ pub fn invoice_voided_email(template: &SavedTemplate, e: &InvoiceVoidedEmail<'_>
     );
     let greeting = match e.greeting {
         Some(text) => fill_placeholders(text, &names),
-        None => hello(e.recipient_name.unwrap_or(e.client_name)),
+        None => names.hi(),
     };
     let values = TemplateValues::from_greeting(&names, Some(&greeting), e.sign_off)
         .with("invoiceNumber", names.invoice_number.clone())

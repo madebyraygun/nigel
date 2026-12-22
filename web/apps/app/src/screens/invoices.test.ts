@@ -699,7 +699,7 @@ describe('nigel-invoices-screen', () => {
       recipients: [pat, ops],
       guessed: true,
       notice: 'These are the contacts today.',
-      opening: 'Hello <their name>,',
+      opening: 'Hi <their first name>,',
       cautions: ['Stripe could not be checked.'],
     };
     fake.cancelEmails = {
@@ -724,7 +724,7 @@ describe('nigel-invoices-screen', () => {
         recipients: [pat, ops],
         caution: 'These are the contacts today.',
         cautions: ['Stripe could not be checked.'],
-        opening: 'Hello <their name>,',
+        opening: 'Hi <their first name>,',
         confirmLabel: 'Void and email',
         withoutEmailLabel: 'Void without email',
       }),
@@ -754,7 +754,7 @@ describe('nigel-invoices-screen', () => {
     fake.voidAudience = {
       recipients: [{ role: 'to', name: null, email: 'ap@acme.test' }],
       guessed: false,
-      opening: 'Hello <their name>,',
+      opening: 'Hi <their first name>,',
       cautions: [],
     };
     await answerCancel({ email: false, note: '' });
@@ -776,7 +776,7 @@ describe('nigel-invoices-screen', () => {
       recipients: [],
       guessed: false,
       nobody: 'Nobody will be emailed: it was not sent from Nigel.',
-      opening: 'Hello <their name>,',
+      opening: 'Hi <their first name>,',
       cautions: [],
     };
     const dialog = await answerCancel({ email: false, note: '' });

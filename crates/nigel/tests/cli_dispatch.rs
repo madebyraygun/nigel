@@ -6457,7 +6457,7 @@ fn document_withdraw_of_a_sent_document_names_who_will_be_emailed_before_refusin
             predicate::str::contains(
                 "It will email:\n  Pat Example <pat@globex.test> (signer)\n  Lee Example <lee@globex.test> (cc)",
             )
-            .and(predicate::str::contains("Opening: Hello <their name>,"))
+            .and(predicate::str::contains("Opening: Hi <their first name>,"))
             .and(predicate::str::contains("could not be checked")),
         )
         .stderr(predicate::str::contains("Pass --yes"));

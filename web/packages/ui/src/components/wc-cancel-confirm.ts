@@ -30,7 +30,7 @@ export interface CancelConfirmOptions {
   caution?: string;
   /** What else to know before confirming, shown whether or not anyone is emailed. */
   cautions?: string[];
-  /** How the email opens, e.g. "Hello <their name>,". */
+  /** How the email opens, e.g. "Hi <their first name>,". */
   opening?: string;
   /** Shown under the note once one is typed: a saved template that leaves it out. */
   noteCaution?: string;

@@ -1793,7 +1793,7 @@ Its body is optional and says what to email; an empty body is the same as `{}`:
 | Field | Meaning |
 | --- | --- |
 | `email` | `false` emails nobody. `true` emails whoever it reaches, a guessed list included. Absent emails them too, but refuses a guessed list (`409 void_audience_guessed`) and voids nothing |
-| `message` | Replaces "Hello" and the recipient's name; `""` sends no greeting |
+| `message` | Replaces "Hi" and the recipient's first name; `""` sends no greeting |
 | `note` | A line added to the email, at most 1,000 characters |
 | `expected` | The addresses the confirmation showed, `[]` when it showed nobody. When given, a different list now is `409 cancel_recipients_changed`, naming it, and nothing is voided |
 
@@ -2359,8 +2359,8 @@ document that was never sent emails nobody. The online responses of any
 document with a sent version are synced first. One found accepted is refused as
 `409 document_accepted`. When the responses cannot be checked, or one arrived
 that could not be recorded, the withdrawal is `409 document_responses_unchecked`
-unless `skipResponseCheck` is `true`, and then the email says a response already
-given will not go ahead. A response the check recorded without stopping the
+unless `skipResponseCheck` is `true`, and then the email says the document will
+be voided if they've already signed. A response the check recorded without stopping the
 withdrawal, such as a change request, is listed in `warnings`. `GET
 /api/documents/:id/withdraw-recipients` answers `recipients`, in that order,
 with `nobody`, `opening` and `noteCaution` as for void, for the confirmation to

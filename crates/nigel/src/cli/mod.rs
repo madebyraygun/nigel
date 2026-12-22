@@ -714,7 +714,7 @@ pub enum InvoiceCommands {
         /// Void without confirmation (required when stdin is not a TTY)
         #[arg(long)]
         yes: bool,
-        /// Open the email with this greeting instead of "Hello" and their name
+        /// Open the email with this greeting instead of "Hi" and their first name
         #[arg(long, value_name = "TEXT")]
         message: Option<String>,
         /// Send the email with no greeting
@@ -1007,7 +1007,7 @@ pub enum DocumentCommands {
         /// Withdraw without confirmation (required when stdin is not a TTY)
         #[arg(long)]
         yes: bool,
-        /// Open the email with this greeting instead of "Hello" and their name
+        /// Open the email with this greeting instead of "Hi" and their first name
         #[arg(long, value_name = "TEXT")]
         message: Option<String>,
         /// Send the email with no greeting
@@ -1020,7 +1020,7 @@ pub enum DocumentCommands {
         #[arg(long = "no-email", conflicts_with_all = ["message", "no_message", "note"])]
         no_email: bool,
         /// Withdraw even when the online responses cannot be checked first;
-        /// the emails then say a response already given will not go ahead
+        /// the emails then say the document will be voided if they have already signed
         #[arg(long = "skip-response-check")]
         skip_response_check: bool,
     },

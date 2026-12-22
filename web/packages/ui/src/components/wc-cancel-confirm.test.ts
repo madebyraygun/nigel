@@ -66,11 +66,11 @@ describe('wc-cancel-confirm', () => {
 
   it('shows how the email opens and every caution', async () => {
     const { el } = await opened({
-      opening: 'Hello <their name>,',
+      opening: 'Hi <their first name>,',
       cautions: ['Stripe could not be checked.'],
     });
     expect(find(el, '[data-opening]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      'The email opens: Hello <their name>,',
+      'The email opens: Hi <their first name>,',
     );
     expect(find(el, '[data-cautions]')?.getAttribute('message')).toBe(
       'Stripe could not be checked.',

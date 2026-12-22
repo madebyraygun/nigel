@@ -3246,7 +3246,7 @@ mod tests {
         let result = result.expect("withdraws");
         assert_eq!(result.emails.as_ref().unwrap().emailed.len(), 2);
         for mail in mailer.sent.borrow().iter() {
-            assert!(mail.text.starts_with("Hello "), "{}", mail.text);
+            assert!(mail.text.starts_with("Hi "), "{}", mail.text);
             assert!(!mail.text.contains("sign by Friday"), "{}", mail.text);
             assert!(
                 mail.text.contains("\n\nA corrected version will follow.\n"),

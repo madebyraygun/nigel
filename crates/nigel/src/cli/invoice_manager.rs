@@ -4282,7 +4282,7 @@ mod tests {
             );
             let bodies = mail.bodies.borrow();
             assert_eq!(bodies.len(), 1, "{:?}", mgr.status_message);
-            assert!(bodies[0].starts_with("Hello "), "{}", bodies[0]);
+            assert!(bodies[0].starts_with("Hi,\n\nInvoice #"), "{}", bodies[0]);
             assert!(!bodies[0].contains("please pay"), "{}", bodies[0]);
             assert!(
                 bodies[0].contains("Nothing is owed on it."),

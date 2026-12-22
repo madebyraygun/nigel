@@ -2769,7 +2769,7 @@ mod tests {
         assert!(
             sent[0]
                 .2
-                .contains("has been cancelled. Nothing is owed on it."),
+                .contains("has been canceled. Nothing is owed on it."),
             "{}",
             sent[0].2
         );
@@ -2783,7 +2783,11 @@ mod tests {
             "{}",
             sent[0].2
         );
-        assert!(sent[0].2.starts_with("Hello "), "{}", sent[0].2);
+        assert!(
+            sent[0].2.starts_with("Hi,\n\nInvoice #"),
+            "a contact with no name is greeted without one: {}",
+            sent[0].2
+        );
     }
 
     #[test]
@@ -3092,7 +3096,7 @@ mod tests {
             "{sent}"
         );
 
-        assert_eq!(sent["opening"], "Hello <their name>,", "{sent}");
+        assert_eq!(sent["opening"], "Hi <their first name>,", "{sent}");
         assert!(
             sent["cautions"][0]
                 .as_str()

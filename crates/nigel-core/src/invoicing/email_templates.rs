@@ -336,7 +336,7 @@ impl EmailKind {
                 "Awaiting signature: ${documentTitle} for ${companyName}"
             }
             EmailKind::DocumentWithdrawn => "Withdrawn: ${documentTitle} for ${companyName}",
-            EmailKind::InvoiceVoided => "Cancelled: invoice #${invoiceNumber} from ${companyName}",
+            EmailKind::InvoiceVoided => "Canceled: invoice #${invoiceNumber} from ${companyName}",
         }
     }
 
@@ -354,7 +354,7 @@ impl EmailKind {
             EmailKind::DocumentReminder => "${greeting}\n\nThis is a quick reminder that ${documentName}, sent on ${sentDate}, is still waiting for ${waitingFor}. You can review it and respond using your link below.\n\n${documentLink}\n\nIf you've already responded, thank you, and please ignore this.\n\n${signOff}",
             EmailKind::DocumentReminderCc => "${greeting}\n\n${documentName}, sent on ${sentDate}, is still waiting for ${signerName}'s signature, and we've sent them a reminder. You are copied for your records, so there is nothing for you to do. Your read-only copy is at the link below.\n\n${ccLink}\n\n${signOff}",
             EmailKind::DocumentWithdrawn => "${greeting}\n\n${companyName} has withdrawn ${documentName}, which was sent to you on ${sentDate}, so it will not be signed. There is nothing more for you to do.\n\n${responseStatus}\n\n${note}\n\n${signOff}",
-            EmailKind::InvoiceVoided => "${greeting}\n\nInvoice #${invoiceNumber} for ${invoiceTotal}, sent on ${sentDate}, has been cancelled. ${owedStatus}\n\n${payLinkStatus}\n\n${note}\n\n${signOff}",
+            EmailKind::InvoiceVoided => "${greeting}\n\nInvoice #${invoiceNumber} for ${invoiceTotal}, sent on ${sentDate}, has been canceled. ${owedStatus}\n\n${payLinkStatus}\n\n${note}\n\n${signOff}",
         }
     }
 
@@ -481,7 +481,7 @@ impl EmailKind {
                 "\u{201c}Nothing is owed on it.\u{201d} once Stripe has been checked for a payment, or a line asking the client to reply if they have already paid when it could not be."
             }
             (_, "responseStatus") => {
-                "Nothing once the online responses have been checked; when they could not be, a line saying that a response already given will not go ahead."
+                "Nothing once the online responses have been checked; when they could not be, a line saying that if they've already signed, the document will be voided."
             }
             (_, "note") => "The line you add when cancelling, or nothing when you add none.",
             _ => "",

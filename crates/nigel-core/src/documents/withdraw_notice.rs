@@ -108,10 +108,10 @@ impl ResponseCheck {
     pub fn caution(&self) -> Option<String> {
         match self {
             ResponseCheck::Unchecked(why) => Some(format!(
-                "The online responses could not be checked ({why}); someone may already have signed. The emails will say that a response already given will not go ahead."
+                "The online responses could not be checked ({why}); someone may already have signed. The emails will say that if they've already signed, the document will be voided."
             )),
             ResponseCheck::Unrecorded(lines) => Some(format!(
-                "A response arrived that Nigel could not record: {} The emails will say that a response already given will not go ahead.",
+                "A response arrived that Nigel could not record: {} The emails will say that if they've already signed, the document will be voided.",
                 lines.join(" ")
             )),
             _ => None,
@@ -184,7 +184,7 @@ pub fn response_caution(conn: &Connection) -> Option<String> {
             "responseStatus",
         ),
         "responseStatus",
-        "it cannot tell the signer that a response already given will not go ahead",
+        "it cannot tell the signer that the document will be voided if they've already signed",
     )
 }
 

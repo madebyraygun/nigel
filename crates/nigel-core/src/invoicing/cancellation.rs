@@ -13,7 +13,7 @@ use crate::invoicing::mailgun::format_address;
 /// How a cancellation email opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Opening {
-    /// "Hello" and the recipient's name.
+    /// "Hi" and the recipient's first name.
     Plain,
     /// No greeting at all.
     Without,
@@ -48,7 +48,7 @@ impl Opening {
     /// The opening as a confirmation shows it.
     pub fn describe(&self) -> String {
         match self {
-            Opening::Plain => "Hello <their name>,".to_string(),
+            Opening::Plain => "Hi <their first name>,".to_string(),
             Opening::Without => "no greeting".to_string(),
             Opening::Custom(text) => text.clone(),
         }

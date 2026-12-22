@@ -525,7 +525,7 @@ fn the_withdrawn_email_names_the_document_and_carries_the_note_only_when_there_i
     assert_eq!(email.subject, "Withdrawn: Website rebuild for Initech");
     assert_eq!(
         email.body,
-        "Hello Pat Example,\n\nInitech has withdrawn Website rebuild (version 2), which was sent to you on November 12, 2026, so it will not be signed. There is nothing more for you to do.\n\nA corrected version will follow.\n\nThanks,\nInitech\n"
+        "Hi Pat,\n\nInitech has withdrawn Website rebuild (version 2), which was sent to you on November 12, 2026, so it will not be signed. There is nothing more for you to do.\n\nA corrected version will follow.\n\nThanks,\nInitech\n"
     );
     assert_eq!(
         withdrawn(Some("Hi ${firstName},"), None).body,
@@ -557,7 +557,7 @@ fn a_withdrawn_email_whose_responses_were_not_checked_says_what_becomes_of_one()
     );
     assert_eq!(
         email.body,
-        "Hello Pat Example,\n\nInitech has withdrawn Website rebuild, which was sent to you on November 12, 2026, so it will not be signed. There is nothing more for you to do.\n\nIf you had already signed it or replied, that response will not go ahead.\n"
+        "Hi Pat,\n\nInitech has withdrawn Website rebuild, which was sent to you on November 12, 2026, so it will not be signed. There is nothing more for you to do.\n\nIf you've already signed, the document will be voided.\n"
     );
 }
 
@@ -593,7 +593,7 @@ fn voided_with(
 fn the_voided_email_opens_plainly_unless_a_greeting_is_given() {
     assert!(voided_with(PayLinkState::Off, true, None, None)
         .body
-        .starts_with("Hello Pat Example,\n\nInvoice #1001"));
+        .starts_with("Hi Pat,\n\nInvoice #1001"));
     assert!(voided_with(PayLinkState::Off, true, Some(""), None)
         .body
         .starts_with("Invoice #1001"));
@@ -604,7 +604,7 @@ fn a_voided_email_whose_payments_were_not_checked_never_says_nothing_is_owed() {
     let body = voided_with(PayLinkState::StillLive, false, None, None).body;
     assert!(!body.contains("Nothing is owed"), "{body}");
     assert!(
-        body.contains("has been cancelled. If you have already paid it, please reply to this email so we can put it right.\n\nPlease don't pay through the link in the earlier email."),
+        body.contains("has been canceled. If you've already paid it, please reply to this email and we'll take care of it.\n\nPlease don't pay through the link in the earlier email."),
         "{body}"
     );
 }
@@ -612,10 +612,10 @@ fn a_voided_email_whose_payments_were_not_checked_never_says_nothing_is_owed() {
 #[test]
 fn the_voided_email_says_nothing_is_owed_and_only_claims_the_link_is_off_when_it_is() {
     let off = voided(PayLinkState::Off, Some("A corrected invoice will follow."));
-    assert_eq!(off.subject, "Cancelled: invoice #1001 from Initech");
+    assert_eq!(off.subject, "Canceled: invoice #1001 from Initech");
     assert_eq!(
         off.body,
-        "Hi Pat,\n\nInvoice #1001 for $1,350.00, sent on November 2, 2026, has been cancelled. Nothing is owed on it.\n\nThe payment link has been turned off.\n\nA corrected invoice will follow.\n\nThanks,\nInitech"
+        "Hi Pat,\n\nInvoice #1001 for $1,350.00, sent on November 2, 2026, has been canceled. Nothing is owed on it.\n\nThe payment link has been turned off.\n\nA corrected invoice will follow.\n\nThanks,\nInitech"
     );
     let live = voided(PayLinkState::StillLive, None);
     assert!(

@@ -30,7 +30,7 @@ const preview: Preview = {
           heading="Withdraw document #4?"
           message="Its pages are replaced with a withdrawn notice. This cannot be undone."
           .recipients=${document}
-          opening="Hello <their name>,"
+          opening="Hi <their first name>,"
           confirm-label="Withdraw and email"
           without-email-label="Withdraw without email"
           alone-label="Withdraw document"
@@ -61,7 +61,7 @@ const preview: Preview = {
           .cautions=${[
             'Stripe could not be checked for a payment against this invoice (stripe_secret_key is not configured). If the client has already paid, voiding it leaves that payment unrecorded, and the email will not say that nothing is owed.',
           ]}
-          opening="Hello <their name>,"
+          opening="Hi <their first name>,"
           note-caution="Your saved “Invoice voided” email has no \${note}, so the note will not be in it. Add it in Settings → Emails or with \`nigel email set\`."
           confirm-label="Void and email"
           without-email-label="Void without email"

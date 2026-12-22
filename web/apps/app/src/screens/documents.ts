@@ -894,7 +894,7 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
             unrecordedResponses(error).length > 0
               ? 'A response could not be recorded'
               : 'Responses could not be checked',
-          message: `${documentsGuardrailMessage(error)} If you go ahead, the email will say that any response already given will not go ahead.`,
+          message: `${documentsGuardrailMessage(error)} If you go ahead, the email will say that if they've already signed, the document will be voided.`,
           confirmLabel: 'Withdraw anyway',
           variant: 'danger',
         });

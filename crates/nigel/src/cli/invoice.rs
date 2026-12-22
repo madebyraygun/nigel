@@ -2219,7 +2219,7 @@ mod tests {
             let mail = Mail::default();
             run(&conn, &invoice, &crate::cli::CancelArgs::default(), &mail).unwrap();
             let body = &mail.bodies.borrow()[0];
-            assert!(body.starts_with("Hello Pat Example,\n\n"), "{body}");
+            assert!(body.starts_with("Hi Pat,\n\n"), "{body}");
             assert!(!body.contains("please pay"), "{body}");
 
             let (_d, conn) = test_conn();
@@ -2314,7 +2314,7 @@ mod tests {
             };
             let plan = plan_void(&conn, &invoice, &args, PaymentCheck::Clear).unwrap();
             let lines = plan.confirmation(&conn, &invoice, &args).join("\n");
-            assert!(lines.contains("Opening: Hello <their name>,"), "{lines}");
+            assert!(lines.contains("Opening: Hi <their first name>,"), "{lines}");
             assert!(lines.contains("has no ${note}"), "{lines}");
         }
     }

@@ -1419,7 +1419,7 @@ export interface VoidRecipients {
   notice?: string;
   /** The sentence saying why nobody would be emailed, when `recipients` is empty. */
   nobody?: string;
-  /** How the email opens unless a message replaces it, e.g. "Hello <their name>,". */
+  /** How the email opens unless a message replaces it, e.g. "Hi <their first name>,". */
   opening: string;
   /** What to know before confirming, such as Stripe that could not be checked. */
   cautions: string[];

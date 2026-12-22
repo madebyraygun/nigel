@@ -603,8 +603,9 @@ the web UI.
 
 Voiding an invoice sent from Nigel emails the people it went to, in the
 `invoice-voided` template: one message, to the same To with the same people
-copied. It opens with "Hello" and the recipient's name, says the invoice is
-cancelled and nothing is owed on it, and says the payment link is off only when
+copied. It opens with "Hi" and the recipient's first name ("Hi," when the
+contact has no name), says the invoice has been canceled and nothing is owed on
+it, and says the payment link is off only when
 the teardown above turned it off. An invoice that was never sent, or was not
 sent from Nigel (one imported from InvoiceShelf, say), emails nobody, and so
 does a void that cannot email anyone. A paid or part-paid invoice cannot be
@@ -612,7 +613,7 @@ voided at all.
 
 ```bash
 nigel invoice void 1248 --note "A corrected invoice will follow."
-nigel invoice void 1248 --message "Hi Pat,"   # open with this instead of "Hello" and their name
+nigel invoice void 1248 --message "Hi Pat,"   # open with this instead of "Hi" and their first name
 nigel invoice void 1248 --no-message          # no greeting
 nigel invoice void 1248 --no-email            # email nobody
 nigel invoice void 1248 --yes --email-guessed # email a guessed list without asking
@@ -1045,15 +1046,15 @@ email exists to deliver. A template without it is refused.
 lines (`${invoiceDetails}`, `${lineItems}`, `${totals}`, `${notes}`, `${terms}`,
 `${paymentInstructions}`, `${ccLine}`, `${signedBy}`, `${note}`) belong in the body only.
 `${note}` is the line given with `--note` when cancelling, or nothing. In the
-two cancellation emails, `${greeting}` is "Hello" and the recipient's name
-unless `--message` or `--no-message` says otherwise; it is never the message
+two cancellation emails, `${greeting}` is "Hi" and the recipient's first name,
+taken as `${firstName}` takes it, or "Hi," when they have no name, unless `--message` or `--no-message` says otherwise; it is never the message
 the invoice or document was sent with.
 `${owedStatus}` reads "Nothing is owed on it." when Stripe was checked for a
-payment or the invoice has no link, and "If you have already paid it, please
-reply to this email so we can put it right." when Stripe could not be checked.
+payment or the invoice has no link, and "If you've already paid it, please
+reply to this email and we'll take care of it." when Stripe could not be checked.
 `${responseStatus}` is empty unless the withdrawal went ahead without checking
-online responses, when it reads "If you had already signed it or replied, that
-response will not go ahead."
+online responses, when it reads "If you've already signed, the document will
+be voided."
 `${payLinkStatus}` reads "The payment link has been turned off." only when
 the void turned it off; when it could not, or the published page is still
 live, it reads "Please don't pay through the link in the earlier email.", and
@@ -2892,20 +2893,22 @@ checked (the response store is not configured, or cannot be reached), or a
 response arrived that Nigel could not record (an acceptance after a change
 request, say), withdraw refuses, names what it found, and names
 `--skip-response-check`, which goes ahead without the check. Withdrawing
-can be urgent, so the flag is there; the email then adds "If you had already
-signed it or replied, that response will not go ahead." A response the check
+can be urgent, so the flag is there; the email then adds "If you've already
+signed, the document will be voided." A signature that turns up afterwards is
+never recorded: the document stays withdrawn, nobody is told it was accepted,
+and no signed copy goes out. A response the check
 records without stopping the withdrawal, such as a change request, is listed
 after it.
 
 ```bash
 nigel document withdraw 3 --note "A corrected version will follow."
-nigel document withdraw 3 --message "Hi Pat,"     # open with this instead of "Hello" and their name
+nigel document withdraw 3 --message "Hi Pat,"     # open with this instead of "Hi" and their first name
 nigel document withdraw 3 --no-email              # email nobody
 nigel document withdraw 3 --skip-response-check   # withdraw without checking online responses
 ```
 
-The signer and collaborators are greeted with "Hello" and their name;
-`--message` replaces it and `--no-message` drops it. A CC is greeted by name.
+The signer and collaborators are greeted with "Hi" and their first name, or
+"Hi," when they have no name; `--message` replaces it and `--no-message` drops it. A CC is greeted by name.
 The list is read before the prompt, and if it has changed by the time the
 withdrawal runs, withdraw refuses and prints the new one. A failed email is a
 warning naming the person and never undoes the withdrawal; a timeout is

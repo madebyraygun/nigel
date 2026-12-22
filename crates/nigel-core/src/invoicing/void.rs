@@ -1217,8 +1217,8 @@ mod tests {
         let (to, cc, subject, text) = &sent[0];
         assert_eq!(to, "Pat Example <pat@acme.test>");
         assert_eq!(cc, &["ops@acme.test".to_string()]);
-        assert_eq!(subject, "Cancelled: invoice #1248 from Initech");
-        assert!(text.starts_with("Hello Pat Example,\n\nInvoice #1248 for $100.00, sent on August 4, 2026, has been cancelled. Nothing is owed on it.\n\nThe payment link has been turned off.\n\nA corrected invoice will follow."), "{text}");
+        assert_eq!(subject, "Canceled: invoice #1248 from Initech");
+        assert!(text.starts_with("Hi Pat,\n\nInvoice #1248 for $100.00, sent on August 4, 2026, has been canceled. Nothing is owed on it.\n\nThe payment link has been turned off.\n\nA corrected invoice will follow."), "{text}");
         assert_eq!(get_invoice(&conn, id).unwrap().status, "void");
     }
 
@@ -1236,10 +1236,7 @@ mod tests {
         let mail = FakeMail::default();
         void_and_notify(&conn, id, Some(&FakeGw::default()), &mail);
         let text = &mail.sent.borrow()[0].3;
-        assert!(
-            text.starts_with("Hello Pat Example,\n\nInvoice #1248"),
-            "{text}"
-        );
+        assert!(text.starts_with("Hi Pat,\n\nInvoice #1248"), "{text}");
         assert!(!text.contains("please pay"), "{text}");
     }
 
