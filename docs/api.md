@@ -1436,7 +1436,8 @@ refused with `423 locked` until an encrypted database is unlocked. Three are
 | `/api/invoices/:number` | `PATCH` | `issueDate?`, `dueDate?`, `currency?`, `notes?`, `terms?`, `items?` | `InvoiceDetail` |
 | `/api/invoices/:number` | `DELETE` | — | `{ id, deleted }` |
 | `/api/invoices/:number/duplicate` | `POST` | — | `InvoiceDetail` (`201`) |
-| `/api/invoices/:number/void` | `POST` | — | `VoidResult` |
+| `/api/invoices/:number/void` | `POST` | `email?`, `message?`, `note?` (or no body) | `VoidResult` |
+| `/api/invoices/:number/void-recipients` | `GET` | — | `{ recipients, guessed, notice? }` |
 | `/api/invoices/:number/pay` | `POST` | `date`, `amount?`, `method?` | `PayResult` |
 | `/api/invoices/:number/reminders` | `PUT` | `enabled` | `InvoiceDetail` |
 | `/api/invoices/:number/send` | `POST` | `confirm` (must be `true`), `greeting?` | `SendResult` (with `configWarnings` and `warnings`) |
@@ -1452,7 +1453,8 @@ refused with `423 locked` until an encrypted database is unlocked. Three are
 | `/api/documents/:id/request-changes` | `POST` | `name`, `note`, `date?` | `DocumentActionResult` |
 | `/api/documents/:id/decline` | `POST` | `note?`, `date?` | `DocumentActionResult` |
 | `/api/documents/:id/countersign` | `POST` | `name`, `title?`, `date?` | `DocumentActionResult` |
-| `/api/documents/:id/withdraw` | `POST` | `{}` | `DocumentActionResult` |
+| `/api/documents/:id/withdraw` | `POST` | `email?`, `message?`, `note?` | `DocumentActionResult` with `emails` |
+| `/api/documents/:id/withdraw-recipients` | `GET` | — | `{ recipients }` |
 | `/api/documents/:id/signing-record` | `POST` | `{}` | `DocumentActionResult` with `published` |
 | `/api/document-kinds/:id/reactivate` | `POST` | — | `DocumentKind`; `409 already_active` for an active kind, `404 kind_not_found` for none |
 | `/api/documents/sync` | `POST` | — | `DocumentSyncReport`, plus `noticeWarnings` when any |
@@ -1784,9 +1786,18 @@ not there, and `409 client_archived` when the source's client has been archived.
 
 #### Voiding and paying
 
-`POST /api/invoices/:number/void` takes no body. It writes `voidedAt` and lets
-the status derive from it; `void` is terminal, so the returned detail has every
-`can*` flag false.
+`POST /api/invoices/:number/void` writes `voidedAt` and lets the status derive
+from it; `void` is terminal, so the returned detail has every `can*` flag false.
+Its body is optional and says what to email; an empty body is the same as `{}`:
+
+| Field | Meaning |
+| --- | --- |
+| `email` | `false` emails nobody. Default `true` |
+| `message` | Replaces the greeting the invoice was sent with; `""` sends none |
+| `note` | A line added to the email, at most 1,000 characters |
+
+A note or greeting that would be refused is a `400`, before the invoice is
+voided. Any other field is a `400`.
 
 It also **tears down what the invoice published** — deactivating the Stripe
 payment link and replacing the published page with a voided notice — which makes
@@ -1805,6 +1816,30 @@ A void that could not reach Stripe is therefore a `200`, not a `502`: the
 cancellation happened, and a failed request would both misdescribe it and
 withhold the URL somebody has to open. Which half runs depends on what is
 configured — see the matrix in `docs/invoicing.md`.
+
+After the teardown, a sent invoice emails whoever it was sent to (see
+[who void emails](invoicing.md#who-void-emails)), and `VoidResult` always
+carries `emails`, the report a withdrawal carries too:
+
+```json
+{
+  "emailed": [{ "role": "to", "name": "Pat Example", "email": "pat@acme.test" }],
+  "notEmailed": [{ "role": "cc", "name": null, "email": "ops@acme.test", "reason": "mailgun 500" }],
+  "skipped": false,
+  "notes": []
+}
+```
+
+`skipped` is `true` when the body asked for no email. `notEmailed` names each
+person whose email failed, and everyone when no mailer is configured; the void
+stands either way. `notes` holds anything else about how the emails were
+written, such as a saved template that could not be used.
+
+`GET /api/invoices/:number/void-recipients` names who a void would email,
+before it is confirmed: `recipients` (each `role`, `name`, `email`), empty for
+an invoice that was never sent. `guessed` is `true` when the invoice was sent
+before Nigel recorded who each send went to, so the list is the client's
+contacts today; `notice` then carries the sentence to show beside it.
 
 ```json
 { "date": "2026-03-14", "amount": 500.0, "method": "ach" }
@@ -2299,10 +2334,17 @@ the published page:
 | `request-changes` | `name`, `note`, `date?` | A change request, `note` 1 to 4000 characters |
 | `decline` | `note?`, `date?` | The client declining; the document is `declined` and terminal |
 | `countersign` | `name`, `date?` | The company's countersignature on an accepted document; it becomes `executed`, and the signing record and the signed-copy email follow |
-| `withdraw` | `{}` | The document withdrawn; every published page becomes a withdrawn notice |
+| `withdraw` | `email?`, `message?`, `note?` | The document withdrawn; every published page becomes a withdrawn notice, and everyone on the latest sent version is emailed |
 
 `date` is `YYYY-MM-DD` or an RFC 3339 instant and defaults to today; one that
-does not parse is `400`, checked before anything is recorded. A manual response
+does not parse is `400`, checked before anything is recorded.
+
+`withdraw` takes the same `email`, `message` and `note` as void, and answers
+the same `emails` report beside the document. It emails the signer and each
+collaborator of the latest sent version, and each CC with their own link; a
+document that was never sent emails nobody. `GET
+/api/documents/:id/withdraw-recipients` answers `{ recipients }`, in that
+order, for the confirmation to name. A manual response
 is bound to the SHA-256 checksum of the latest sent version, as an online one
 is.
 
@@ -2762,10 +2804,11 @@ Every email Nigel sends a client has a subject and body template; see
 [email templates](invoicing.md#email-templates) for the emails, their
 placeholders and how a template fills. `{key}` is one of `invoice`,
 `reminder`, `document-signer`, `document-collaborator`, `document-cc`,
-`cc-declined`, `cc-withdrawn`, `signed`, `document-reminder` and
-`document-reminder-cc`; any other is a `404`.
+`cc-declined`, `cc-withdrawn`, `signed`, `document-reminder`,
+`document-reminder-cc`, `document-withdrawn` and `invoice-voided`; any other
+is a `404`.
 
-`GET /api/settings/emails` lists all ten in that order:
+`GET /api/settings/emails` lists all twelve in that order:
 
 ```json
 {

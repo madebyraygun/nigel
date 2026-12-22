@@ -592,6 +592,36 @@ every extra line you do see names something that is still out there. The same
 sentences appear in the dashboard's invoice screen and on the void response in
 the web UI.
 
+### Who void emails
+
+A sent invoice's void emails the people the invoice went to, in the
+`invoice-voided` template: one message, to the same To with the same people
+copied. It says the invoice is cancelled and nothing is owed on it, and says
+the payment link is off only when the teardown above turned it off. An
+invoice that was never sent emails nobody, and so does a void that cannot
+email anyone; a paid or part-paid invoice cannot be voided at all.
+
+```bash
+nigel invoice void 1248 --note "A corrected invoice will follow."
+nigel invoice void 1248 --message "Hi Pat,"   # replace the greeting
+nigel invoice void 1248 --no-message          # no greeting
+nigel invoice void 1248 --no-email            # email nobody
+```
+
+Every send records who it went to. An invoice sent before Nigel kept that
+record falls back to the client's contacts today, worked out the way a send
+does it, and the confirmation says so: check the names, or pass `--no-email`.
+The greeting is the one the invoice was sent with, else the saved invoice
+greeting.
+
+Before the prompt, void prints who it will email, or why nobody. The void is
+committed and the teardown runs first; a failed email is a warning naming the
+person, and never undoes the void. Afterwards it prints `Emailed …` and a
+warning for each person who could not be. The dashboard's invoice screen lists
+the same people, with `y` to void and email and `e` to void without email; the
+web UI's void dialog lists them, takes an optional note, and has a **Void
+without email** button.
+
 ## Deleting a draft entered by mistake
 
 ```bash
@@ -933,7 +963,9 @@ an email with nothing saved goes out in the built-in wording.
 | Document to a collaborator | `document-collaborator` | A document is sent to a collaborator for review |
 | Document to someone copied | `document-cc` | A document is sent, to each [CC](#ccs) |
 | Declined, to someone copied | `cc-declined` | The signer declines |
-| Withdrawn, to someone copied | `cc-withdrawn` | You withdraw a sent document |
+| Withdrawn, to someone copied | `cc-withdrawn` | You withdraw a sent document, to each [CC](#ccs) |
+| Withdrawn, to the signer and collaborators | `document-withdrawn` | You withdraw a sent document, to the signer and each collaborator |
+| Invoice voided | `invoice-voided` | You void a sent invoice, to whoever it was emailed to |
 | Signed copy | `signed` | The document is fully signed |
 | Document reminder | `document-reminder` | You run `nigel document remind` on a sent document, to the signer and each collaborator |
 | Document reminder, to someone copied | `document-reminder-cc` | The same reminder, to each [CC](#ccs) |
@@ -968,12 +1000,20 @@ email exists to deliver. A template without it is refused.
 | Document to the signer | `${documentTitle}`, `${version}`, `${ccLine}`, **`${signingLink}`** |
 | Document to a collaborator | `${documentTitle}`, `${version}`, `${ccLine}`, **`${reviewLink}`** |
 | Document to someone copied | `${documentTitle}`, `${version}`, `${signerName}`, `${ccLine}`, **`${ccLink}`** |
-| Declined / Withdrawn, to someone copied | `${documentTitle}`, `${version}`, `${ccLink}` |
+| Declined, to someone copied | `${documentTitle}`, `${version}`, `${ccLink}` |
+| Withdrawn, to someone copied | `${documentTitle}`, `${version}`, `${ccLink}`, `${note}` |
+| Withdrawn, to the signer and collaborators | `${documentTitle}`, `${documentName}`, `${version}`, `${sentDate}`, `${note}` |
+| Invoice voided | `${invoiceNumber}`, `${invoiceTotal}`, `${sentDate}`, `${payLinkStatus}`, `${note}` |
 | Signed copy | `${documentTitle}`, `${version}`, `${attached}`, `${signedBy}`, `${documentLink}` |
 
 `${greeting}`, `${signOff}`, `${subject}` and the blocks that run to several
 lines (`${invoiceDetails}`, `${lineItems}`, `${totals}`, `${notes}`, `${terms}`,
-`${paymentInstructions}`, `${ccLine}`, `${signedBy}`) belong in the body only.
+`${paymentInstructions}`, `${ccLine}`, `${signedBy}`, `${note}`) belong in the body only.
+`${note}` is the line given with `--note` when cancelling, or nothing.
+`${payLinkStatus}` reads "The payment link has been turned off." only when
+the void turned it off; when it could not, or the published page is still
+live, it reads "Please don't pay through the link in the earlier email.", and
+it is empty for an invoice that never had a link.
 A paragraph is left out when every placeholder in it comes out empty and it
 has no other words, except a label at its start: up to three words ending in
 a colon (`:`), with no other colon, before every placeholder.
@@ -1029,7 +1069,7 @@ so an hourly timer or a rerun does not repeat it; every run still prints the
 notice. The next reminder run sends the held reminders once the template is
 fixed. A scheduled send that went ahead despite something, such as a subject
 that gave way to the built-in one, prints it under its invoice. The emails that report something
-already recorded (declined, withdrawn, signed) go in the built-in wording
+already recorded (declined, withdrawn, voided, signed) go in the built-in wording
 instead, with a warning.
 
 ```bash
@@ -2551,7 +2591,7 @@ Each CC gets:
 | The version is sent, once the send is recorded | `Sent for signature: <title> for <company>` | That it went to the signer for signature, their read-only link and the PDF. The saved greeting is not used: it is written to the people asked to respond. A CC who cannot be emailed is a warning in the send's result, with their link; the send stands |
 | It is executed | `Signed: <title> for <company>` | The confirmation every recipient gets, with the executed copy carrying the **redacted** signing record, as a collaborator's does |
 | It is declined | `Declined: <title> for <company>` | That it will not be signed, and their link. The decline note is not quoted |
-| It is withdrawn | `Withdrawn: <title> for <company>` | The same, saying it was withdrawn |
+| It is withdrawn | `Withdrawn: <title> for <company>` | The same, saying it was withdrawn, with the note given when withdrawing |
 
 A change request sends a CC no email; their page shows it.
 
@@ -2791,7 +2831,23 @@ record or the executed copy was not published.
 
 `withdraw` is terminal and works from `draft`, `sent` and `changes_requested`.
 It replaces every published page with a withdrawn notice and closes the
-manifest. It asks first; `--yes` skips the question.
+manifest, then emails everyone on the latest sent version: the signer and each
+collaborator in the `document-withdrawn` template, and each CC in
+`cc-withdrawn`. A document back at draft after a revision emails the people on
+the version that last went out; one that was never sent emails nobody. Before
+asking, it prints who it will email; `--yes` skips the question, and without a
+terminal it prints the list and refuses.
+
+```bash
+nigel document withdraw 3 --note "A corrected version will follow."
+nigel document withdraw 3 --message "Hi Pat,"   # replace the greeting
+nigel document withdraw 3 --no-email            # email nobody
+```
+
+The signer and collaborators are greeted as the version was sent, else with
+the saved document greeting; `--message` replaces it and `--no-message` drops
+it. A CC is greeted by name. A failed email is a warning naming the person and
+never undoes the withdrawal; the command prints `Emailed …` for the rest.
 
 The published pages and the manifest are updated on a best-effort basis after
 the change is recorded. If R2 is unreachable the command still succeeds and prints
