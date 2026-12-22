@@ -52,7 +52,8 @@ PDF or text, and from the CLI to JSON as well.
 Draft invoices for your clients, publish each one as a web page and PDF, and email it with
 a Stripe payment link. Payments come back from Stripe, or are recorded by hand. Put a
 retainer on a recurring schedule, and send payment reminders on a cadence around the due
-date. Reminders are off until you turn them on. Your letterhead appears on the page and
+date. Reminders are off until you turn them on. Voiding a sent invoice checks Stripe for a
+payment first, then emails whoever it went to that nothing is owed. Your letterhead appears on the page and
 the PDF, and the letterhead settings hold your own email greetings and one sign-off for
 every email a client receives. Settings → Emails rewrites the wording of each of those
 emails, with a live preview and a test sent to you. Publishing uses your own Cloudflare R2 bucket, Mailgun domain and Stripe account.
@@ -67,7 +68,8 @@ and any collaborators, each with a link of their own, and copy anyone who should
 along on a read-only page. The signer can accept it or ask for changes on that page.
 Before it goes out you can swap the draft's PDF for a corrected one; after, you can
 remind everyone on it with the link they already have, revise it, record a response that
-arrived by email, and countersign it, which publishes a signing record beside the signed PDF. An acceptance is
+arrived by email, and countersign it, which publishes a signing record beside the signed PDF.
+Withdrawing it checks for a response first, then emails everyone it was sent to. An acceptance is
 a simple electronic signature with an audit trail, bound to a checksum of the exact PDF;
 Nigel does not verify identity. No Stripe needed. See
 [docs/invoicing.md](docs/invoicing.md#documents).

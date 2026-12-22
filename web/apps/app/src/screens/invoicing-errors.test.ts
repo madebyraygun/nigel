@@ -65,6 +65,25 @@ describe('invoicingGuardrailMessage', () => {
     expect(message).toContain('$3,200.00');
   });
 
+  it('says a void was refused for a payment still processing, in the app’s own terms', () => {
+    const message = invoicingGuardrailMessage(conflict('payment_processing'), 'invoice');
+    expect(message).toContain('still processing');
+    expect(message).not.toContain('nigel invoice sync');
+  });
+
+  it('says when the page a found payment should correct could not be republished', () => {
+    const message = invoicingGuardrailMessage(
+      conflict('has_payments', {
+        paid: 100,
+        total: 100,
+        warnings: ['Invoice #1251 is paid, but its page could not be republished (r2 down).'],
+      }),
+      'invoice',
+    );
+    expect(message).toContain('$100.00');
+    expect(message).toContain('could not be republished (r2 down)');
+  });
+
   it('quotes the figures behind a no_balance refusal', () => {
     expect(
       invoicingGuardrailMessage(

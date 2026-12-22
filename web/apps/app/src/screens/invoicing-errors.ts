@@ -68,16 +68,21 @@ function sentenceFor(details: ConflictDetails): string | null {
   switch (details.reason) {
     case 'void':
       return 'This invoice is void. A cancelled invoice cannot be edited, sent or paid.';
+    case 'payment_processing':
+      return 'This invoice was not voided: a payment through Stripe is still processing, as a bank transfer can for several days. Sync payments once it settles; if it fails instead, void the invoice then.';
     case 'already_void':
       return 'This invoice has already been voided. The view has been refreshed.';
     case 'not_draft':
       return details.status
         ? `Only a draft can be edited, and this invoice is ${details.status}.`
         : 'Only a draft invoice can be edited.';
-    case 'has_payments':
-      return details.paid !== undefined && details.total !== undefined
-        ? `${money(details.paid)} of ${money(details.total)} has already been paid. Nigel will not edit or void an invoice once money has come in.`
-        : 'A payment has already been recorded against this invoice.';
+    case 'has_payments': {
+      const sentence =
+        details.paid !== undefined && details.total !== undefined
+          ? `${money(details.paid)} of ${money(details.total)} has already been paid. Nigel will not edit or void an invoice once money has come in.`
+          : 'A payment has already been recorded against this invoice.';
+      return [sentence, ...(details.warnings ?? [])].join(' ');
+    }
     case 'no_balance':
       return details.paid !== undefined && details.total !== undefined
         ? `This invoice has no outstanding balance — ${money(details.paid)} of ${money(details.total)} is already recorded.`

@@ -818,6 +818,10 @@ export const CONFLICT_REASONS = [
   'role_not_allowed',
   'sync_not_configured',
   'invalid_public_base_url',
+  'void_audience_guessed',
+  'cancel_recipients_changed',
+  'document_responses_unchecked',
+  'payment_processing',
 ] as const;
 
 export type ConflictReason = (typeof CONFLICT_REASONS)[number];
@@ -846,6 +850,16 @@ export interface ConflictDetails {
   clientName?: string;
   /** `send_not_configured` names the unset settings — never their values. */
   missing?: string[];
+  /**
+   * `document_responses_unchecked` names the responses that arrived but
+   * could not be recorded; empty when they could not be fetched at all.
+   */
+  unrecorded?: string[];
+  /**
+   * `has_payments` from a void that found a payment in Stripe carries what
+   * went wrong correcting the client's page afterwards.
+   */
+  warnings?: string[];
 }
 
 /**
@@ -1355,6 +1369,73 @@ export interface VoidResult extends InvoiceDetail {
   paymentLinkUrl?: string;
   /** The sentences `nigel invoice void` prints, verbatim. */
   teardownWarnings?: string[];
+  /** Who was emailed that the invoice is cancelled, and who was not. */
+  emails: CancellationEmails;
+}
+
+/** One person a void or a withdrawal emails. */
+export interface CancelAddressee {
+  /** `signer`, `collaborator` or `cc` for a document; `to` or `cc` for an invoice. */
+  role: string;
+  name: string | null;
+  email: string;
+}
+
+/** Who a cancellation emailed, and who it could not, with each reason. */
+export interface CancellationEmails {
+  emailed: CancelAddressee[];
+  /**
+   * `unconfirmed` is a send that failed in a way that may still have
+   * delivered it, such as a timeout; the mail service's log says whether it went.
+   */
+  notEmailed: (CancelAddressee & { reason: string; unconfirmed: boolean })[];
+  /** The operator asked for no email. */
+  skipped: boolean;
+  /** How the emails were written, e.g. a saved template that could not be read. */
+  notes: string[];
+}
+
+/** What a void or a withdrawal is asked to email. */
+export interface CancelRequest {
+  /**
+   * `false` emails nobody. `true` emails the people it reaches, even a void's
+   * guessed list. Absent emails them too, but refuses a guessed list.
+   */
+  email?: boolean;
+  /** Replaces "Hello" and their name; an empty string sends no greeting. */
+  message?: string;
+  note?: string;
+  /** The addresses the confirmation listed; a different list now refuses (409). */
+  expected?: string[];
+  /** Withdraw only: go ahead when the online responses could not be checked. */
+  skipResponseCheck?: boolean;
+}
+
+/** `GET /api/invoices/{number}/void-recipients`. */
+export interface VoidRecipients {
+  recipients: CancelAddressee[];
+  /** The list is the client's contacts today, not a record of the send. */
+  guessed: boolean;
+  notice?: string;
+  /** The sentence saying why nobody would be emailed, when `recipients` is empty. */
+  nobody?: string;
+  /** How the email opens unless a message replaces it, e.g. "Hi <their first name>,". */
+  opening: string;
+  /** What to know before confirming, such as Stripe that could not be checked. */
+  cautions: string[];
+  /** A saved template that would leave a note out. */
+  noteCaution?: string;
+}
+
+/** `GET /api/documents/{id}/withdraw-recipients`. */
+export interface WithdrawRecipients {
+  recipients: CancelAddressee[];
+  /** The sentence saying why nobody would be emailed, when `recipients` is empty. */
+  nobody?: string;
+  /** How the email opens unless a message replaces it. */
+  opening: string;
+  /** A saved template that would leave a note out. */
+  noteCaution?: string;
 }
 
 /**
@@ -1932,6 +2013,8 @@ export interface CountersignRequest {
  */
 export type DocumentActionResult = Partial<DocumentDetail> & {
   warnings: string[];
+  /** For a withdrawal: who was emailed, and who was not. */
+  emails?: CancellationEmails;
 };
 
 /** `POST /api/documents/{id}/signing-record`: the action's result, and whether the record reached the public bucket. */

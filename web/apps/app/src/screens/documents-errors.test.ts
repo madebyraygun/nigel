@@ -32,6 +32,8 @@ describe('documentsGuardrailMessage', () => {
     ['unchanged_revision', {}, 'This PDF is identical to the current version. A revision needs different content.'],
     ['signer_count', {}, 'A document is sent to exactly one signer.'],
     ['version_sent', {}, 'That version has already been sent, so its PDF and recipients are fixed. The view has been refreshed.'],
+    ['document_responses_unchecked', {}, 'This document was not withdrawn: Nigel could not check its online responses, so someone may already have signed. Try again once they can be fetched, or withdraw it anyway.'],
+    ['document_responses_unchecked', { unrecorded: ['Pat Example’s response was not recorded.'] }, 'This document was not withdrawn: a response arrived that Nigel could not record. Pat Example’s response was not recorded. Check the document’s responses, or withdraw it anyway.'],
     ['recipients_changed', {}, 'Another send of this draft replaced this send’s recipients, so this send was not recorded. Check the document before sending again.'],
     ['pdf_changed', {}, 'The draft’s PDF was replaced after this send began, so the send was stopped. Check the new PDF and send again.'],
     ['unchanged_pdf', {}, 'This PDF is the one the draft already has, or matches an earlier version. Choose a different file.'],

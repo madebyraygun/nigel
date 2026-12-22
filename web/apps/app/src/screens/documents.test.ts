@@ -156,6 +156,11 @@ async function answerConfirm(answer: boolean): Promise<void> {
   vi.spyOn(ui, 'confirmDialog').mockResolvedValue(answer);
 }
 
+async function answerCancel(choice: { email: boolean; note: string } | null) {
+  const ui = await import('@nigel/ui');
+  return vi.spyOn(ui, 'cancelConfirmDialog').mockResolvedValue(choice);
+}
+
 function documentDetail(overrides: Partial<DocumentDetail> = {}): DocumentDetail {
   return {
     id: 12,
@@ -941,12 +946,12 @@ describe('nigel-documents-screen', () => {
     ];
     const { el } = await mount('id=12', fake);
 
-    await answerConfirm(false);
+    await answerCancel(null);
     find(el, '[data-action="withdraw"]').click();
     await settle(el);
     expect(fake.calls).not.toContain('withdrawDocument:12');
 
-    await answerConfirm(true);
+    await answerCancel({ email: true, note: '' });
     find(el, '[data-action="withdraw"]').click();
     await settle(el);
 
@@ -983,13 +988,116 @@ describe('nigel-documents-screen', () => {
     );
   });
 
+  it('withdraw names who it will email and passes the choice through', async () => {
+    const fake = withDetail(documentDetail({ status: 'sent', ...documentFlags('sent') }));
+    const pat = { role: 'signer', name: 'Pat Example', email: 'pat@cedar.test' };
+    fake.withdrawAudience = {
+      recipients: [pat],
+      opening: 'Hi <their first name>,',
+      noteCaution: 'Your saved email has no ${note}.',
+    };
+    const dialog = await answerCancel({ email: false, note: '' });
+    const { el } = await mount('id=12', fake);
+    find(el, '[data-action="withdraw"]').click();
+    await settle(el);
+
+    expect(dialog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        recipients: [pat],
+        confirmLabel: 'Withdraw and email',
+        opening: 'Hi <their first name>,',
+        noteCaution: 'Your saved email has no ${note}.',
+      }),
+    );
+    expect(fake.calls).toContain('withdrawRecipients:12');
+    expect(fake.cancelRequests.at(-1)).toEqual({ email: false });
+    expect(find(el, 'wc-document-status').getAttribute('status')).toBe('withdrawn');
+  });
+
+  it('withdraw emails the list it showed, and goes ahead unchecked only when asked', async () => {
+    const fake = withDetail(documentDetail({ status: 'sent', ...documentFlags('sent') }));
+    const pat = { role: 'signer', name: 'Pat Example', email: 'pat@cedar.test' };
+    fake.withdrawAudience = { recipients: [pat], opening: 'Hi <their first name>,' };
+    fake.withdrawDocumentRefusals = [
+      conflictError('document_responses_unchecked', {
+        message: 'Document #12 was not withdrawn: its online responses could not be checked (r2 down).',
+      }),
+    ];
+    await answerCancel({ email: true, note: 'A corrected version will follow.' });
+    await answerConfirm(true);
+    const { el } = await mount('id=12', fake);
+    find(el, '[data-action="withdraw"]').click();
+    await settle(el);
+
+    expect(fake.cancelRequests).toEqual([
+      { email: true, expected: ['pat@cedar.test'], note: 'A corrected version will follow.' },
+      {
+        email: true,
+        expected: ['pat@cedar.test'],
+        note: 'A corrected version will follow.',
+        skipResponseCheck: true,
+      },
+    ]);
+    expect(find(el, 'wc-document-status').getAttribute('status')).toBe('withdrawn');
+  });
+
+  it('a response that could not be recorded is named before withdrawing anyway', async () => {
+    const fake = withDetail(documentDetail({ status: 'draft', ...documentFlags('draft') }));
+    const line =
+      "Pat Example's response was not recorded: Document #12 is draft and cannot be accepted.";
+    fake.withdrawDocumentRefusals = [
+      conflictError('document_responses_unchecked', { unrecorded: [line] }),
+    ];
+    await answerCancel({ email: false, note: '' });
+    const ui = await import('@nigel/ui');
+    const confirm = vi.spyOn(ui, 'confirmDialog').mockResolvedValue(false);
+    const { el } = await mount('id=12', fake);
+    find(el, '[data-action="withdraw"]').click();
+    await settle(el);
+
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ heading: 'A response could not be recorded' }),
+    );
+    const asked = String(confirm.mock.calls[0]?.[0]?.message);
+    expect(asked).toContain(line);
+    expect(asked).not.toMatch(/sync/i);
+    expect(find(el, '[data-action-error]').getAttribute('message')).toContain(line);
+  });
+
+  it('an unchecked withdrawal declined stays refused and unwithdrawn', async () => {
+    const fake = withDetail(documentDetail({ status: 'sent', ...documentFlags('sent') }));
+    fake.withdrawDocumentRefusals = [conflictError('document_responses_unchecked')];
+    await answerCancel({ email: true, note: '' });
+    await answerConfirm(false);
+    const { el } = await mount('id=12', fake);
+    find(el, '[data-action="withdraw"]').click();
+    await settle(el);
+
+    expect(fake.cancelRequests).toHaveLength(1);
+    const said = find(el, '[data-action-error]').getAttribute('message') ?? '';
+    expect(said).toContain('Nigel could not check its online responses');
+    expect(said).not.toContain('skipResponseCheck');
+  });
+
+  it('a draft withdrawal asks nothing about email, so nothing says it was skipped', async () => {
+    const fake = withDetail(documentDetail({ status: 'draft', ...documentFlags('draft') }));
+    const dialog = await answerCancel({ email: false, note: '' });
+    const { el } = await mount('id=12', fake);
+    find(el, '[data-action="withdraw"]').click();
+    await settle(el);
+    expect(dialog).toHaveBeenCalledWith(
+      expect.objectContaining({ nobody: 'Nobody will be emailed: it was never sent.' }),
+    );
+    expect(fake.cancelRequests.at(-1)).toEqual({ expected: [] });
+  });
+
   it('a wrong-state refusal says so and refreshes the detail', async () => {
     const fake = withDetail(documentDetail({ status: 'sent', ...documentFlags('sent') }));
     const { el } = await mount('id=12', fake);
     fake.documentDetails[12] = documentDetail({ status: 'withdrawn', ...documentFlags('withdrawn') });
     fake.withdrawDocumentError = conflictError('document_wrong_state');
 
-    await answerConfirm(true);
+    await answerCancel({ email: true, note: '' });
     find(el, '[data-action="withdraw"]').click();
     await settle(el);
 

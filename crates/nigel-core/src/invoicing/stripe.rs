@@ -1,7 +1,7 @@
 use serde::Deserialize;
 
 use crate::error::{NigelError, Result};
-use crate::invoicing::gateway::{PaidSession, PaymentGateway, PaymentLink};
+use crate::invoicing::gateway::{CheckoutSessions, PaidSession, PaymentGateway, PaymentLink};
 use crate::models::{Client, Invoice};
 
 fn to_cents(amount: f64) -> i64 {
@@ -54,21 +54,61 @@ struct Session {
     /// still carries money that has to be recorded.
     #[serde(default)]
     created: Option<i64>,
+    /// The session's PaymentIntent, expanded to an object when asked for,
+    /// otherwise its id.
+    #[serde(default)]
+    payment_intent: Option<serde_json::Value>,
+}
+
+/// Where an unpaid session's payment stands, from its PaymentIntent's status.
+enum Unpaid {
+    InProgress,
+    Failed,
+    Unreadable,
+}
+
+fn unpaid_state(payment_intent: Option<&serde_json::Value>) -> Unpaid {
+    match payment_intent.and_then(|pi| pi["status"].as_str()) {
+        Some("processing" | "requires_action" | "requires_confirmation" | "requires_capture")
+        | Some("succeeded") => Unpaid::InProgress,
+        Some("requires_payment_method" | "canceled") => Unpaid::Failed,
+        _ => Unpaid::Unreadable,
+    }
 }
 
 pub fn parse_paid_sessions(json: &str) -> Result<Vec<PaidSession>> {
+    Ok(parse_checkout_sessions(json)?.paid)
+}
+
+/// A complete session is `paid` once the money has settled. One left
+/// `unpaid` has a delayed method, such as a bank debit, behind it, and the
+/// session never says whether that payment later failed: its PaymentIntent's
+/// status does. A payment that failed (`requires_payment_method`) or was
+/// cancelled carries no money; one Stripe gave no status for is unreadable.
+pub fn parse_checkout_sessions(json: &str) -> Result<CheckoutSessions> {
     let list: SessionList =
         serde_json::from_str(json).map_err(|e| NigelError::Other(format!("stripe parse: {e}")))?;
-    Ok(list
-        .data
-        .into_iter()
-        .filter(|s| s.status == "complete" && s.payment_status == "paid")
-        .map(|s| PaidSession {
+    let mut sessions = CheckoutSessions::default();
+    for s in list.data.into_iter().filter(|s| s.status == "complete") {
+        let bucket = match s.payment_status.as_str() {
+            "paid" => &mut sessions.paid,
+            "unpaid" => match unpaid_state(s.payment_intent.as_ref()) {
+                Unpaid::InProgress => &mut sessions.processing,
+                Unpaid::Failed => continue,
+                Unpaid::Unreadable => {
+                    sessions.unreadable.push(s.id);
+                    continue;
+                }
+            },
+            _ => continue,
+        };
+        bucket.push(PaidSession {
             session_id: s.id,
             amount: s.amount_total as f64 / 100.0,
             paid_at: s.created,
-        })
-        .collect())
+        });
+    }
+    Ok(sessions)
 }
 
 fn ensure_success(status: reqwest::StatusCode, body: &str) -> Result<()> {
@@ -138,19 +178,58 @@ impl PaymentGateway for StripeClient {
     }
 
     fn paid_sessions(&self, payment_link_id: &str) -> Result<Vec<PaidSession>> {
-        let url = format!(
-            "https://api.stripe.com/v1/checkout/sessions?payment_link={payment_link_id}&limit=100"
-        );
+        let (status, body) = self.get(&sessions_url(payment_link_id, false))?;
+        ensure_success(status, &body)?;
+        parse_paid_sessions(&body)
+    }
+
+    fn checkout_sessions(&self, payment_link_id: &str) -> Result<CheckoutSessions> {
+        checkout_sessions_from(payment_link_id, |url| self.get(url))
+    }
+}
+
+impl StripeClient {
+    fn get(&self, url: &str) -> Result<(reqwest::StatusCode, String)> {
         let resp = crate::invoicing::http_client()
-            .get(&url)
+            .get(url)
             .bearer_auth(&self.secret_key)
             .send()
             .map_err(|e| NigelError::Other(format!("stripe request: {e}")))?;
         let status = resp.status();
         let body = resp.text().map_err(|e| NigelError::Other(e.to_string()))?;
-        ensure_success(status, &body)?;
-        parse_paid_sessions(&body)
+        Ok((status, body))
     }
+}
+
+/// A payment link's checkout sessions. `expand_payments` asks for each
+/// session's PaymentIntent too, which says how an unpaid bank payment stands
+/// and needs a key that can read PaymentIntents; sync does without it.
+pub fn sessions_url(payment_link_id: &str, expand_payments: bool) -> String {
+    let expand = match expand_payments {
+        true => "&expand%5B%5D=data.payment_intent",
+        false => "",
+    };
+    format!(
+        "https://api.stripe.com/v1/checkout/sessions?payment_link={payment_link_id}&limit=100{expand}"
+    )
+}
+
+/// The sessions a void checks, through `fetch`. When Stripe refuses the
+/// request with the PaymentIntents expanded, as it can for a restricted key
+/// without that permission, it asks again without them: paid sessions are
+/// still found, and unpaid ones read as unreadable.
+pub fn checkout_sessions_from(
+    payment_link_id: &str,
+    fetch: impl Fn(&str) -> Result<(reqwest::StatusCode, String)>,
+) -> Result<CheckoutSessions> {
+    let (status, body) = fetch(&sessions_url(payment_link_id, true))?;
+    if status.is_client_error() {
+        let (status, body) = fetch(&sessions_url(payment_link_id, false))?;
+        ensure_success(status, &body)?;
+        return parse_checkout_sessions(&body);
+    }
+    ensure_success(status, &body)?;
+    parse_checkout_sessions(&body)
 }
 
 #[cfg(test)]
@@ -270,6 +349,130 @@ mod tests {
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].session_id, "cs_1");
         assert_eq!(sessions[0].amount, 250.0);
+    }
+
+    #[test]
+    fn a_complete_unpaid_session_is_in_progress_while_its_payment_is() {
+        let json = r#"{"object":"list","data":[
+            {"id":"cs_1","status":"complete","payment_status":"unpaid","amount_total":25000,
+             "payment_intent":{"id":"pi_1","status":"processing"}},
+            {"id":"cs_2","status":"open","payment_status":"unpaid","amount_total":25000,
+             "payment_intent":{"id":"pi_2","status":"processing"}},
+            {"id":"cs_3","status":"complete","payment_status":"paid","amount_total":5000,
+             "payment_intent":{"id":"pi_3","status":"succeeded"}}
+        ]}"#;
+        let sessions = parse_checkout_sessions(json).unwrap();
+        assert_eq!(sessions.processing.len(), 1);
+        assert_eq!(sessions.processing[0].session_id, "cs_1");
+        assert_eq!(sessions.paid.len(), 1);
+        assert!(sessions.unreadable.is_empty());
+        assert_eq!(parse_paid_sessions(json).unwrap().len(), 1);
+    }
+
+    fn unpaid(id: &str, payment_intent: &str) -> String {
+        format!(
+            r#"{{"id":"{id}","status":"complete","payment_status":"unpaid","amount_total":25000,"payment_intent":{payment_intent}}}"#
+        )
+    }
+
+    fn sessions_of(rows: &[String]) -> CheckoutSessions {
+        parse_checkout_sessions(&format!(
+            r#"{{"object":"list","data":[{}]}}"#,
+            rows.join(",")
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn sync_asks_for_sessions_alone_and_the_void_for_their_payments_too() {
+        assert!(!sessions_url("plink_1", false).contains("expand"));
+        assert!(sessions_url("plink_1", true).ends_with("&expand%5B%5D=data.payment_intent"));
+    }
+
+    #[test]
+    fn a_void_asks_with_payments_expanded_and_without_once_that_is_refused() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let sessions = checkout_sessions_from("plink_1", |url| {
+            asked.borrow_mut().push(url.to_string());
+            Ok(match url.contains("expand") {
+                true => (
+                    reqwest::StatusCode::FORBIDDEN,
+                    r#"{"error":{"type":"invalid_request_error"}}"#.into(),
+                ),
+                false => (
+                    reqwest::StatusCode::OK,
+                    format!(r#"{{"data":[{},{}]}}"#,
+                        r#"{"id":"cs_1","status":"complete","payment_status":"paid","amount_total":5000,"payment_intent":"pi_1"}"#,
+                        r#"{"id":"cs_2","status":"complete","payment_status":"unpaid","amount_total":5000,"payment_intent":"pi_2"}"#),
+                ),
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            *asked.borrow(),
+            [
+                sessions_url("plink_1", true),
+                sessions_url("plink_1", false)
+            ]
+        );
+        assert_eq!(sessions.paid.len(), 1);
+        assert_eq!(sessions.unreadable, ["cs_2"]);
+
+        let once = std::cell::Cell::new(0);
+        checkout_sessions_from("plink_1", |url| {
+            once.set(once.get() + 1);
+            assert!(url.contains("expand"));
+            Ok((reqwest::StatusCode::OK, r#"{"data":[]}"#.into()))
+        })
+        .unwrap();
+        assert_eq!(
+            once.get(),
+            1,
+            "an accepted expanded request is the only one"
+        );
+
+        let err = checkout_sessions_from("plink_1", |_| {
+            Ok((reqwest::StatusCode::INTERNAL_SERVER_ERROR, "down".into()))
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("500"), "{err}");
+    }
+
+    #[test]
+    fn a_failed_or_cancelled_bank_payment_carries_no_money() {
+        for status in ["requires_payment_method", "canceled"] {
+            let sessions = sessions_of(&[unpaid(
+                "cs_1",
+                &format!(r#"{{"id":"pi_1","status":"{status}"}}"#),
+            )]);
+            assert!(sessions.processing.is_empty(), "{status}");
+            assert!(sessions.unreadable.is_empty(), "{status}");
+            assert!(sessions.paid.is_empty(), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_new_attempt_after_a_failed_one_is_in_progress() {
+        let sessions = sessions_of(&[
+            unpaid(
+                "cs_1",
+                r#"{"id":"pi_1","status":"requires_payment_method"}"#,
+            ),
+            unpaid("cs_2", r#"{"id":"pi_2","status":"processing"}"#),
+        ]);
+        assert_eq!(sessions.processing.len(), 1);
+        assert_eq!(sessions.processing[0].session_id, "cs_2");
+    }
+
+    #[test]
+    fn an_unpaid_session_whose_payment_status_cannot_be_read_is_unreadable() {
+        let sessions = sessions_of(&[
+            unpaid("cs_1", r#""pi_1""#),
+            unpaid("cs_2", "null"),
+            unpaid("cs_3", r#"{"id":"pi_3","status":"something_new"}"#),
+        ]);
+        assert!(sessions.processing.is_empty());
+        assert_eq!(sessions.unreadable, ["cs_1", "cs_2", "cs_3"]);
     }
 
     #[test]

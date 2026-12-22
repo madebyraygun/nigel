@@ -171,6 +171,7 @@ pub const ROUTE_ROLES: &[(Method, &str, Access)] = &[
     (POST, "/api/invoices/{number}/email-preview", B),
     (POST, "/api/invoices/{number}/duplicate", B),
     (POST, "/api/invoices/{number}/void", B),
+    (GET, "/api/invoices/{number}/void-recipients", R),
     (POST, "/api/invoices/{number}/pay", B),
     (PUT, "/api/invoices/{number}/reminders", B),
     (POST, "/api/invoices/sync", B),
@@ -192,6 +193,7 @@ pub const ROUTE_ROLES: &[(Method, &str, Access)] = &[
     (POST, "/api/documents/{id}/decline", B),
     (POST, "/api/documents/{id}/countersign", A),
     (POST, "/api/documents/{id}/withdraw", B),
+    (GET, "/api/documents/{id}/withdraw-recipients", R),
     (POST, "/api/documents/{id}/revise", B),
     (POST, "/api/documents/{id}/replace", B),
     (POST, "/api/documents/{id}/signing-record", B),
@@ -424,6 +426,7 @@ POST   /api/invoices/{number}/send                     bookkeeper
 POST   /api/invoices/{number}/email-preview            bookkeeper
 POST   /api/invoices/{number}/duplicate                bookkeeper
 POST   /api/invoices/{number}/void                     bookkeeper
+GET    /api/invoices/{number}/void-recipients          read-only
 POST   /api/invoices/{number}/pay                      bookkeeper
 PUT    /api/invoices/{number}/reminders                bookkeeper
 POST   /api/invoices/sync                              bookkeeper
@@ -444,6 +447,7 @@ POST   /api/documents/{id}/request-changes             bookkeeper
 POST   /api/documents/{id}/decline                     bookkeeper
 POST   /api/documents/{id}/countersign                 admin
 POST   /api/documents/{id}/withdraw                    bookkeeper
+GET    /api/documents/{id}/withdraw-recipients         read-only
 POST   /api/documents/{id}/revise                      bookkeeper
 POST   /api/documents/{id}/replace                     bookkeeper
 POST   /api/documents/{id}/signing-record              bookkeeper

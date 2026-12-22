@@ -7,9 +7,17 @@ import '@awesome.me/webawesome/dist/components/option/option.js';
 import '@awesome.me/webawesome/dist/components/textarea/textarea.js';
 import '@nigel/ui';
 import {
+  cancellationReport,
+  cancelRequest,
+  responsesUnchecked,
+  unrecordedResponses,
+} from './cancel-emails.js';
+import {
   ccOf,
   confirmDialog,
+  cancelConfirmDialog,
   defaultRecipients,
+  dispatchNcToast,
   validateRecipients,
   type ConfirmOptions,
   type ManagerColumn,
@@ -854,15 +862,49 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
   private handleWithdraw = async (): Promise<void> => {
     const detail = this.detail;
     if (!detail || this.busy) return;
-    const confirmed = await confirmDialog({
+    let audience;
+    try {
+      audience = await this.client.withdrawRecipients(detail.id);
+    } catch (error) {
+      this.actionError = documentsGuardrailMessage(error);
+      return;
+    }
+    const choice = await cancelConfirmDialog({
       heading: `Withdraw “${detail.title}”?`,
       message:
         'Withdrawing is final. Published pages are replaced with a withdrawn notice, and nobody can respond any more.',
-      confirmLabel: 'Withdraw',
-      variant: 'danger',
+      recipients: audience.recipients,
+      opening: audience.opening,
+      noteCaution: audience.noteCaution,
+      nobody: audience.nobody,
+      confirmLabel: 'Withdraw and email',
+      withoutEmailLabel: 'Withdraw without email',
+      aloneLabel: 'Withdraw',
     });
-    if (!confirmed) return;
-    await this.runAction((id) => this.client.withdrawDocument(id));
+    if (!choice) return;
+    const request = cancelRequest(choice, audience.recipients);
+    await this.runAction(async (id) => {
+      let result;
+      try {
+        result = await this.client.withdrawDocument(id, request);
+      } catch (error) {
+        if (!responsesUnchecked(error)) throw error;
+        const goAhead = await confirmDialog({
+          heading:
+            unrecordedResponses(error).length > 0
+              ? 'A response could not be recorded'
+              : 'Responses could not be checked',
+          message: `${documentsGuardrailMessage(error)} If you go ahead, the email will say that if they've already signed, the document will be voided.`,
+          confirmLabel: 'Withdraw anyway',
+          variant: 'danger',
+        });
+        if (!goAhead) throw error;
+        result = await this.client.withdrawDocument(id, { ...request, skipResponseCheck: true });
+      }
+      const report = cancellationReport(result.emails);
+      if (report.emailed) dispatchNcToast(this, { variant: 'success', message: report.emailed });
+      return { ...result, warnings: [...result.warnings, ...report.warnings] };
+    });
   };
 
   /**

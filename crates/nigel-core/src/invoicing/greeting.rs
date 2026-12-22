@@ -284,13 +284,29 @@ impl GreetingValues {
     /// (`Mr and Mrs Example`). A title alone, or no name, gives the client's,
     /// so `Hi ${firstName},` never reads `Hi Dr.,`, `Hi and,` or `Hi ,`.
     fn first_name(&self) -> String {
+        self.own_first_name()
+            .unwrap_or_else(|| self.client_name.clone())
+    }
+
+    /// The recipient's first name by the rule above, or `None` when they have
+    /// no name or only a title.
+    fn own_first_name(&self) -> Option<String> {
         let words: Vec<&str> = self.full_name.split_whitespace().collect();
         match words.as_slice() {
-            [] => self.client_name.clone(),
-            [first, ..] if !is_title(first) => first.to_string(),
-            [_] => self.client_name.clone(),
-            [_, next, _, ..] if !is_title(next) && !is_joiner(next) => next.to_string(),
-            _ => words.join(" "),
+            [] => None,
+            [first, ..] if !is_title(first) => Some(first.to_string()),
+            [_] => None,
+            [_, next, _, ..] if !is_title(next) && !is_joiner(next) => Some(next.to_string()),
+            _ => Some(words.join(" ")),
+        }
+    }
+
+    /// How a cancellation email opens when no greeting was written: `Hi` and
+    /// the recipient's first name, or `Hi,` when they have no name.
+    pub fn hi(&self) -> String {
+        match self.own_first_name() {
+            Some(name) => format!("Hi {name},"),
+            None => "Hi,".to_string(),
         }
     }
 
@@ -569,6 +585,25 @@ mod tests {
             fill_placeholders("Costs ${ and $5 {x} ${unclosed", &values),
             "Costs ${ and $5 {x} ${unclosed"
         );
+    }
+
+    #[test]
+    fn a_cancellation_greets_by_first_name_or_with_hi_alone() {
+        let hi = |name: &str| {
+            GreetingValues {
+                full_name: name.into(),
+                client_name: "Cedar Systems".into(),
+                ..GreetingValues::default()
+            }
+            .hi()
+        };
+        assert_eq!(hi("Pat Example"), "Hi Pat,");
+        assert_eq!(hi("Dr. Pat Example"), "Hi Pat,");
+        assert_eq!(hi("Dr. Example"), "Hi Dr. Example,");
+        assert_eq!(hi("Mr and Mrs Example"), "Hi Mr and Mrs Example,");
+        assert_eq!(hi(""), "Hi,", "no name never falls back to the client's");
+        assert_eq!(hi("  "), "Hi,");
+        assert_eq!(hi("Dr."), "Hi,", "a title alone is no name");
     }
 
     #[test]

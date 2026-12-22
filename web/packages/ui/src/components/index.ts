@@ -30,6 +30,13 @@ export {
   type ConfirmOptions,
   type WcConfirmVariant,
 } from './wc-confirm.js';
+export {
+  WcCancelConfirm,
+  cancelConfirmDialog,
+  type CancelChoice,
+  type CancelConfirmOptions,
+  type CancelRecipient,
+} from './wc-cancel-confirm.js';
 export { roundHalfEven } from './round-half-even.js';
 export { WcMoney, type WcMoneyAlign } from './wc-money.js';
 export { WcEmptyState } from './wc-empty-state.js';

@@ -396,3 +396,43 @@ pub fn accept_online(conn: &rusqlite::Connection, id: i64, typed_name: &str, use
     )
     .unwrap();
 }
+
+/// Put the online response of recipient `index` on document `id`'s latest
+/// sent version into `source`, as the Worker writes it: an acceptance signed
+/// "Pat Example", or a change request with a note.
+pub fn respond_online(
+    conn: &rusqlite::Connection,
+    source: &FakeResponseSource,
+    id: i64,
+    index: usize,
+    action: crate::documents::wire::ResponseAction,
+    at: &str,
+) {
+    use crate::documents::wire::{DocumentResponse, ResponseAction};
+    let document = crate::documents::store::get_document(conn, id).unwrap();
+    let version = crate::documents::store::latest_sent_version(conn, id)
+        .unwrap()
+        .unwrap();
+    let recipient = crate::documents::store::recipients(conn, version.id)
+        .unwrap()
+        .remove(index);
+    let accept = matches!(action, ResponseAction::Accept);
+    source.put_response(
+        &document.token,
+        version.number,
+        &recipient.token,
+        DocumentResponse {
+            action,
+            version: version.number,
+            checksum: version.checksum.clone(),
+            recipient_token: recipient.token.clone(),
+            typed_name: accept.then(|| "Pat Example".into()),
+            title: None,
+            consent: accept.then_some(true),
+            note: (!accept).then(|| "Move the start date".into()),
+            received_at: at.into(),
+            ip: None,
+            user_agent: None,
+        },
+    );
+}

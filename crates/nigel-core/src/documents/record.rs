@@ -571,10 +571,16 @@ pub fn record_withdrawal(conn: &Connection, id: i64, date: &str) -> Result<()> {
     let at = validate_moment(date, "withdrawal date")?;
     ensure_allowed(id, document_status(conn, id)?, Action::Withdraw)?;
     let tx = conn.unchecked_transaction()?;
-    tx.execute(
-        "UPDATE documents SET withdrawn_at = ?2 WHERE id = ?1",
+    let changed = tx.execute(
+        "UPDATE documents SET withdrawn_at = ?2 WHERE id = ?1 AND withdrawn_at IS NULL",
         params![id, at],
     )?;
+    if changed == 0 {
+        return Err(NigelError::Conflict {
+            code: "document_terminal",
+            message: format!("Document #{id} is already withdrawn."),
+        });
+    }
     touch(&tx, id, &at)?;
     tx.commit()?;
     Ok(())

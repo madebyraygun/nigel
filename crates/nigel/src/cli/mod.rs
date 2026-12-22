@@ -106,6 +106,59 @@ pub fn greeting_arg(message: Option<&str>, no_message: bool) -> Option<String> {
     message.map(str::to_string)
 }
 
+/// What `document withdraw` and `invoice void` were asked to email.
+#[derive(Default)]
+pub struct CancelArgs {
+    /// From [`greeting_arg`]: `None` opens with the plain greeting, an empty
+    /// string with none.
+    pub message: Option<String>,
+    pub note: Option<String>,
+    pub no_email: bool,
+    /// `invoice void`: email a guessed list even with `--yes`.
+    pub email_guessed: bool,
+    /// `document withdraw`: go ahead when the online responses could not be
+    /// checked.
+    pub skip_response_check: bool,
+}
+
+/// The lines a cancellation's confirmation prints about its email: who it
+/// goes to and how it opens, or why nobody.
+pub fn format_cancel_recipients(
+    who: &[nigel_core::invoicing::cancellation::Addressee],
+    no_email: bool,
+    nobody: &str,
+    opening: &nigel_core::invoicing::cancellation::Opening,
+    note: Option<&str>,
+) -> String {
+    if no_email {
+        return "Nobody will be emailed (--no-email).".to_string();
+    }
+    if who.is_empty() {
+        return format!("Nobody will be emailed: {nobody}.");
+    }
+    let mut out = String::from("It will email:");
+    for person in who {
+        out.push_str(&format!("\n  {} ({})", person.address(), person.role));
+    }
+    out.push_str(&format!("\nOpening: {}", opening.describe()));
+    if let Some(note) = note {
+        out.push_str(&format!("\nWith this note: {note}"));
+    }
+    out
+}
+
+/// Print who a cancellation emailed on stdout, and everyone it missed on
+/// stderr.
+pub fn print_cancel_emails(emails: &nigel_core::invoicing::cancellation::CancellationEmails) {
+    for line in emails.lines() {
+        if line.starts_with("Warning") {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
+    }
+}
+
 /// The CCs a document send was asked for: `--no-cc` copies nobody, `--cc`
 /// copies those named, and neither is `None`, which carries over whoever the
 /// last sent version copied.
@@ -653,13 +706,30 @@ pub enum InvoiceCommands {
         #[arg(long = "item")]
         items: Vec<String>,
     },
-    /// Cancel an invoice. Terminal — a void invoice cannot be sent or paid.
+    /// Cancel an invoice. Terminal — a void invoice cannot be sent or paid. A
+    /// sent invoice's recipients are emailed that nothing is owed on it.
     Void {
         /// Invoice number (shown in `nigel invoice list`)
         number: i64,
         /// Void without confirmation (required when stdin is not a TTY)
         #[arg(long)]
         yes: bool,
+        /// Open the email with this greeting instead of "Hi" and their first name
+        #[arg(long, value_name = "TEXT")]
+        message: Option<String>,
+        /// Send the email with no greeting
+        #[arg(long = "no-message", conflicts_with = "message")]
+        no_message: bool,
+        /// Add this line to the email, e.g. "A corrected version will follow."
+        #[arg(long, value_name = "TEXT")]
+        note: Option<String>,
+        /// Email nobody
+        #[arg(long = "no-email", conflicts_with_all = ["message", "no_message", "note"])]
+        no_email: bool,
+        /// With --yes, email the client's contacts today when Nigel has no
+        /// record of who the invoice was sent to
+        #[arg(long = "email-guessed", conflicts_with = "no_email")]
+        email_guessed: bool,
     },
     /// Delete a draft entered by mistake. Refused once it has been sent, paid
     /// or voided; the number is not reused.
@@ -931,11 +1001,28 @@ pub enum DocumentCommands {
         #[arg(long)]
         file: std::path::PathBuf,
     },
-    /// Withdraw a document. Terminal — its pages are replaced with a withdrawn notice.
+    /// Withdraw a document. Terminal — its pages are replaced with a withdrawn notice, and everyone on the latest sent version is emailed.
     Withdraw {
         id: i64,
+        /// Withdraw without confirmation (required when stdin is not a TTY)
         #[arg(long)]
         yes: bool,
+        /// Open the email with this greeting instead of "Hi" and their first name
+        #[arg(long, value_name = "TEXT")]
+        message: Option<String>,
+        /// Send the email with no greeting
+        #[arg(long = "no-message", conflicts_with = "message")]
+        no_message: bool,
+        /// Add this line to the email, e.g. "A corrected version will follow."
+        #[arg(long, value_name = "TEXT")]
+        note: Option<String>,
+        /// Email nobody
+        #[arg(long = "no-email", conflicts_with_all = ["message", "no_message", "note"])]
+        no_email: bool,
+        /// Withdraw even when the online responses cannot be checked first;
+        /// the emails then say the document will be voided if they have already signed
+        #[arg(long = "skip-response-check")]
+        skip_response_check: bool,
     },
     /// Record the client's acceptance received outside the response page.
     Accept {

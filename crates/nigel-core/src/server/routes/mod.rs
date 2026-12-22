@@ -319,6 +319,44 @@ pub(super) fn shown_path(full: bool, data_dir: &std::path::Path, relative: &str)
     }
 }
 
+/// What a void or a withdrawal is asked to email.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CancelRequest {
+    /// `false` emails nobody. `true` emails the people it reaches, even a
+    /// void's guessed list. Absent emails them too, but refuses a guessed list
+    /// nobody has been shown.
+    pub email: Option<bool>,
+    /// Replaces the plain greeting; an empty string sends none.
+    pub message: Option<String>,
+    /// A line of the operator's own, such as "A corrected version will follow."
+    pub note: Option<String>,
+    /// The addresses the confirmation listed. When given, a different list
+    /// refuses before anything is cancelled.
+    pub expected: Option<Vec<String>>,
+    /// Withdraw only: go ahead when the online responses could not be checked.
+    #[serde(default)]
+    pub skip_response_check: bool,
+}
+
+impl CancelRequest {
+    /// Whether to email anyone at all.
+    pub(crate) fn emails(&self) -> bool {
+        self.email != Some(false)
+    }
+}
+
+impl CancelRequest {
+    /// A body that may be empty, which reads as every default.
+    pub(super) fn from_body(body: &[u8]) -> crate::server::error::ApiResult<Self> {
+        if body.iter().all(u8::is_ascii_whitespace) {
+            return Ok(Self::default());
+        }
+        serde_json::from_slice(body)
+            .map_err(|e| crate::server::error::ApiError::bad_request(format!("Invalid body: {e}")))
+    }
+}
+
 pub(super) fn not_found_because(err: crate::error::NigelError, reason: &str) -> ApiError {
     match err {
         crate::error::NigelError::NotFound(message) => ApiError::not_found_because(message, reason),

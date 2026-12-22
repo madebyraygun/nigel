@@ -20,9 +20,31 @@ pub struct PaidSession {
     pub paid_at: Option<i64>,
 }
 
+/// A payment link's checkout sessions that carry money: those that have
+/// settled, those whose payment is still in progress, such as a bank debit
+/// that takes days to clear, and those whose payment's state could not be
+/// read. A session whose payment failed or was cancelled is in none of them.
+#[derive(Debug, Clone, Default)]
+pub struct CheckoutSessions {
+    pub paid: Vec<PaidSession>,
+    pub processing: Vec<PaidSession>,
+    /// The ids of sessions Stripe left unpaid without saying how their
+    /// payment stands.
+    pub unreadable: Vec<String>,
+}
+
 pub trait PaymentGateway {
     fn create_payment_link(&self, invoice: &Invoice, client: &Client) -> Result<PaymentLink>;
     fn paid_sessions(&self, payment_link_id: &str) -> Result<Vec<PaidSession>>;
+    /// The settled and the still-processing sessions, asked before a void.
+    /// Stripe answers both in one request; a gateway that cannot tell a
+    /// processing payment apart reports none.
+    fn checkout_sessions(&self, payment_link_id: &str) -> Result<CheckoutSessions> {
+        Ok(CheckoutSessions {
+            paid: self.paid_sessions(payment_link_id)?,
+            ..CheckoutSessions::default()
+        })
+    }
     /// Stop a payment link taking money.
     ///
     /// A link outlives the invoice it was made for: voiding an invoice in Nigel

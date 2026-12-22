@@ -1,4 +1,5 @@
 pub mod cadence;
+pub mod cancellation;
 pub mod client_emails;
 pub mod clients;
 pub mod document;
@@ -17,6 +18,7 @@ pub mod render_text;
 pub mod republish;
 pub mod schedules;
 pub mod send;
+pub mod sent_to;
 pub mod stripe;
 pub mod sync;
 pub mod void;

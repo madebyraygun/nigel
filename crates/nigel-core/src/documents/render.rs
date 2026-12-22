@@ -735,10 +735,12 @@ pub fn render_cc_closing_email_text(
     version: i64,
     closing: CcClosing,
     url: Option<&str>,
+    note: Option<&str>,
 ) -> String {
     let what = cc_closing_sentence(company, closing);
     let link = url.map(|u| format!("{u}\n")).unwrap_or_default();
-    format!("Hello {name},\n\n{what} Nothing further is needed from you.\n\n{title} (version {version})\n{link}")
+    let note = note.map(|n| format!("{n}\n\n")).unwrap_or_default();
+    format!("Hello {name},\n\n{what} Nothing further is needed from you.\n\n{note}{title} (version {version})\n{link}")
 }
 
 /// The confirmation's subject once a document is executed.

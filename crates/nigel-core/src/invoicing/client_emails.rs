@@ -359,6 +359,8 @@ pub struct CcClosingEmail<'a> {
     pub version: i64,
     pub url: Option<&'a str>,
     pub sign_off: Option<&'a str>,
+    /// The operator's own line, which only a withdrawal carries.
+    pub note: Option<&'a str>,
 }
 
 pub fn closing_kind(closing: CcClosing) -> EmailKind {
@@ -378,13 +380,16 @@ pub fn cc_closing_email(template: &SavedTemplate, e: &CcClosingEmail<'_>) -> Com
     let values = TemplateValues::from_greeting(&names, Some(&hello(e.name)), e.sign_off)
         .with("documentTitle", e.title)
         .with("version", e.version.to_string())
-        .with("ccLink", e.url.unwrap_or_default());
+        .with("ccLink", e.url.unwrap_or_default())
+        .with("note", e.note.unwrap_or_default());
     let (subject, fell_back) = template.subject(&values, || {
         cc_closing_subject(e.company, e.title, e.closing)
     });
     let body = template.body(closing_kind(e.closing), &values, || {
         append_sign_off(
-            render_cc_closing_email_text(e.name, e.company, e.title, e.version, e.closing, e.url),
+            render_cc_closing_email_text(
+                e.name, e.company, e.title, e.version, e.closing, e.url, e.note,
+            ),
             e.sign_off,
         )
     });
@@ -392,6 +397,171 @@ pub fn cc_closing_email(template: &SavedTemplate, e: &CcClosingEmail<'_>) -> Com
         subject,
         body,
         note: fell_back.then(|| subject_fallback_note(closing_kind(e.closing))),
+    }
+}
+
+/// What the email to a withdrawn document's signer or collaborator is made
+/// from.
+pub struct DocumentWithdrawnEmail<'a> {
+    pub company: &'a str,
+    pub client_name: &'a str,
+    pub title: &'a str,
+    pub version: i64,
+    /// The day the version was sent, `YYYY-MM-DD`.
+    pub sent_on: &'a str,
+    pub name: &'a str,
+    /// The greeting, its placeholders unfilled; `None` greets the recipient
+    /// by name, and an empty one opens with none.
+    pub greeting: Option<&'a str>,
+    pub sign_off: Option<&'a str>,
+    pub note: Option<&'a str>,
+    /// Whether the online responses were checked before the withdrawal. When
+    /// they were not, someone may already have signed, and the email says
+    /// what becomes of that.
+    pub responses_checked: bool,
+}
+
+/// What a withdrawal email says when the online responses could not be
+/// checked first.
+pub const RESPONSES_UNCHECKED_LINE: &str = "If you've already signed, the document will be voided.";
+
+/// What a voided invoice's email says when Stripe could not be checked for a
+/// payment first.
+pub const PAYMENTS_UNCHECKED_LINE: &str =
+    "If you've already paid it, please reply to this email and we'll take care of it.";
+
+/// What a voided invoice's email says once Stripe has been checked.
+pub const NOTHING_OWED_LINE: &str = "Nothing is owed on it.";
+
+/// The email to one signer or collaborator of a withdrawn document. Its
+/// built-in wording is the default template filled.
+pub fn document_withdrawn_email(
+    template: &SavedTemplate,
+    e: &DocumentWithdrawnEmail<'_>,
+) -> Composed {
+    let kind = EmailKind::DocumentWithdrawn;
+    let names = GreetingValues {
+        full_name: e.name.to_string(),
+        client_name: e.client_name.to_string(),
+        company_name: e.company.to_string(),
+        document_title: e.title.to_string(),
+        ..GreetingValues::default()
+    };
+    let opening = match e.greeting {
+        Some(text) => fill_placeholders(text, &names),
+        None => names.hi(),
+    };
+    let values = TemplateValues::from_greeting(&names, Some(&opening), e.sign_off)
+        .with("documentTitle", e.title)
+        .with("documentName", document_name(e.title, e.version))
+        .with("version", e.version.to_string())
+        .with("sentDate", crate::fmt::long_date(e.sent_on))
+        .with(
+            "responseStatus",
+            if e.responses_checked {
+                ""
+            } else {
+                RESPONSES_UNCHECKED_LINE
+            },
+        )
+        .with("note", e.note.unwrap_or_default());
+    filled(kind, template, &values)
+}
+
+/// How a void left the payment link, which is all the voided email may say
+/// about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayLinkState {
+    /// There was no link, and no page still offering to take payment.
+    None,
+    /// The link was turned off.
+    Off,
+    /// Something that takes payment is still live.
+    StillLive,
+}
+
+impl PayLinkState {
+    pub fn sentence(self) -> &'static str {
+        match self {
+            PayLinkState::None => "",
+            PayLinkState::Off => "The payment link has been turned off.",
+            PayLinkState::StillLive => "Please don't pay through the link in the earlier email.",
+        }
+    }
+}
+
+/// What a voided invoice's email is made from.
+pub struct InvoiceVoidedEmail<'a> {
+    pub invoice: &'a Invoice,
+    pub company: &'a str,
+    pub client_name: &'a str,
+    /// The person the email is addressed to, when they have a name.
+    pub recipient_name: Option<&'a str>,
+    /// The day the invoice was sent, `YYYY-MM-DD`.
+    pub sent_on: &'a str,
+    pub pay_link: PayLinkState,
+    /// Whether Stripe was checked for a payment before the void. Only then
+    /// may the email say that nothing is owed.
+    pub payments_checked: bool,
+    /// The greeting, its placeholders unfilled; `None` greets the recipient
+    /// by name, and an empty one opens with none.
+    pub greeting: Option<&'a str>,
+    pub sign_off: Option<&'a str>,
+    pub note: Option<&'a str>,
+}
+
+/// The email that tells a client an invoice is void. Its built-in wording is
+/// the default template filled.
+pub fn invoice_voided_email(template: &SavedTemplate, e: &InvoiceVoidedEmail<'_>) -> Composed {
+    let kind = EmailKind::InvoiceVoided;
+    let names = invoice_greeting_values(
+        e.invoice,
+        e.invoice.total,
+        e.company,
+        e.client_name,
+        e.recipient_name,
+    );
+    let greeting = match e.greeting {
+        Some(text) => fill_placeholders(text, &names),
+        None => names.hi(),
+    };
+    let values = TemplateValues::from_greeting(&names, Some(&greeting), e.sign_off)
+        .with("invoiceNumber", names.invoice_number.clone())
+        .with("invoiceTotal", money(e.invoice.total, &e.invoice.currency))
+        .with("sentDate", crate::fmt::long_date(e.sent_on))
+        .with(
+            "owedStatus",
+            if e.payments_checked {
+                NOTHING_OWED_LINE
+            } else {
+                PAYMENTS_UNCHECKED_LINE
+            },
+        )
+        .with("payLinkStatus", e.pay_link.sentence())
+        .with("note", e.note.unwrap_or_default());
+    filled(kind, template, &values)
+}
+
+/// A title, with its version after it from the second version on.
+fn document_name(title: &str, version: i64) -> String {
+    if version > 1 {
+        format!("{title} (version {version})")
+    } else {
+        title.to_string()
+    }
+}
+
+/// `template` filled with `values`, falling back to `kind`'s defaults.
+fn filled(kind: EmailKind, template: &SavedTemplate, values: &TemplateValues) -> Composed {
+    let (subject, fell_back) =
+        template.subject(values, || fill_subject(kind.default_subject(), values));
+    let body = template.body(kind, values, || {
+        fill_body(kind, kind.default_body(), values)
+    });
+    Composed {
+        subject,
+        body,
+        note: fell_back.then(|| subject_fallback_note(kind)),
     }
 }
 
@@ -484,6 +654,8 @@ fn sample_invoice() -> (Invoice, Vec<InvoiceLineItem>) {
 
 const SAMPLE_DOCUMENT: &str = "Website rebuild proposal";
 const SAMPLE_SENT_ON: &str = "2026-11-12";
+/// The line a sample cancellation carries, so a preview shows where it goes.
+const SAMPLE_NOTE: &str = "A corrected version will follow.";
 
 /// Days from the due date the sample reminders are written for: one this
 /// many days before it, a heads-up, and one this many days after, a chase.
@@ -640,9 +812,47 @@ pub fn sample(
                     version: 1,
                     url: Some(link),
                     sign_off,
+                    note: (closing == CcClosing::Withdrawn).then_some(SAMPLE_NOTE),
                 },
             );
             (PreviewRole::Cc, composed, Vec::new())
+        }
+        EmailKind::DocumentWithdrawn => {
+            let composed = document_withdrawn_email(
+                template,
+                &DocumentWithdrawnEmail {
+                    company,
+                    client_name: SAMPLE_CLIENT,
+                    title: SAMPLE_DOCUMENT,
+                    version: 1,
+                    sent_on: SAMPLE_SENT_ON,
+                    name: SAMPLE_SIGNER,
+                    greeting: None,
+                    sign_off,
+                    note: Some(SAMPLE_NOTE),
+                    responses_checked: true,
+                },
+            );
+            (PreviewRole::Signer, composed, Vec::new())
+        }
+        EmailKind::InvoiceVoided => {
+            let (invoice, _) = sample_invoice();
+            let composed = invoice_voided_email(
+                template,
+                &InvoiceVoidedEmail {
+                    invoice: &invoice,
+                    company,
+                    client_name: SAMPLE_CLIENT,
+                    recipient_name: Some(SAMPLE_CONTACT),
+                    sent_on: &invoice.issue_date,
+                    pay_link: PayLinkState::Off,
+                    payments_checked: true,
+                    greeting: None,
+                    sign_off,
+                    note: Some(SAMPLE_NOTE),
+                },
+            );
+            (PreviewRole::Client, composed, Vec::new())
         }
         EmailKind::DocumentReminder => {
             let greeting = GreetingKind::Document.saved_default(conn)?;

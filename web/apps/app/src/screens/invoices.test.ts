@@ -289,6 +289,11 @@ async function answerConfirm(answer: boolean): Promise<void> {
   vi.spyOn(ui, 'confirmDialog').mockResolvedValue(answer);
 }
 
+async function answerCancel(choice: { email: boolean; note: string } | null) {
+  const ui = await import('@nigel/ui');
+  return vi.spyOn(ui, 'cancelConfirmDialog').mockResolvedValue(choice);
+}
+
 describe('nigel-invoices-screen', () => {
   beforeEach(() => {
     resetAppStore();
@@ -668,16 +673,120 @@ describe('nigel-invoices-screen', () => {
     const fake = client();
     fake.invoiceDetails[1252] = detail({ number: 1252, status: 'draft', canVoid: true });
 
-    await answerConfirm(false);
+    await answerCancel(null);
     const { el } = await mount('number=1252', fake);
     button(el, '[data-void]').click();
     await settle(el);
     expect(fake.calls.some((call) => call.startsWith('voidInvoice'))).toBe(false);
 
-    await answerConfirm(true);
+    await answerCancel({ email: true, note: '' });
     button(el, '[data-void]').click();
     await settle(el);
     expect(fake.calls).toContain('voidInvoice:1252');
+  });
+
+  it('names who a void will email, sends the note, and reports who was emailed and who was not', async () => {
+    const fake = client();
+    fake.invoiceDetails[1251] = detail({
+      number: 1251,
+      status: 'sent',
+      publishedAt: '2026-03-01',
+      canVoid: true,
+    });
+    const pat = { role: 'to', name: 'Pat Example', email: 'pat@acme.test' };
+    const ops = { role: 'cc', name: null, email: 'ops@acme.test' };
+    fake.voidAudience = {
+      recipients: [pat, ops],
+      guessed: true,
+      notice: 'These are the contacts today.',
+      opening: 'Hi <their first name>,',
+      cautions: ['Stripe could not be checked.'],
+    };
+    fake.cancelEmails = {
+      emailed: [pat],
+      notEmailed: [{ ...ops, reason: 'mailgun 500', unconfirmed: false }],
+      skipped: false,
+      notes: [],
+    };
+    const toasts: string[] = [];
+    const onToast = (event: Event) =>
+      toasts.push((event as CustomEvent<{ message: string }>).detail.message);
+    window.addEventListener('nc-toast', onToast);
+
+    const dialog = await answerCancel({ email: true, note: 'A corrected invoice will follow.' });
+    const { el } = await mount('number=1251', fake);
+    button(el, '[data-void]').click();
+    await settle(el);
+    window.removeEventListener('nc-toast', onToast);
+
+    expect(dialog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        recipients: [pat, ops],
+        caution: 'These are the contacts today.',
+        cautions: ['Stripe could not be checked.'],
+        opening: 'Hi <their first name>,',
+        confirmLabel: 'Void and email',
+        withoutEmailLabel: 'Void without email',
+      }),
+    );
+    expect(fake.cancelRequests.at(-1)).toEqual({
+      email: true,
+      expected: ['pat@acme.test', 'ops@acme.test'],
+      note: 'A corrected invoice will follow.',
+    });
+    expect(toasts).toContain('Emailed Pat Example <pat@acme.test>.');
+    const warnings = [...(el.shadowRoot?.querySelectorAll('[data-action-warning]') ?? [])].map(
+      (w) => w.getAttribute('message'),
+    );
+    expect(warnings).toContain(
+      'ops@acme.test was not emailed (mailgun 500). Let them know yourself.',
+    );
+  });
+
+  it('voids without email when asked, and says nobody was emailed', async () => {
+    const fake = client();
+    fake.invoiceDetails[1251] = detail({
+      number: 1251,
+      status: 'sent',
+      publishedAt: '2026-03-01',
+      canVoid: true,
+    });
+    fake.voidAudience = {
+      recipients: [{ role: 'to', name: null, email: 'ap@acme.test' }],
+      guessed: false,
+      opening: 'Hi <their first name>,',
+      cautions: [],
+    };
+    await answerCancel({ email: false, note: '' });
+    const { el } = await mount('number=1251', fake);
+    button(el, '[data-void]').click();
+    await settle(el);
+    expect(fake.cancelRequests.at(-1)).toEqual({ email: false });
+  });
+
+  it('voiding an invoice nobody was emailed says why and asks nothing about email', async () => {
+    const fake = client();
+    fake.invoiceDetails[1251] = detail({
+      number: 1251,
+      status: 'sent',
+      publishedAt: '2026-03-01',
+      canVoid: true,
+    });
+    fake.voidAudience = {
+      recipients: [],
+      guessed: false,
+      nobody: 'Nobody will be emailed: it was not sent from Nigel.',
+      opening: 'Hi <their first name>,',
+      cautions: [],
+    };
+    const dialog = await answerCancel({ email: false, note: '' });
+    const { el } = await mount('number=1251', fake);
+    button(el, '[data-void]').click();
+    await settle(el);
+    expect(dialog).toHaveBeenCalledWith(
+      expect.objectContaining({ nobody: 'Nobody will be emailed: it was not sent from Nigel.' }),
+    );
+    expect(fake.cancelRequests.at(-1)).toEqual({ expected: [] });
   });
 
   it('deletes a draft behind a confirm dialog, and does nothing when declined', async () => {
@@ -879,7 +988,7 @@ describe('nigel-invoices-screen', () => {
   it('renders what a void could not take down, without calling it a failure', async () => {
     // The invoice is void either way. What is left is a live payment link and a
     // page, which are somebody's next task rather than this request's error.
-    await answerConfirm(true);
+    await answerCancel({ email: true, note: '' });
     const fake = client();
     fake.invoiceDetails[1252] = detail({ number: 1252, canVoid: true });
     fake.voidTeardown = {
@@ -911,7 +1020,7 @@ describe('nigel-invoices-screen', () => {
   it('dismisses one void warning without losing the other', async () => {
     // The unconfigured-and-published row of the matrix: a live payment link and
     // a live page. Killing the link is no reason to lose the page's sentence.
-    await answerConfirm(true);
+    await answerCancel({ email: true, note: '' });
     const fake = client();
     fake.invoiceDetails[1252] = detail({ number: 1252, canVoid: true });
     fake.voidTeardown = {
@@ -953,7 +1062,7 @@ describe('nigel-invoices-screen', () => {
   it('renders a refused void beside the invoice, not in place of it', async () => {
     // A guardrail is a normal answer. Routing it through the "that did not
     // load" state would blank the very invoice the message is about.
-    await answerConfirm(true);
+    await answerCancel({ email: true, note: '' });
     const fake = client();
     fake.invoiceDetails[1252] = detail({ number: 1252, canVoid: true });
     fake.voidInvoiceError = conflictError('has_payments', {
@@ -998,7 +1107,7 @@ describe('nigel-invoices-screen', () => {
   });
 
   it('drops a refusal when the route moves to another invoice', async () => {
-    await answerConfirm(true);
+    await answerCancel({ email: true, note: '' });
     const fake = client();
     fake.invoiceDetails[1252] = detail({ number: 1252, canVoid: true });
     fake.voidInvoiceError = conflictError('has_payments', { paid: 2000, total: 3200 });
