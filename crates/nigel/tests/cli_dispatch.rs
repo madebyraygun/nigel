@@ -1216,7 +1216,9 @@ fn invoice_delete_of_a_sent_invoice_points_at_the_void_that_would_work() {
     init_with_client_and_invoice(&env);
     env.db()
         .execute(
-            "UPDATE invoices SET published_at = '2026-08-05', status = 'sent' WHERE number = 1248",
+            "UPDATE invoices SET published_at = '2026-08-05', status = 'sent',
+                 stripe_payment_link_id = 'plink_1', stripe_payment_link_url = 'https://buy.stripe.com/x'
+             WHERE number = 1248",
             [],
         )
         .expect("publish");
@@ -1232,7 +1234,7 @@ fn invoice_delete_of_a_sent_invoice_points_at_the_void_that_would_work() {
 
     // And the advice holds: the command it names succeeds.
     env.cmd()
-        .args(["invoice", "void", "1248", "--yes"])
+        .args(["invoice", "void", "1248", "--yes", "--no-email"])
         .assert()
         .success();
 }
@@ -6296,7 +6298,9 @@ fn invoice_void_of_an_unrecorded_send_shows_the_guessed_recipients_before_refusi
     init_with_client_and_invoice(&env);
     env.db()
         .execute(
-            "UPDATE invoices SET published_at = '2026-08-05', status = 'sent' WHERE number = 1248",
+            "UPDATE invoices SET published_at = '2026-08-05', status = 'sent',
+                 stripe_payment_link_id = 'plink_1', stripe_payment_link_url = 'https://buy.stripe.com/x'
+             WHERE number = 1248",
             [],
         )
         .unwrap();
@@ -6335,12 +6339,14 @@ fn invoice_void_with_no_mailer_still_voids_and_warns_who_was_not_emailed() {
     init_with_client_and_invoice(&env);
     env.db()
         .execute(
-            "UPDATE invoices SET published_at = '2026-08-05', status = 'sent' WHERE number = 1248",
+            "UPDATE invoices SET published_at = '2026-08-05', status = 'sent',
+                 stripe_payment_link_id = 'plink_1', stripe_payment_link_url = 'https://buy.stripe.com/x'
+             WHERE number = 1248",
             [],
         )
         .unwrap();
     env.cmd()
-        .args(["invoice", "void", "1248", "--yes"])
+        .args(["invoice", "void", "1248", "--yes", "--email-guessed"])
         .assert()
         .success()
         .stdout(predicate::str::contains("Voided invoice #1248."))
@@ -6351,12 +6357,44 @@ fn invoice_void_with_no_mailer_still_voids_and_warns_who_was_not_emailed() {
 }
 
 #[test]
+fn invoice_void_with_yes_does_not_email_a_guessed_list() {
+    let env = TestEnv::new();
+    init_with_client_and_invoice(&env);
+    env.db()
+        .execute(
+            "UPDATE invoices SET published_at = '2026-08-05', status = 'sent',
+                 stripe_payment_link_id = 'plink_1', stripe_payment_link_url = 'https://buy.stripe.com/x'
+             WHERE number = 1248",
+            [],
+        )
+        .unwrap();
+    env.cmd()
+        .args(["invoice", "void", "1248", "--yes"])
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("was not voided and nobody was emailed")
+                .and(predicate::str::contains("--email-guessed"))
+                .and(predicate::str::contains("--no-email")),
+        );
+    let status: String = env
+        .db()
+        .query_row("SELECT status FROM invoices WHERE number = 1248", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(status, "sent");
+}
+
+#[test]
 fn invoice_void_with_no_email_emails_nobody_and_says_so() {
     let env = TestEnv::new();
     init_with_client_and_invoice(&env);
     env.db()
         .execute(
-            "UPDATE invoices SET published_at = '2026-08-05', status = 'sent' WHERE number = 1248",
+            "UPDATE invoices SET published_at = '2026-08-05', status = 'sent',
+                 stripe_payment_link_id = 'plink_1', stripe_payment_link_url = 'https://buy.stripe.com/x'
+             WHERE number = 1248",
             [],
         )
         .unwrap();
@@ -6407,8 +6445,20 @@ fn document_withdraw_of_a_sent_document_names_who_will_be_emailed_before_refusin
         .args(["document", "withdraw", "1"])
         .assert()
         .failure()
-        .stdout(predicate::str::contains(
-            "It will email:\n  Pat Example <pat@globex.test> (signer)\n  Lee Example <lee@globex.test> (cc)",
-        ))
+        .stderr(
+            predicate::str::contains("its online responses could not be checked")
+                .and(predicate::str::contains("--skip-response-check")),
+        );
+    env.cmd()
+        .args(["document", "withdraw", "1", "--skip-response-check"])
+        .assert()
+        .failure()
+        .stdout(
+            predicate::str::contains(
+                "It will email:\n  Pat Example <pat@globex.test> (signer)\n  Lee Example <lee@globex.test> (cc)",
+            )
+            .and(predicate::str::contains("Opening: Hello <their name>,"))
+            .and(predicate::str::contains("could not be checked")),
+        )
         .stderr(predicate::str::contains("Pass --yes"));
 }

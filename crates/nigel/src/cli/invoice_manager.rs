@@ -16,7 +16,6 @@ use crate::tui::{FOOTER_STYLE, GREEN, HEADER_STYLE};
 use nigel_core::error::{NigelError, Result};
 use nigel_core::fmt::money;
 use nigel_core::invoicing::cadence::Cadence;
-use nigel_core::invoicing::cancellation::CancellationEmails;
 use nigel_core::invoicing::clients::{get_client, list_clients, ClientScope};
 use nigel_core::invoicing::gateway::{AssetPublisher, Mailer, PaymentGateway, Unavailable};
 use nigel_core::invoicing::invoices::{
@@ -31,10 +30,7 @@ use nigel_core::invoicing::reminders::{
 };
 use nigel_core::invoicing::render_html::{load_template, Branding};
 use nigel_core::invoicing::send::{send_invoice, SendOutcome};
-use nigel_core::invoicing::void::{
-    has_teardown_work, notify_void, void_audience, void_greeting, void_invoice_with_teardown,
-    VoidAudience, VoidWords, GUESSED_AUDIENCE_NOTICE,
-};
+use nigel_core::invoicing::void::{check_payments, has_teardown_work, PaymentCheck};
 use nigel_core::invoicing::wiring::mailer_setup;
 use nigel_core::models::{Client, Invoice, InvoiceLineItem, InvoicePayment};
 use nigel_core::settings::{try_data_dir, try_invoicing_config, InvoicingConfig};
@@ -454,8 +450,10 @@ pub struct InvoiceManager {
     /// The global reminders switch and the cadence, as the dashboard resolved
     /// them from settings.
     reminder_policy: ReminderPolicy,
-    /// Who the open void confirmation would email.
-    void_audience: Option<VoidAudience>,
+    /// The open void confirmation: what it checked and who it would email.
+    void_plan: Option<Box<crate::cli::invoice::VoidPlan>>,
+    /// What the open void confirmation says about its email.
+    void_lines: Vec<String>,
     /// Whether the void being run emails its audience.
     void_email: bool,
 }
@@ -477,7 +475,8 @@ impl InvoiceManager {
             status_ttl: 0,
             greeting: greeting.to_string(),
             reminder_policy: ReminderPolicy::with_cadence(false, Cadence::default()),
-            void_audience: None,
+            void_plan: None,
+            void_lines: Vec::new(),
             void_email: true,
         }
     }
@@ -971,7 +970,7 @@ impl InvoiceManager {
                     Style::default().fg(Color::Yellow),
                 )));
             }
-            for line in audience_lines(self.void_audience.as_ref(), content_area.width) {
+            for line in wrapped_lines(&self.void_lines, content_area.width) {
                 lines.push(Line::from(Span::styled(
                     line,
                     Style::default().fg(Color::Yellow),
@@ -1028,9 +1027,9 @@ impl InvoiceManager {
             );
         } else if let Screen::ConfirmVoid = &self.screen {
             let hints = match self
-                .void_audience
+                .void_plan
                 .as_ref()
-                .is_some_and(|a| !a.people.is_empty())
+                .is_some_and(|plan| !plan.audience.people.is_empty())
             {
                 true => " y=void and email  e=void, no email  n=cancel",
                 false => " y=void  n=cancel",
@@ -1423,18 +1422,37 @@ impl InvoiceManager {
 
     /// `v` on the detail view, pre-flighted through the data layer's own guard
     /// so the dialog is never offered for an invoice that would refuse it.
+    ///
+    /// Stripe is asked for a payment when the void runs, not here: opening a
+    /// dialog makes no network call. Only a Stripe that is not configured at
+    /// all is said up front, since that is known without asking.
     fn open_void_confirmation(&mut self, conn: &Connection) {
         let Some(detail) = &self.detail else {
             return;
         };
-        let audience = ensure_voidable(conn, &detail.invoice)
-            .and_then(|()| void_audience(conn, &detail.invoice));
-        match audience {
-            Ok(audience) => {
-                self.void_audience = Some(audience);
+        let invoice = detail.invoice.clone();
+        let args = crate::cli::CancelArgs::default();
+        let stripe = optional_gateway(&nigel_core::settings::invoicing_config()).is_some();
+        let payments = match (&invoice.stripe_payment_link_id, stripe) {
+            (Some(_), false) => {
+                PaymentCheck::Unchecked("stripe_secret_key is not configured".into())
+            }
+            _ => PaymentCheck::NotNeeded,
+        };
+        let plan = ensure_voidable(conn, &invoice)
+            .and_then(|()| crate::cli::invoice::plan_void(conn, &invoice, &args, payments));
+        match plan {
+            Ok(plan) => {
+                self.void_lines = plan.confirmation(conn, &invoice, &args);
+                // The invoice published notice is drawn from the row itself.
+                self.void_lines.retain(|line| line != PUBLISHED_VOID_NOTICE);
+                self.void_plan = Some(Box::new(plan));
                 self.open_confirmation(Screen::ConfirmVoid);
             }
-            Err(e) => self.set_status(e.to_string()),
+            Err(e) => {
+                self.after_mutation(conn, invoice.id);
+                self.set_status(e.to_string());
+            }
         }
     }
 
@@ -1569,9 +1587,9 @@ impl InvoiceManager {
             }
             KeyCode::Char('e')
                 if self
-                    .void_audience
+                    .void_plan
                     .as_ref()
-                    .is_some_and(|a| !a.people.is_empty()) =>
+                    .is_some_and(|plan| !plan.audience.people.is_empty()) =>
             {
                 self.void_email = false;
                 self.begin_void(conn)
@@ -1630,40 +1648,31 @@ impl InvoiceManager {
         };
         let before = detail.invoice.clone();
         let (invoice_id, number) = (before.id, before.number);
-        let audience = self.void_audience.take().unwrap_or(VoidAudience {
-            people: Vec::new(),
-            recorded: true,
-        });
+        let Some(mut plan) = self.void_plan.take() else {
+            return;
+        };
+        if !self.void_email {
+            plan.email = false;
+        }
+        plan.payments = match check_payments(conn, &before, today, gateway) {
+            Ok(payments) => payments,
+            Err(e) => {
+                self.after_mutation(conn, invoice_id);
+                self.screen = Screen::Detail;
+                self.set_status(e.to_string());
+                return;
+            }
+        };
+        let company = nigel_core::invoicing::wiring::company_name(conn);
         // The date is the fact refresh_status derives `void` from, so it is
         // today's, never an empty string.
-        match void_invoice_with_teardown(conn, invoice_id, today, gateway, publisher) {
-            Ok(outcome) => {
+        match crate::cli::invoice::carry_out_void(
+            conn, &before, &plan, today, &company, gateway, publisher, mailer,
+        ) {
+            Ok((outcome, emails)) => {
                 self.after_mutation(conn, invoice_id);
                 let mut warnings = outcome.warnings();
-                let emails = match (self.void_email, mailer) {
-                    _ if audience.people.is_empty() => CancellationEmails::default(),
-                    (false, _) => CancellationEmails::skipped(),
-                    (true, None) => CancellationEmails::default(),
-                    // The TUI has no greeting or note fields, so the email
-                    // opens with the greeting the invoice was sent with.
-                    (true, Some(mailer)) => match void_greeting(conn, invoice_id, None) {
-                        Ok(greeting) => notify_void(
-                            conn,
-                            &before,
-                            &outcome,
-                            &audience,
-                            &VoidWords {
-                                company: &nigel_core::invoicing::wiring::company_name(conn),
-                                greeting: greeting.as_deref(),
-                                note: None,
-                            },
-                            mailer,
-                        ),
-                        Err(e) => {
-                            CancellationEmails::none_sent(audience.addressees(), &e.to_string())
-                        }
-                    },
-                };
+                warnings.extend(plan.payments.caution());
                 warnings.extend(emails.lines());
                 if warnings.is_empty() {
                     self.set_status(format!("Voided invoice #{number}."));
@@ -2065,27 +2074,14 @@ fn warning_lines(invoice: &Invoice, width: u16) -> Vec<String> {
     wrapped.lines().map(|line| format!("   {line}")).collect()
 }
 
-/// Who voiding will email, wrapped to the screen, with the caution over a
-/// guessed list.
-fn audience_lines(audience: Option<&VoidAudience>, width: u16) -> Vec<String> {
-    let Some(audience) = audience.filter(|a| !a.people.is_empty()) else {
-        return Vec::new();
-    };
+/// The void confirmation's own lines, wrapped to the screen.
+fn wrapped_lines(lines: &[String], width: u16) -> Vec<String> {
     let width = (width as usize).max(20) - 6;
-    let mut text = String::new();
-    if audience.guessed() {
-        text.push_str(GUESSED_AUDIENCE_NOTICE);
-        text.push('\n');
-    }
-    text.push_str(&crate::cli::format_cancel_recipients(
-        &audience.addressees(),
-        false,
-        "",
-        None,
-    ));
-    text.lines()
+    lines
+        .iter()
+        .flat_map(|text| text.lines().map(str::to_string).collect::<Vec<_>>())
         .flat_map(|line| {
-            let (wrapped, _) = crate::tui::wrap_text(line, width);
+            let (wrapped, _) = crate::tui::wrap_text(&line, width);
             wrapped
                 .lines()
                 .map(|l| format!("   {l}"))
@@ -3578,6 +3574,13 @@ mod tests {
     /// A sent invoice whose send was recorded going to Pat, with Lee copied.
     fn seed_sent_to_pat(conn: &Connection) {
         let id = seed_invoice(conn, "Acme Co", 1_250.0);
+        nigel_core::invoicing::invoices::set_payment_link(
+            conn,
+            id,
+            "plink_pat",
+            "https://buy.stripe.com/pat",
+        )
+        .unwrap();
         nigel_core::invoicing::invoices::mark_published(conn, id, "2026-07-16").unwrap();
         nigel_core::invoicing::sent_to::record_sent_to(
             conn,
@@ -4185,6 +4188,89 @@ mod tests {
             assert!(matches!(mgr.screen, Screen::Detail));
             assert_eq!(mgr.status_message.as_deref(), Some("Voided invoice #1248."));
             assert_eq!(detail_of(&mgr).invoice.status, "void");
+        }
+
+        #[derive(Default)]
+        struct Mail {
+            bodies: RefCell<Vec<String>>,
+        }
+        impl Mailer for Mail {
+            fn send(&self, mail: &nigel_core::invoicing::gateway::OutgoingMail<'_>) -> Result<()> {
+                self.bodies.borrow_mut().push(mail.text.to_string());
+                Ok(())
+            }
+        }
+
+        #[test]
+        fn the_dashboard_void_email_opens_plainly_not_with_the_send_message() {
+            let (_d, conn) = test_conn();
+            let id = seed_sent(&conn);
+            nigel_core::invoicing::invoices::set_email_greeting(
+                &conn,
+                id,
+                Some("Hi ${firstName}, please pay using the link below."),
+            )
+            .unwrap();
+            let mut mgr = manager(&conn);
+            open_and_confirm(&mut mgr, &conn);
+            let mail = Mail::default();
+            mgr.perform_void(
+                &conn,
+                "2026-08-07",
+                Some(&FakeGw::default()),
+                Some(&FakePub::default()),
+                Some(Ok(&mail)),
+            );
+            let bodies = mail.bodies.borrow();
+            assert_eq!(bodies.len(), 1, "{:?}", mgr.status_message);
+            assert!(bodies[0].starts_with("Hello "), "{}", bodies[0]);
+            assert!(!bodies[0].contains("please pay"), "{}", bodies[0]);
+            assert!(
+                bodies[0].contains("Nothing is owed on it."),
+                "{}",
+                bodies[0]
+            );
+        }
+
+        #[test]
+        fn a_payment_stripe_has_refuses_the_dashboard_void() {
+            struct PaidGw;
+            impl PaymentGateway for PaidGw {
+                fn create_payment_link(&self, _i: &Invoice, _c: &Client) -> Result<PaymentLink> {
+                    unreachable!()
+                }
+                fn paid_sessions(&self, _id: &str) -> Result<Vec<PaidSession>> {
+                    Ok(vec![PaidSession {
+                        session_id: "cs_1".into(),
+                        amount: 100.0,
+                        paid_at: None,
+                    }])
+                }
+                fn deactivate_payment_link(&self, _id: &str) -> Result<()> {
+                    unreachable!("a paid invoice is not voided")
+                }
+            }
+            let (_d, conn) = test_conn();
+            seed_sent(&conn);
+            let mut mgr = manager(&conn);
+            open_and_confirm(&mut mgr, &conn);
+            let mail = Mail::default();
+            mgr.perform_void(
+                &conn,
+                "2026-08-07",
+                Some(&PaidGw),
+                Some(&FakePub::default()),
+                Some(Ok(&mail)),
+            );
+            assert!(mail.bodies.borrow().is_empty());
+            assert!(
+                mgr.status_message
+                    .as_deref()
+                    .is_some_and(|m| m.contains("Stripe has a payment against it")),
+                "{:?}",
+                mgr.status_message
+            );
+            assert_ne!(detail_of(&mgr).invoice.status, "void");
         }
 
         /// AC #2 in the TUI: the invoice is voided either way, and the URL an

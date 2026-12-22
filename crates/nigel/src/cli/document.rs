@@ -34,11 +34,15 @@ use nigel_core::documents::store::{
 };
 use nigel_core::documents::sync::{sync_documents, DocumentSyncReport};
 use nigel_core::documents::withdraw_notice::{
-    notify_withdrawal, withdrawal_audience, withdrawal_greeting, WithdrawalWords,
+    check_before_withdrawal, notify_withdrawal, response_caution, responses_unchecked,
+    withdrawal_addressees, withdrawal_audience, ResponseCheck, WithdrawalAudience, WithdrawalWords,
 };
 use nigel_core::error::{NigelError, Result};
-use nigel_core::invoicing::cancellation::{clean_cancel_note, CancellationEmails};
+use nigel_core::invoicing::cancellation::{
+    clean_cancel_note, ensure_shown, note_caution, Addressee, CancellationEmails, Opening,
+};
 use nigel_core::invoicing::clients::{ensure_client_exists, get_client};
+use nigel_core::invoicing::email_templates::EmailKind;
 use nigel_core::invoicing::gateway::{DocumentPublisher, Mailer, ResponseSource, Unavailable};
 use nigel_core::invoicing::greeting::{
     document_default, format_email_preview, resolve_greeting, GreetingKind,
@@ -523,23 +527,130 @@ pub(crate) fn revise_with<P: DocumentPublisher, R: ResponseSource>(
     ))
 }
 
-/// Withdraw, tear the pages down, and email everyone on the latest sent
-/// version, unless `words` is `None`, which emails nobody.
+/// A withdrawal worked out before it is confirmed: the email's words, who it
+/// goes to, and whether the online responses were checked.
+pub(crate) struct WithdrawPlan {
+    pub note: Option<String>,
+    pub opening: Opening,
+    /// Everyone on the latest sent version; `None` when none was sent.
+    pub audience: Option<WithdrawalAudience>,
+    pub check: ResponseCheck,
+    pub email: bool,
+}
+
+impl WithdrawPlan {
+    fn people(&self) -> Vec<Addressee> {
+        self.audience
+            .as_ref()
+            .map(WithdrawalAudience::addressees)
+            .unwrap_or_default()
+    }
+
+    fn emails_someone(&self) -> bool {
+        self.email && !self.people().is_empty()
+    }
+
+    /// The lines a confirmation shows about the emails.
+    pub fn confirmation(&self, conn: &Connection, args: &crate::cli::CancelArgs) -> Vec<String> {
+        let mut out = Vec::new();
+        if let ResponseCheck::Unchecked(why) = &self.check {
+            out.push(format!(
+                "The online responses could not be checked ({why}); someone may already have signed. The emails will say that a response already given will not go ahead."
+            ));
+        }
+        out.push(crate::cli::format_cancel_recipients(
+            &if self.email {
+                self.people()
+            } else {
+                Vec::new()
+            },
+            args.no_email,
+            "it was never sent",
+            &self.opening,
+            self.note.as_deref(),
+        ));
+        if self.emails_someone() {
+            if self.note.is_some() {
+                out.extend(note_caution(
+                    conn,
+                    &[EmailKind::DocumentWithdrawn, EmailKind::CcWithdrawn],
+                ));
+            }
+            if !self.check.checked() {
+                out.extend(response_caution(conn));
+            }
+        }
+        out
+    }
+}
+
+/// Check everything a withdrawal needs before it is confirmed, fetching the
+/// online responses first. A response that has moved the document past
+/// withdrawing refuses here; responses that cannot be fetched refuse unless
+/// `--skip-response-check` was given.
+pub(crate) fn plan_withdraw<R: ResponseSource, P: DocumentPublisher>(
+    conn: &Connection,
+    id: i64,
+    company: &str,
+    args: &crate::cli::CancelArgs,
+    source: Option<&R>,
+    publisher: Option<&P>,
+) -> Result<WithdrawPlan> {
+    let note = clean_cancel_note(args.note.as_deref())?;
+    let opening = Opening::from_request(args.message.as_deref(), GreetingKind::Document)?;
+    let audience = withdrawal_audience(conn, id)?;
+    let check = check_before_withdrawal(conn, id, company, source, publisher)?;
+    if let ResponseCheck::Unchecked(why) = &check {
+        if !args.skip_response_check {
+            return Err(responses_unchecked(
+                id,
+                why,
+                "pass --skip-response-check to withdraw it anyway",
+            ));
+        }
+    }
+    Ok(WithdrawPlan {
+        note,
+        opening,
+        audience,
+        check,
+        email: !args.no_email,
+    })
+}
+
+/// The withdrawal a confirmation agreed to: refused when who it would email
+/// has changed since `plan` was shown, then committed, torn down and emailed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn withdraw_with<P: DocumentPublisher, R: ResponseSource, M: Mailer>(
     conn: &Connection,
     id: i64,
     today: &str,
     company: &str,
-    words: Option<&WithdrawalWords<'_>>,
+    plan: &WithdrawPlan,
     publisher: Option<&P>,
     source: Option<&R>,
     mailer: std::result::Result<&M, &Unavailable>,
 ) -> Result<(String, Vec<String>, CancellationEmails)> {
+    if plan.email {
+        let shown: Vec<String> = plan.people().into_iter().map(|a| a.email).collect();
+        ensure_shown(&shown, &withdrawal_addressees(conn, id)?)?;
+    }
     let warnings = withdraw_with_teardown(conn, id, today, company, publisher, source)?;
-    let emails = match words {
-        Some(words) => notify_withdrawal(conn, id, words, publisher, mailer),
-        None => CancellationEmails::skipped(),
+    let emails = match plan.email {
+        true => notify_withdrawal(
+            conn,
+            id,
+            plan.audience.as_ref(),
+            &WithdrawalWords {
+                company,
+                greeting: plan.opening.as_greeting(),
+                note: plan.note.as_deref(),
+                responses_checked: plan.check.checked(),
+            },
+            publisher,
+            mailer,
+        ),
+        false => CancellationEmails::skipped(!plan.people().is_empty()),
     };
     Ok((format!("Withdrew document #{id}."), warnings, emails))
 }
@@ -622,52 +733,42 @@ pub fn withdraw(id: i64, yes: bool, args: &crate::cli::CancelArgs, today: &str) 
     let conn = get_connection(&get_data_dir().join("nigel.db"))?;
     let document = get_document(&conn, id)?;
     ensure_allowed(id, document.status, Action::Withdraw)?;
-    // Everything the email needs is checked before anything is committed.
-    let note = clean_cancel_note(args.note.as_deref())?;
-    let greeting = withdrawal_greeting(&conn, id, args.message.as_deref())?;
-    let audience = match args.no_email {
-        true => Vec::new(),
-        false => withdrawal_audience(&conn, id)?,
-    };
+    let config = documents_config();
+    let publisher = optional_document_publisher(&config);
+    let source = optional_response_source(&config);
+    let company = company_name(&conn);
+    let plan = plan_withdraw(
+        &conn,
+        id,
+        &company,
+        args,
+        source.as_ref(),
+        publisher.as_ref(),
+    )?;
     println!(
         "Withdraw document #{id} ({})? Its pages are replaced with a withdrawn notice and this cannot be undone.",
         document.title
     );
-    println!(
-        "{}",
-        crate::cli::format_cancel_recipients(
-            &audience,
-            args.no_email,
-            "it was never sent",
-            note.as_deref()
-        )
-    );
+    for line in plan.confirmation(&conn, args) {
+        println!("{line}");
+    }
     let refusal = format!("Refusing to withdraw document #{id} without confirmation. Pass --yes.");
     if !confirm_or_refuse("Withdraw it? [y/N]", &refusal, yes)? {
         println!("Aborted.");
         return Ok(());
     }
-    let config = documents_config();
-    let publisher = optional_document_publisher(&config);
-    let source = optional_response_source(&config);
-    let company = company_name(&conn);
     let mailer = document_mailer_setup(&config, &company);
-    if let (false, Ok((_, cautions))) = (audience.is_empty(), &mailer) {
+    if let (true, Ok((_, cautions))) = (plan.emails_someone(), &mailer) {
         for caution in cautions {
             eprintln!("notice: {caution}");
         }
     }
-    let words = WithdrawalWords {
-        company: &company,
-        greeting: greeting.as_deref(),
-        note: note.as_deref(),
-    };
     let (message, warnings, emails) = withdraw_with(
         &conn,
         id,
         today,
         &company,
-        (!args.no_email).then_some(&words),
+        &plan,
         publisher.as_ref(),
         source.as_ref(),
         mailer.as_ref().map(|(mail, _)| mail),
@@ -1325,21 +1426,156 @@ mod tests {
             format!("Revised document #{id}: version 2 is a draft.")
         );
         assert!(warnings.is_empty());
+        let no_email = crate::cli::CancelArgs {
+            no_email: true,
+            ..crate::cli::CancelArgs::default()
+        };
+        let plan = plan_withdraw::<FakeResponseSource, FakeDocumentPublisher>(
+            &conn, id, "Initech", &no_email, None, None,
+        )
+        .unwrap();
+        let mailer = FakeMailer::default();
         let (msg, warnings, emails) =
             withdraw_with::<FakeDocumentPublisher, FakeResponseSource, FakeMailer>(
                 &conn,
                 id,
                 "2026-10-07",
                 "Initech",
+                &plan,
                 None,
                 None,
-                None,
-                Ok(&FakeMailer::default()),
+                Ok(&mailer),
             )
             .unwrap();
         assert_eq!(msg, format!("Withdrew document #{id}."));
         assert_eq!(warnings.len(), 2);
         assert_eq!(emails.lines(), ["No email was sent, as asked."]);
+        assert!(mailer.sent.borrow().is_empty(), "--no-email emails nobody");
+    }
+
+    /// Plan and carry out a withdrawal of `id` with `args`, against fakes.
+    fn withdraw_through_the_cli(
+        conn: &Connection,
+        id: i64,
+        args: &crate::cli::CancelArgs,
+        mailer: &FakeMailer,
+    ) -> CancellationEmails {
+        let source = FakeResponseSource::default();
+        let publisher = FakeDocumentPublisher::default();
+        let plan =
+            plan_withdraw(conn, id, "Initech", args, Some(&source), Some(&publisher)).unwrap();
+        withdraw_with(
+            conn,
+            id,
+            "2026-10-07",
+            "Initech",
+            &plan,
+            Some(&publisher),
+            Some(&source),
+            Ok(mailer),
+        )
+        .unwrap()
+        .2
+    }
+
+    #[test]
+    fn withdraw_carries_the_note_and_the_message_into_every_email() {
+        let (dir, conn) = test_conn();
+        let id = sent_with_a_cc(&conn, dir.path());
+        let mailer = FakeMailer::default();
+        let emails = withdraw_through_the_cli(
+            &conn,
+            id,
+            &crate::cli::CancelArgs {
+                message: Some("Dear ${fullName},".into()),
+                note: Some("A corrected version will follow.".into()),
+                ..crate::cli::CancelArgs::default()
+            },
+            &mailer,
+        );
+        let sent = mailer.sent.borrow();
+        assert_eq!(emails.emailed.len(), sent.len());
+        assert!(
+            sent[0].text.starts_with("Dear Pat Example,"),
+            "{}",
+            sent[0].text
+        );
+        for mail in sent.iter() {
+            assert!(
+                mail.text.contains("\n\nA corrected version will follow.\n"),
+                "{}",
+                mail.text
+            );
+        }
+    }
+
+    #[test]
+    fn withdraw_with_no_message_opens_with_no_greeting() {
+        let (dir, conn) = test_conn();
+        let (id, ..) = sent_document_with_fakes(&conn, dir.path());
+        let mailer = FakeMailer::default();
+        withdraw_through_the_cli(
+            &conn,
+            id,
+            &crate::cli::CancelArgs {
+                message: crate::cli::greeting_arg(None, true),
+                ..crate::cli::CancelArgs::default()
+            },
+            &mailer,
+        );
+        let sent = mailer.sent.borrow();
+        assert!(
+            sent[0].text.starts_with("Initech has withdrawn"),
+            "{}",
+            sent[0].text
+        );
+    }
+
+    #[test]
+    fn withdraw_refuses_unchecked_responses_unless_told_to_go_ahead() {
+        let (dir, conn) = test_conn();
+        let (id, publisher, _) = sent_document_with_fakes(&conn, dir.path());
+        let down = FakeResponseSource {
+            fail_fetch: true,
+            ..FakeResponseSource::default()
+        };
+        let Err(err) = plan_withdraw(
+            &conn,
+            id,
+            "Initech",
+            &crate::cli::CancelArgs::default(),
+            Some(&down),
+            Some(&publisher),
+        ) else {
+            panic!("refused")
+        };
+        assert!(err.to_string().contains("--skip-response-check"), "{err}");
+
+        let args = crate::cli::CancelArgs {
+            skip_response_check: true,
+            ..crate::cli::CancelArgs::default()
+        };
+        let plan =
+            plan_withdraw(&conn, id, "Initech", &args, Some(&down), Some(&publisher)).unwrap();
+        assert!(plan
+            .confirmation(&conn, &args)
+            .iter()
+            .any(|line| line.contains("could not be checked")));
+        let mailer = FakeMailer::default();
+        withdraw_with(
+            &conn,
+            id,
+            "2026-10-07",
+            "Initech",
+            &plan,
+            Some(&publisher),
+            Some(&down),
+            Ok(&mailer),
+        )
+        .unwrap();
+        assert!(mailer.sent.borrow()[0]
+            .text
+            .contains(nigel_core::invoicing::client_emails::RESPONSES_UNCHECKED_LINE));
     }
 
     #[test]
@@ -1497,21 +1733,8 @@ mod tests {
         let (dir, conn) = test_conn();
         let id = sent_with_a_cc(&conn, dir.path());
         let mailer = FakeMailer::default();
-        let (_, _, emails) = withdraw_with::<FakeDocumentPublisher, FakeResponseSource, _>(
-            &conn,
-            id,
-            "2026-10-07",
-            "Initech",
-            Some(&WithdrawalWords {
-                company: "Initech",
-                greeting: None,
-                note: None,
-            }),
-            None,
-            None,
-            Ok(&mailer),
-        )
-        .unwrap();
+        let emails =
+            withdraw_through_the_cli(&conn, id, &crate::cli::CancelArgs::default(), &mailer);
         let sent = mailer.sent.borrow();
         let to: Vec<&str> = sent.iter().map(|m| m.to.as_str()).collect();
         assert_eq!(to.last(), Some(&"Alex Example <alex@cedar.test>"), "{to:?}");

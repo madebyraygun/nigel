@@ -380,6 +380,7 @@ fn dispatch(command: Commands) -> error::Result<()> {
                 no_message,
                 note,
                 no_email,
+                skip_response_check,
             } => cli::document::withdraw(
                 id,
                 yes,
@@ -387,6 +388,8 @@ fn dispatch(command: Commands) -> error::Result<()> {
                     message: cli::greeting_arg(message.as_deref(), no_message),
                     note,
                     no_email,
+                    skip_response_check,
+                    ..cli::CancelArgs::default()
                 },
                 &cli::today(),
             ),
@@ -471,6 +474,7 @@ fn dispatch(command: Commands) -> error::Result<()> {
                 no_message,
                 note,
                 no_email,
+                email_guessed,
             } => cli::invoice::void(
                 number,
                 yes,
@@ -478,6 +482,8 @@ fn dispatch(command: Commands) -> error::Result<()> {
                     message: cli::greeting_arg(message.as_deref(), no_message),
                     note,
                     no_email,
+                    email_guessed,
+                    ..cli::CancelArgs::default()
                 },
                 &cli::today(),
             ),

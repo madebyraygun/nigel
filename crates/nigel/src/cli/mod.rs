@@ -107,32 +107,40 @@ pub fn greeting_arg(message: Option<&str>, no_message: bool) -> Option<String> {
 }
 
 /// What `document withdraw` and `invoice void` were asked to email.
+#[derive(Default)]
 pub struct CancelArgs {
-    /// From [`greeting_arg`]: `None` keeps the greeting the original went
-    /// with, an empty string drops it.
+    /// From [`greeting_arg`]: `None` opens with the plain greeting, an empty
+    /// string with none.
     pub message: Option<String>,
     pub note: Option<String>,
     pub no_email: bool,
+    /// `invoice void`: email a guessed list even with `--yes`.
+    pub email_guessed: bool,
+    /// `document withdraw`: go ahead when the online responses could not be
+    /// checked.
+    pub skip_response_check: bool,
 }
 
 /// The lines a cancellation's confirmation prints about its email: who it
-/// goes to, or why nobody.
+/// goes to and how it opens, or why nobody.
 pub fn format_cancel_recipients(
     who: &[nigel_core::invoicing::cancellation::Addressee],
     no_email: bool,
-    never_sent: &str,
+    nobody: &str,
+    opening: &nigel_core::invoicing::cancellation::Opening,
     note: Option<&str>,
 ) -> String {
     if no_email {
         return "Nobody will be emailed (--no-email).".to_string();
     }
     if who.is_empty() {
-        return format!("Nobody will be emailed: {never_sent}.");
+        return format!("Nobody will be emailed: {nobody}.");
     }
     let mut out = String::from("It will email:");
     for person in who {
         out.push_str(&format!("\n  {} ({})", person.address(), person.role));
     }
+    out.push_str(&format!("\nOpening: {}", opening.describe()));
     if let Some(note) = note {
         out.push_str(&format!("\nWith this note: {note}"));
     }
@@ -706,7 +714,7 @@ pub enum InvoiceCommands {
         /// Void without confirmation (required when stdin is not a TTY)
         #[arg(long)]
         yes: bool,
-        /// Open the email with this greeting instead of the one it was sent with
+        /// Open the email with this greeting instead of "Hello" and their name
         #[arg(long, value_name = "TEXT")]
         message: Option<String>,
         /// Send the email with no greeting
@@ -718,6 +726,10 @@ pub enum InvoiceCommands {
         /// Email nobody
         #[arg(long = "no-email", conflicts_with_all = ["message", "no_message", "note"])]
         no_email: bool,
+        /// With --yes, email the client's contacts today when Nigel has no
+        /// record of who the invoice was sent to
+        #[arg(long = "email-guessed", conflicts_with = "no_email")]
+        email_guessed: bool,
     },
     /// Delete a draft entered by mistake. Refused once it has been sent, paid
     /// or voided; the number is not reused.
@@ -995,7 +1007,7 @@ pub enum DocumentCommands {
         /// Withdraw without confirmation (required when stdin is not a TTY)
         #[arg(long)]
         yes: bool,
-        /// Open the email with this greeting instead of the one it was sent with
+        /// Open the email with this greeting instead of "Hello" and their name
         #[arg(long, value_name = "TEXT")]
         message: Option<String>,
         /// Send the email with no greeting
@@ -1007,6 +1019,10 @@ pub enum DocumentCommands {
         /// Email nobody
         #[arg(long = "no-email", conflicts_with_all = ["message", "no_message", "note"])]
         no_email: bool,
+        /// Withdraw even when the online responses cannot be checked first;
+        /// the emails then say a response already given will not go ahead
+        #[arg(long = "skip-response-check")]
+        skip_response_check: bool,
     },
     /// Record the client's acceptance received outside the response page.
     Accept {
