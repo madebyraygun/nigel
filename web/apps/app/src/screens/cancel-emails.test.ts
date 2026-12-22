@@ -54,8 +54,8 @@ describe('cancelRequest', () => {
     expect(cancelRequest({ email: false, note: '' }, [pat])).toEqual({ email: false });
   });
 
-  it('says nothing about email when it showed nobody, keeping the note', () => {
-    expect(cancelRequest({ email: false, note: '' }, [])).toEqual({});
-    expect(cancelRequest({ email: false, note: 'x' }, [])).toEqual({ note: 'x' });
+  it('says nothing about email when it showed nobody, but still sends that it showed nobody', () => {
+    expect(cancelRequest({ email: false, note: '' }, [])).toEqual({ expected: [] });
+    expect(cancelRequest({ email: false, note: 'x' }, [])).toEqual({ expected: [], note: 'x' });
   });
 });

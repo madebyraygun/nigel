@@ -871,7 +871,7 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
       recipients: audience.recipients,
       opening: audience.opening,
       noteCaution: audience.noteCaution,
-      nobody: `Nobody will be emailed: ${audience.nobody ?? 'it was never sent'}.`,
+      nobody: audience.nobody,
       confirmLabel: 'Withdraw and email',
       withoutEmailLabel: 'Withdraw without email',
       aloneLabel: 'Withdraw',

@@ -65,6 +65,12 @@ describe('invoicingGuardrailMessage', () => {
     expect(message).toContain('$3,200.00');
   });
 
+  it('says a void was refused for a payment still processing, in the app’s own terms', () => {
+    const message = invoicingGuardrailMessage(conflict('payment_processing'), 'invoice');
+    expect(message).toContain('still processing');
+    expect(message).not.toContain('nigel invoice sync');
+  });
+
   it('quotes the figures behind a no_balance refusal', () => {
     expect(
       invoicingGuardrailMessage(

@@ -821,6 +821,7 @@ export const CONFLICT_REASONS = [
   'void_audience_guessed',
   'cancel_recipients_changed',
   'document_responses_unchecked',
+  'payment_processing',
 ] as const;
 
 export type ConflictReason = (typeof CONFLICT_REASONS)[number];
@@ -1406,7 +1407,7 @@ export interface VoidRecipients {
   /** The list is the client's contacts today, not a record of the send. */
   guessed: boolean;
   notice?: string;
-  /** Why nobody would be emailed, when `recipients` is empty. */
+  /** The sentence saying why nobody would be emailed, when `recipients` is empty. */
   nobody?: string;
   /** How the email opens unless a message replaces it, e.g. "Hello <their name>,". */
   opening: string;
@@ -1419,7 +1420,7 @@ export interface VoidRecipients {
 /** `GET /api/documents/{id}/withdraw-recipients`. */
 export interface WithdrawRecipients {
   recipients: CancelAddressee[];
-  /** Why nobody would be emailed, when `recipients` is empty. */
+  /** The sentence saying why nobody would be emailed, when `recipients` is empty. */
   nobody?: string;
   /** How the email opens unless a message replaces it. */
   opening: string;

@@ -83,6 +83,8 @@ function conflictSentence(details: ConflictDetails): string | null {
       return 'A document is sent to exactly one signer.';
     case 'version_sent':
       return 'That version has already been sent, so its PDF and recipients are fixed. The view has been refreshed.';
+    case 'document_responses_unchecked':
+      return 'This document was not withdrawn: Nigel could not check its online responses, or found one it could not record, so someone may already have signed. Sync responses and try again, or withdraw it anyway.';
     case 'recipients_changed':
       return 'Another send of this draft replaced this send’s recipients, so this send was not recorded. Check the document before sending again.';
     case 'pdf_changed':

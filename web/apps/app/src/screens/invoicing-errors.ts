@@ -68,6 +68,8 @@ function sentenceFor(details: ConflictDetails): string | null {
   switch (details.reason) {
     case 'void':
       return 'This invoice is void. A cancelled invoice cannot be edited, sent or paid.';
+    case 'payment_processing':
+      return 'This invoice was not voided: a payment through Stripe is still processing, as a bank transfer can for several days. Sync payments once it settles; if it fails instead, void the invoice then.';
     case 'already_void':
       return 'This invoice has already been voided. The view has been refreshed.';
     case 'not_draft':

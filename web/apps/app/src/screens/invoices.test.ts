@@ -775,7 +775,7 @@ describe('nigel-invoices-screen', () => {
     fake.voidAudience = {
       recipients: [],
       guessed: false,
-      nobody: 'it was not sent from Nigel',
+      nobody: 'Nobody will be emailed: it was not sent from Nigel.',
       opening: 'Hello <their name>,',
       cautions: [],
     };
@@ -786,7 +786,7 @@ describe('nigel-invoices-screen', () => {
     expect(dialog).toHaveBeenCalledWith(
       expect.objectContaining({ nobody: 'Nobody will be emailed: it was not sent from Nigel.' }),
     );
-    expect(fake.cancelRequests.at(-1)).toEqual({});
+    expect(fake.cancelRequests.at(-1)).toEqual({ expected: [] });
   });
 
   it('deletes a draft behind a confirm dialog, and does nothing when declined', async () => {

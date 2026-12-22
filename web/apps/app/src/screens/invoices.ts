@@ -544,7 +544,7 @@ export class NigelInvoicesScreen extends SignalWatcher(LitElement) {
       cautions: audience.cautions,
       opening: audience.opening,
       noteCaution: audience.noteCaution,
-      nobody: `Nobody will be emailed: ${audience.nobody ?? 'the client has no email address'}.`,
+      nobody: audience.nobody,
       confirmLabel: 'Void and email',
       withoutEmailLabel: 'Void without email',
       aloneLabel: 'Void invoice',

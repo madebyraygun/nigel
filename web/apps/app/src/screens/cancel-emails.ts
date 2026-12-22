@@ -30,17 +30,18 @@ export function cancellationReport(emails: CancellationEmails | undefined): {
 }
 
 /**
- * The request for what the operator chose in the confirmation. When it lists
- * people, it says so explicitly and sends the list it showed, so a list that
- * has changed since is refused rather than emailed. When it lists nobody, it
- * says nothing about email, so a draft is not reported as skipped "as asked".
+ * The request for what the operator chose in the confirmation. It always
+ * sends the list it showed, so a list that has changed since, including a
+ * draft sent while the dialog was open, is refused rather than emailed. When
+ * it listed nobody it says nothing about email, so a draft is not reported as
+ * skipped "as asked".
  */
 export function cancelRequest(
   choice: { email: boolean; note: string },
   shown: CancelAddressee[],
 ): CancelRequest {
   const note = choice.note ? { note: choice.note } : {};
-  if (shown.length === 0) return note;
+  if (shown.length === 0) return { expected: [], ...note };
   if (!choice.email) return { email: false };
   return { email: true, expected: shown.map((person) => person.email), ...note };
 }

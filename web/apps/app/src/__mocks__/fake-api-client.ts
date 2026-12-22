@@ -1699,14 +1699,14 @@ export class FakeApiClient implements ApiClient {
   voidAudience: VoidRecipients = {
     recipients: [],
     guessed: false,
-    nobody: "it was never sent",
+    nobody: "Nobody will be emailed: it was never sent.",
     opening: "Hello <their name>,",
     cautions: [],
   };
   /** What `withdrawRecipients` answers, and what a withdrawal reports it emailed. */
   withdrawAudience: WithdrawRecipients = {
     recipients: [],
-    nobody: "it was never sent",
+    nobody: "Nobody will be emailed: it was never sent.",
     opening: "Hello <their name>,",
   };
   /** Refusals the next withdrawals throw, one each, before `withdrawDocumentError`. */

@@ -1051,18 +1051,21 @@ describe('nigel-documents-screen', () => {
     await settle(el);
 
     expect(fake.cancelRequests).toHaveLength(1);
-    expect(find(el, '[data-action-error]').getAttribute('message')).toBe(
-      'Refused: document_responses_unchecked',
-    );
+    const said = find(el, '[data-action-error]').getAttribute('message') ?? '';
+    expect(said).toContain('Nigel could not check its online responses');
+    expect(said).not.toContain('skipResponseCheck');
   });
 
   it('a draft withdrawal asks nothing about email, so nothing says it was skipped', async () => {
     const fake = withDetail(documentDetail({ status: 'draft', ...documentFlags('draft') }));
-    await answerCancel({ email: false, note: '' });
+    const dialog = await answerCancel({ email: false, note: '' });
     const { el } = await mount('id=12', fake);
     find(el, '[data-action="withdraw"]').click();
     await settle(el);
-    expect(fake.cancelRequests.at(-1)).toEqual({});
+    expect(dialog).toHaveBeenCalledWith(
+      expect.objectContaining({ nobody: 'Nobody will be emailed: it was never sent.' }),
+    );
+    expect(fake.cancelRequests.at(-1)).toEqual({ expected: [] });
   });
 
   it('a wrong-state refusal says so and refreshes the detail', async () => {
