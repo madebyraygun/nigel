@@ -47,6 +47,13 @@ export function cancelRequest(
 }
 
 /** A withdrawal refused because its online responses could not be checked. */
+/** The responses a refused withdrawal found but could not record. */
+export function unrecordedResponses(error: unknown): string[] {
+  if (!responsesUnchecked(error)) return [];
+  const unrecorded = ((error as ApiError).details as { unrecorded?: unknown }).unrecorded;
+  return Array.isArray(unrecorded) ? unrecorded.filter((l) => typeof l === 'string') : [];
+}
+
 export function responsesUnchecked(error: unknown): boolean {
   return (
     error instanceof ApiError &&

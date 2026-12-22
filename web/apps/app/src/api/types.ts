@@ -850,6 +850,16 @@ export interface ConflictDetails {
   clientName?: string;
   /** `send_not_configured` names the unset settings — never their values. */
   missing?: string[];
+  /**
+   * `document_responses_unchecked` names the responses that arrived but
+   * could not be recorded; empty when they could not be fetched at all.
+   */
+  unrecorded?: string[];
+  /**
+   * `has_payments` from a void that found a payment in Stripe carries what
+   * went wrong correcting the client's page afterwards.
+   */
+  warnings?: string[];
 }
 
 /**

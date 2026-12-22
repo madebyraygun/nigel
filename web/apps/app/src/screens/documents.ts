@@ -6,7 +6,12 @@ import '@awesome.me/webawesome/dist/components/select/select.js';
 import '@awesome.me/webawesome/dist/components/option/option.js';
 import '@awesome.me/webawesome/dist/components/textarea/textarea.js';
 import '@nigel/ui';
-import { cancellationReport, cancelRequest, responsesUnchecked } from './cancel-emails.js';
+import {
+  cancellationReport,
+  cancelRequest,
+  responsesUnchecked,
+  unrecordedResponses,
+} from './cancel-emails.js';
 import {
   ccOf,
   confirmDialog,
@@ -885,7 +890,10 @@ export class NigelDocumentsScreen extends SignalWatcher(LitElement) {
       } catch (error) {
         if (!responsesUnchecked(error)) throw error;
         const goAhead = await confirmDialog({
-          heading: 'Responses could not be checked',
+          heading:
+            unrecordedResponses(error).length > 0
+              ? 'A response could not be recorded'
+              : 'Responses could not be checked',
           message: `${documentsGuardrailMessage(error)} If you go ahead, the email will say that any response already given will not go ahead.`,
           confirmLabel: 'Withdraw anyway',
           variant: 'danger',

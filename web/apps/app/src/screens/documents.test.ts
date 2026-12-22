@@ -1041,6 +1041,29 @@ describe('nigel-documents-screen', () => {
     expect(find(el, 'wc-document-status').getAttribute('status')).toBe('withdrawn');
   });
 
+  it('a response that could not be recorded is named before withdrawing anyway', async () => {
+    const fake = withDetail(documentDetail({ status: 'draft', ...documentFlags('draft') }));
+    const line =
+      "Pat Example's response was not recorded: Document #12 is draft and cannot be accepted.";
+    fake.withdrawDocumentRefusals = [
+      conflictError('document_responses_unchecked', { unrecorded: [line] }),
+    ];
+    await answerCancel({ email: false, note: '' });
+    const ui = await import('@nigel/ui');
+    const confirm = vi.spyOn(ui, 'confirmDialog').mockResolvedValue(false);
+    const { el } = await mount('id=12', fake);
+    find(el, '[data-action="withdraw"]').click();
+    await settle(el);
+
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ heading: 'A response could not be recorded' }),
+    );
+    const asked = String(confirm.mock.calls[0]?.[0]?.message);
+    expect(asked).toContain(line);
+    expect(asked).not.toMatch(/sync/i);
+    expect(find(el, '[data-action-error]').getAttribute('message')).toContain(line);
+  });
+
   it('an unchecked withdrawal declined stays refused and unwithdrawn', async () => {
     const fake = withDetail(documentDetail({ status: 'sent', ...documentFlags('sent') }));
     fake.withdrawDocumentRefusals = [conflictError('document_responses_unchecked')];
